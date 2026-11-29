@@ -3,6 +3,7 @@ project(GramEngine)
 
 include(${CMAKE_CURRENT_LIST_DIR}/GramShaders.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/GramTextures.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/GramScenes.cmake)
 
 # Pinned explicitly: Apple clang still defaults to C++14. C++20 for designated initializers
 # (vk::...CreateInfo{ .field = ... }), the style the Khronos Vulkan tutorial uses.
@@ -79,6 +80,7 @@ target_link_libraries(GramRenderer PUBLIC glfw Vulkan::Vulkan glm::glm imgui::im
 target_precompile_headers(GramRenderer PUBLIC include/Gram/Renderer/Common.hpp)
 
 add_library(GramScripting STATIC
+    src/Gram/Scripting/Assets/Mesh.cpp
     src/Gram/Scripting/ECS/Component.cpp
     src/Gram/Scripting/ECS/System.cpp
     src/Gram/Scripting/ECS/World.cpp

@@ -10,6 +10,8 @@
 
 #ifdef GRAM_VULKAN_RENDERER
 
+namespace Gram { class MeshStore; }
+
 struct CameraControls
 {
     glm::vec3 Position      = { 0.0f, 0.0f, 2.0f };
@@ -38,7 +40,7 @@ enum class MaterialType : uint32_t { Lambertian, Metal, Dielectric };
 class RayTracePass : public Gram::VulkanShaderPass<RayTracerParams>
 {
 public:
-    RayTracePass(std::filesystem::path skybox, Gram::VulkanDevice& device, const Gram::VulkanShader& shader, Gram::World& world, const std::shared_ptr<Gram::VulkanRenderTarget>& target);
+    RayTracePass(std::filesystem::path skybox, Gram::VulkanDevice& device, const Gram::VulkanShader& shader, Gram::World& world, Gram::MeshStore& store, const std::shared_ptr<Gram::VulkanRenderTarget>& target);
     
     void GenerateBookScene();
 
@@ -73,6 +75,7 @@ protected:
 
 private:
     Gram::World&                              m_World;
+    Gram::MeshStore&                          m_MeshStore;
     std::shared_ptr<Gram::VulkanRenderTarget> m_Target;
     std::shared_ptr<Gram::VulkanRenderTarget> m_Output;
     std::shared_ptr<Gram::VulkanRenderTarget> m_OutputDepth;
@@ -111,8 +114,8 @@ private:
     std::vector<MaterialData> m_Materials;
     std::vector<SphereData>   m_Spheres;
 
-    // Triangles from the World's TriangleCorner spheres (three per triangle), filled by PackScene; no tree over them yet.
-    static constexpr uint32_t  m_TriangleCapacity = 256;
+    // Triangles of the World's Mesh entities (their MeshStore objects), filled by PackScene; no tree over them yet.
+    static constexpr uint32_t  m_TriangleCapacity = 4096;
     std::vector<TriangleData>  m_Triangles;
 };
 

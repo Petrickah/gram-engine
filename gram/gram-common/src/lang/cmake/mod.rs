@@ -189,7 +189,7 @@ impl ModuleBackend for CMake {
         // Runtime assets the executable loads from disk travel with it: compiled shaders (SPIR-V)
         // and textures, each in its own folder of the build dir (see GramShaders.cmake /
         // GramTextures.cmake). Stopgap until assets get their own module kind with N artifacts.
-        const ASSET_DIRS: [&str; 2] = ["shaders", "textures"];
+        const ASSET_DIRS: [&str; 3] = ["shaders", "textures", "scenes"];
         for asset_dir in ASSET_DIRS {
             let source = Path::new(build_dir).join(asset_dir);
             if !source.is_dir() {

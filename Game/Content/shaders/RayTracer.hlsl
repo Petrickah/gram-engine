@@ -153,7 +153,7 @@ bool HitTriangle(in TriangleData t, in Ray ray, float tmin, float tmax, out HitR
 
     rec.Distance      = root;
     rec.Position      = RayAt(ray, rec.Distance);
-    rec.MaterialIndex = 0;
+    rec.MaterialIndex = t.Material;
     SetFaceNormal(rec, ray.Direction, normal);
     return true;
 }

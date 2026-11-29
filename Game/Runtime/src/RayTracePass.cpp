@@ -3,6 +3,7 @@
 #include "Gram/Renderer/VulkanImage.hpp"
 #include "Gram/Renderer/VulkanPipeline.hpp"
 #include "Gram/Renderer/VulkanRenderTarget.hpp"
+#include "Gram/Scripting/Assets/Mesh.hpp"
 #include "Gram/Scripting/ECS/ObjectID.hpp"
 #include "Gram/Scripting/ECS/World.hpp"
 
@@ -14,12 +15,14 @@
 #include <filesystem>
 #include <random>
 #include <utility>
+#include <vector>
 
 #ifdef GRAM_VULKAN_RENDERER
 
-RayTracePass::RayTracePass(std::filesystem::path skybox, Gram::VulkanDevice& device, const Gram::VulkanShader& shader, Gram::World& world, const std::shared_ptr<Gram::VulkanRenderTarget>& target)
+RayTracePass::RayTracePass(std::filesystem::path skybox, Gram::VulkanDevice& device, const Gram::VulkanShader& shader, Gram::World& world, Gram::MeshStore& store, const std::shared_ptr<Gram::VulkanRenderTarget>& target)
     : VulkanShaderPass(device, shader)
     , m_World(world)
+    , m_MeshStore(store)
     , m_Target(target)
     , m_Skybox(Gram::VulkanImage::Load(device, skybox))
     , m_SphereCount(512), m_MaterialCount(512)
@@ -96,7 +99,8 @@ void RayTracePass::GenerateBookScene()
 }
 
 // The GPU's copy of the scene, rebuilt from the World every frame: one material per sphere, in the
-// same order, so sphere i's material is element i. Returns whether it differs from the last frame's.
+// same order, so sphere i's material is element i; then one per Mesh entity, which its triangles point at.
+// Returns whether it differs from the last frame's.
 bool RayTracePass::PackScene()
 {
     std::vector<SphereData>   spheres;
@@ -123,32 +127,43 @@ bool RayTracePass::PackScene()
         });
     });
 
-    std::map<uint32_t, std::array<std::optional<Gram::Sphere>, 3>> corners;   // triangle number → its three corners
-    m_World.Each<Gram::TriangleCorner>([&](Gram::ObjectID entity, Gram::TriangleCorner& c)
+    // Each Mesh entity: its material after the spheres', then its object's triangles, all pointing at it.
+    const std::vector<Gram::MeshStore::Object>& objects   = m_MeshStore.GetObjects();
+    const std::vector<glm::vec3>&               positions = m_MeshStore.GetPositions();
+    bool full = false;   // a buffer ran out: what's left of the scene isn't drawn
+    m_World.Each<Gram::Mesh>([&](Gram::ObjectID entity, Gram::Mesh& m)
     {
-        Gram::Sphere* sphere = m_World.Get<Gram::Sphere>(entity);
-        if (sphere == nullptr || c.Corner > 2) return;
+        const Gram::Material* material = m_World.Get<Gram::Material>(entity);
+        if (!material || m.Object >= objects.size()) return;   // nothing to render it with, or no such object
 
-        corners[c.Triangle][c.Corner] = *sphere;
-    });
+        const Gram::MeshStore::Object& object = objects[m.Object];
+        const size_t triangleCount = object.Corners.size() / 3;
+        if (materials.size() >= m_MaterialCount || triangles.size() + triangleCount > m_TriangleCapacity)
+        {
+            full = true;
+            return;
+        }
 
-    for (const auto& [number, group] : corners)   // in the triangles' numbers order: the same buffer every frame
-    {
-        if (triangles.size() >= m_TriangleCapacity) break;
-
-        // A group missing a corner (one of its spheres was deleted) makes no triangle.
-        if (!group[0].has_value() || !group[1].has_value() || !group[2].has_value()) continue;
-
-        const Gram::Sphere& a = group[0].value();
-        const Gram::Sphere& b = group[1].value();
-        const Gram::Sphere& c = group[2].value();
-
-        triangles.push_back({
-            .Vertex1 = a.Center, .Radius1 = a.Radius,
-            .Vertex2 = b.Center, .Radius2 = b.Radius,
-            .Vertex3 = c.Center, .Radius3 = c.Radius
+        materials.push_back({
+            .Albedo             = material->Albedo,
+            .Fuzz               = material->Fuzz,
+            .RefractIndex       = material->RefractIndex,
+            .AbsorptionDistance = material->AbsorptionDistance,
+            .Type               = material->Kind,   // MaterialType's numbers
         });
-    }
+        const uint32_t materialIndex = static_cast<uint32_t>(materials.size() - 1);
+
+        for (size_t index = 0; index + 2 < object.Corners.size(); index += 3)
+        {
+            triangles.push_back(TriangleData {
+                .Vertex1  = positions[object.Corners[index + 0].Position],
+                .Material = materialIndex,
+                .Vertex2  = positions[object.Corners[index + 1].Position],
+                .Vertex3  = positions[object.Corners[index + 2].Position],
+            });
+        }
+    });
+    if (full) GramWarning("RayTracePass: the scene has more than {} triangles or {} materials, the rest isn't drawn", m_TriangleCapacity, m_MaterialCount);
 
     auto differs = [](const auto& a, const auto& b)
     {
@@ -341,26 +356,6 @@ void RayTracePass::DrawRayTracerUI()
             .AbsorptionDistance = 1.0f,
             .Kind = static_cast<uint32_t>(MaterialType::Lambertian)
         });
-    }
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-
-    // Three spheres marked as the corners of a new triangle (TriangleCorner): moving one in the Inspector moves the
-    // triangle's corner, its radius the dot drawn there. PackScene turns each complete group of three into a TriangleData.
-    ImGui::BeginDisabled(m_Spheres.size() + 3 > m_SphereCount || m_Triangles.size() >= m_TriangleCapacity);
-    if (ImGui::Button("Add Triangle"))
-    {
-        uint32_t triangle = 0;   // the next free triangle number
-        m_World.Each<Gram::TriangleCorner>([&triangle](Gram::ObjectID, Gram::TriangleCorner& corner) { triangle = std::max(triangle, corner.Triangle + 1); });
-
-        constexpr std::array<glm::vec3, 3> corners { glm::vec3 { -0.5f, -0.3f, -0.6f }, glm::vec3 { 0.5f, -0.3f, -0.6f }, glm::vec3 { 0.0f, 0.5f, -0.6f } };
-        for (uint32_t corner = 0; corner < 3; corner++)
-        {
-            const Gram::ObjectID entity = m_World.CreateEntity();
-            m_World.Add(entity, Gram::Sphere { .Center = corners[corner], .Radius = 0.05f, .InnerRadius = 0.0f });
-            m_World.Add(entity, Gram::Material { .Albedo = { 0.9f, 0.9f, 0.9f }, .Kind = static_cast<uint32_t>(MaterialType::Lambertian) });
-            m_World.Add(entity, Gram::TriangleCorner { .Triangle = triangle, .Corner = corner });
-        }
     }
     ImGui::EndDisabled();
     ImGui::SameLine();

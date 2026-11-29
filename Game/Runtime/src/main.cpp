@@ -1,7 +1,9 @@
 #include "Gram/EntryPoint.hpp"
 #include "Gram/Application/GLFWApplication.hpp"
+#include "Gram/Logging/GramLogger.hpp"
 #include "Gram/Renderer/VulkanRenderTarget.hpp"
 #include "Gram/Renderer/VulkanShader.hpp"
+#include "Gram/Scripting/Assets/Mesh.hpp"
 #include "Gram/Scripting/ECS/World.hpp"
 #include "Gram/Scripting/GameAPI.hpp"
 #include "Gram/Editor/Editor.hpp"
@@ -15,7 +17,24 @@
 
 #include <cstddef>
 #include <imgui.h>
+#include <memory>
 #include <vector>
+
+static Gram::Material ToMaterial(const Gram::MeshStore::Material& material)
+{
+    return Gram::Material
+    {
+        .Albedo = material.Albedo,
+        .Fuzz   = material.Roughness,
+        .RefractIndex = material.IOR,
+        .AbsorptionDistance = 1.0f,   // the .mtl has none; 0 would divide by zero in the shader (black glass)
+        .Kind = static_cast<uint32_t>(
+            (material.Metallic > 0.5) ? MaterialType::Metal
+            : (material.Opacity < 1)  ? MaterialType::Dielectric
+            : MaterialType::Lambertian
+        )
+    };
+}
 
 class RuntimeApplication : public Gram::GLFWApplication
 {
@@ -24,8 +43,22 @@ public:
     {
         GramCheckVoid(RegisterLayer<Gram::World>(m_World), "couldn't instantiate the Game World");
         GramCheckVoid(RegisterLayer<Gram::GameAPILoader>(m_GameAPI, *m_World, spec.m_Workspace, "GameLogic"), "couldn't load the Game API: GameLogic");
-    
+        GramCheckVoid(RegisterLayer<Gram::MeshStore>(m_MeshStore), "couldn't instantiate the Mesh Store");
+
         const Gram::Greeting greeting = { .Text = "Hello world!" };
+
+        if (m_MeshStore->LoadScene(spec.m_Workspace / "scenes", "random-objects.obj"))
+        {
+            const auto& objects     = m_MeshStore->GetObjects();
+            const auto& materials = m_MeshStore->GetMaterials();
+
+            for (uint32_t i = 0; i < objects.size(); i++)
+            {
+                Gram::ObjectID entity = m_World->CreateEntity();
+                m_World->Add<Gram::Mesh>(entity, { .Object = i });
+                m_World->Add<Gram::Material>(entity, ToMaterial(materials[objects[i].Material]));
+            }
+        }
         
         m_GreetingEntity = m_World->CreateEntity();
         GramInfo("Greeting Entity: Index {}, Generation {}", m_GreetingEntity.Index, m_GreetingEntity.Generation);
@@ -47,7 +80,7 @@ private:
         Gram::VulkanDevice& device = m_VulkanRenderer->GetDevice();
 
         const Gram::VulkanShader shader = Gram::VulkanShader::Compute(spec.m_Workspace, RayTracerParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
-        RayTracePass& rayTracePass = m_VulkanRenderer->AddPass<RayTracePass>(spec.m_Workspace / "textures" / "autumn_field_puresky_4k.hdr", device, shader, *m_World, m_VulkanRenderer->GetSceneTarget());
+        RayTracePass& rayTracePass = m_VulkanRenderer->AddPass<RayTracePass>(spec.m_Workspace / "textures" / "autumn_field_puresky_4k.hdr", device, shader, *m_World, *m_MeshStore, m_VulkanRenderer->GetSceneTarget());
 
 #ifdef GRAM_IMGUI_ENABLED
         rayTracePass.RegisterPanels(m_Editor);
@@ -131,7 +164,8 @@ private:
     Gram::ObjectID m_GreetingEntity = {};
     AccumulateParams m_Accumulation = {};
     std::shared_ptr<Gram::GameAPILoader> m_GameAPI;
-    std::shared_ptr<Gram::World> m_World;
+    std::shared_ptr<Gram::World>         m_World;
+    std::shared_ptr<Gram::MeshStore>     m_MeshStore;
 
 #ifdef GRAM_IMGUI_ENABLED
     // The game's own window: what only this game has (the Greet button).

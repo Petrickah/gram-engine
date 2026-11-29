@@ -27,6 +27,9 @@ gram_add_content_shaders(Runtime)
 gram_add_texture(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/textures/texture.jpg)
 gram_add_texture(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/textures/autumn_field_puresky_4k.hdr)
 
+gram_add_scene(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/scenes/random-objects/random-objects.obj)
+gram_add_scene(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/scenes/random-objects/random-objects.mtl)
+
 # gram:link:GramEngine begin
 target_link_libraries(Runtime PRIVATE GramEngine)
 # gram:link:GramEngine end
