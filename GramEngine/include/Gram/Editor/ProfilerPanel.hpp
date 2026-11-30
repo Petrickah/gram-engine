@@ -24,6 +24,7 @@ private:
     // The next recording's: seconds per CSV row, and how long it runs.
     float m_RecordInterval = 0.5f;
     float m_RecordDuration = 30.0f;
+    char  m_RecordNote[128] = "";   // written into the .json as "note": what the settings can't tell
 };
 
 GRAM_NAMESPACE_END

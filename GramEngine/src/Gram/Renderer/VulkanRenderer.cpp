@@ -243,14 +243,16 @@ bool VulkanRenderer::SaveScreenshot(const std::filesystem::path& path)
     return true;
 }
 
-bool VulkanRenderer::StartRecording(const std::filesystem::path& folder, float intervalSeconds, float durationSeconds)
+bool VulkanRenderer::StartRecording(const std::filesystem::path& folder, float intervalSeconds, float durationSeconds, std::string_view note)
 {
     // The columns: the passes as the profiler last saw them, in the order they ran.
     std::vector<std::string> passes;
     for (const VulkanProfiler::Timing& timing : m_Profiler.GetTimings()) passes.push_back(timing.Name);
     GramCheck(!passes.empty(), "benchmark: no GPU timings to record (timestamps not supported, or nothing measured yet)");
 
-    BenchmarkRecorder::Settings settings = EngineBenchmarkSettings();
+    BenchmarkRecorder::Settings settings;
+    if (!note.empty()) settings.push_back({ "note", std::string(note) });   // first: gram benchmark's labels start with it
+    for (BenchmarkRecorder::Setting& setting : EngineBenchmarkSettings()) settings.push_back(std::move(setting));
     if (m_BenchmarkSettings) m_BenchmarkSettings(settings);
     return m_Recorder.Start(folder, std::move(passes), settings, intervalSeconds, durationSeconds);
 }

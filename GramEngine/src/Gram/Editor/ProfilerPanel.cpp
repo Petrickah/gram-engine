@@ -75,8 +75,10 @@ void ProfilerPanel::DrawRecording()
         ImGui::InputFloat("Duration (s)", &m_RecordDuration, 5.0f, 30.0f, "%.0f");
         m_RecordInterval = std::clamp(m_RecordInterval, 0.1f, 60.0f);
         m_RecordDuration = std::clamp(m_RecordDuration, m_RecordInterval, 3600.0f);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputTextWithHint("##Note", "Note: what this run changes (a code change, a panel moved...)", m_RecordNote, sizeof(m_RecordNote));
 
-        if (ImGui::Button("Record")) m_Renderer.StartRecording(GetExecutableDirectory() / "benchmarks", m_RecordInterval, m_RecordDuration);
+        if (ImGui::Button("Record")) m_Renderer.StartRecording(GetExecutableDirectory() / "benchmarks", m_RecordInterval, m_RecordDuration, m_RecordNote);
         ImGui::SameLine();
         ImGui::TextDisabled("fix the resolution and turn V-Sync off first (Debug/Display)");
     }

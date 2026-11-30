@@ -73,7 +73,8 @@ public:
     // configuration, resolution, V-Sync, disabled passes) plus the game's, from the function it set here.
     using BenchmarkSettingsFunction = std::function<void(BenchmarkRecorder::Settings&)>;
     void SetBenchmarkSettings(BenchmarkSettingsFunction settings) { m_BenchmarkSettings = std::move(settings); }
-    bool StartRecording(const std::filesystem::path& folder, float intervalSeconds, float durationSeconds);
+    // `note`: what the settings can't tell (a code change, a panel moved), written first in the .json; empty = none.
+    bool StartRecording(const std::filesystem::path& folder, float intervalSeconds, float durationSeconds, std::string_view note = {});
     void StopRecording() { m_Recorder.Stop(); }
     const BenchmarkRecorder& GetRecorder() const { return m_Recorder; }
 

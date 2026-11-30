@@ -23,7 +23,8 @@ import textwrap
 from pathlib import Path
 
 # Keys that say how a run was made but never tell two runs apart usefully in a label.
-IGNORED_IN_LABELS = {"driver_info", "bvh_tree"}
+# The trees' stats too: they follow from the scene and the strategy, and a node more or less is no difference to show.
+IGNORED_IN_LABELS = {"driver_info", "bvh_tree", "bvh_sphere_tree", "bvh_triangle_tree"}
 
 
 class Recording:
@@ -57,7 +58,8 @@ def zeros_for_missing(values):
 
 
 def describe(settings: dict, keys) -> str:
-    return ", ".join(f"{key.replace('_', ' ')} {settings[key]}" for key in keys if key in settings)
+    # The note as it was written; every other setting as "<key> <value>".
+    return ", ".join(settings[key] if key == "note" else f"{key.replace('_', ' ')} {settings[key]}" for key in keys if key in settings)
 
 
 def title(text: str) -> str:
@@ -88,7 +90,7 @@ def plot_one(recording: Recording, zero: bool, plt):
     if zero:
         fps_axis_from_zero(fps_axis, [recording])
 
-    keys = ("gpu", "driver", "configuration", "resolution", "vsync", "render_scale", "fsr", "samples_per_frame", "max_bounces", "bvh")
+    keys = ("note", "gpu", "driver", "configuration", "resolution", "vsync", "render_scale", "fsr", "samples_per_frame", "max_bounces", "bvh")
     figure.suptitle(f"{recording.path.stem}\n{title(describe(recording.settings, keys))}", fontsize="small")
     figure.tight_layout()
     return figure
@@ -101,7 +103,12 @@ def plot_comparison(recordings, zero: bool, plt):
         keys += [k for k in r.settings if k not in keys and k not in IGNORED_IN_LABELS]
     differing = [k for k in keys if len({r.settings.get(k) for r in recordings}) > 1]
     shared = [k for k in keys if k not in differing]
-    labels = [describe(r.settings, differing) or r.path.stem for r in recordings]
+    labels = [describe(r.settings, differing) for r in recordings]
+    # Recordings whose settings are the same (a code change, a panel moved: nothing the .json knows) would get the
+    # same label, or none: the recording's time tells them apart.
+    labels = [f"{label} ({r.path.stem[-8:].replace('-', ':')})" if not label or labels.count(label) > 1 else label
+              for r, label in zip(recordings, labels)]
+    labels = [label.lstrip(" (").rstrip(")") if label.startswith(" (") else label for label in labels]
 
     figure, (fps_axis, bars_axis) = plt.subplots(2, 1, figsize=(11, 9), gridspec_kw={"height_ratios": [3, 2]})
 
@@ -126,7 +133,7 @@ def plot_comparison(recordings, zero: bool, plt):
         bottoms = [b + m for b, m in zip(bottoms, means)]
     for position, total in zip(positions, bottoms):
         bars_axis.annotate(f"{total:.2f} ms", (position, total), ha="center", va="bottom", fontsize="small")
-    bars_axis.set_xticks(list(positions), labels, fontsize="small")
+    bars_axis.set_xticks(list(positions), [textwrap.fill(label, width=24) for label in labels], fontsize="small")
     bars_axis.set_ylabel("mean GPU ms per pass")
     bars_axis.legend(fontsize="small", loc="upper left", bbox_to_anchor=(1.0, 1.0))
     bars_axis.grid(True, axis="y", alpha=0.3)
