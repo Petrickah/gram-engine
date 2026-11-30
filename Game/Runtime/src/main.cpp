@@ -20,19 +20,16 @@
 #include <memory>
 #include <vector>
 
-static Gram::Material ToMaterial(const Gram::MeshStore::Material& material)
+static Gram::Material ToMaterialComponent(const Gram::MeshStore::Material& material)
 {
     return Gram::Material
     {
-        .Albedo = material.Albedo,
-        .Fuzz   = material.Roughness,
-        .RefractIndex = material.IOR,
-        .AbsorptionDistance = 1.0f,   // the .mtl has none; 0 would divide by zero in the shader (black glass)
-        .Kind = static_cast<uint32_t>(
-            (material.Metallic > 0.5) ? MaterialType::Metal
-            : (material.Opacity < 1)  ? MaterialType::Dielectric
-            : MaterialType::Lambertian
-        )
+        .Albedo       = material.Albedo,
+        .Metallic     = material.Metallic,
+        .Emission     = material.Emission,
+        .Roughness    = material.Roughness,
+        .Transmission = material.Transmission.x,
+        .Ior          = material.Ior,
     };
 }
 
@@ -56,7 +53,7 @@ public:
             {
                 Gram::ObjectID entity = m_World->CreateEntity();
                 m_World->Add<Gram::Mesh>(entity, { .Object = i });
-                m_World->Add<Gram::Material>(entity, ToMaterial(materials[objects[i].Material]));
+                m_World->Add<Gram::Material>(entity, ToMaterialComponent(materials[objects[i].Material]));
             }
         }
         

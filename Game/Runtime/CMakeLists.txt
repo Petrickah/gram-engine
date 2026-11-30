@@ -29,6 +29,8 @@ gram_add_texture(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/textures/autumn_
 
 gram_add_scene(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/scenes/random-objects/random-objects.obj)
 gram_add_scene(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/scenes/random-objects/random-objects.mtl)
+gram_add_scene(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/scenes/cubes/cubes.obj)
+gram_add_scene(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/scenes/cubes/cubes.mtl)
 
 # gram:link:GramEngine begin
 target_link_libraries(Runtime PRIVATE GramEngine)

@@ -38,11 +38,12 @@ Pass(
             Field(name: "vertex3",  ty: Vec3),
         ]),
         Buffer(name: "materials", element: "MaterialData", fields: [
-            Field(name: "albedo",              ty: Vec3),
-            Field(name: "fuzz",                ty: F32),
-            Field(name: "refract_index",       ty: F32),
-            Field(name: "absorption_distance", ty: F32),
-            Field(name: "type",                ty: U32), // MaterialType: 0 Lambertian, 1 Metal, 2 Dielectric
+            Field(name: "albedo",       ty: Vec3),
+            Field(name: "metallic",     ty: F32),
+            Field(name: "emission",     ty: Vec3),
+            Field(name: "roughness",    ty: F32),
+            Field(name: "transmission", ty: F32),
+            Field(name: "ior",          ty: F32),
         ]),
         Buffer(name: "nodes", element: "BVHNode", fields: [
             Field(name: "min",   ty: Vec3),

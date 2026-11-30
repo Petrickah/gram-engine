@@ -21,6 +21,19 @@
 
 #ifdef GRAM_VULKAN_RENDERER
 
+static MaterialData ToMaterialData(const Gram::Material& material)
+{
+    return MaterialData
+    {
+        .Albedo       = material.Albedo,
+        .Metallic     = material.Metallic,
+        .Emission     = material.Emission,
+        .Roughness    = material.Roughness,
+        .Transmission = material.Transmission,
+        .Ior          = material.Ior,
+    };
+}
+
 RayTracePass::RayTracePass(std::filesystem::path skybox, Gram::VulkanDevice& device, const Gram::VulkanShader& shader, Gram::World& world, Gram::MeshStore& store, const std::shared_ptr<Gram::VulkanRenderTarget>& target)
     : VulkanShaderPass(device, shader)
     , m_World(world)
@@ -69,8 +82,7 @@ void RayTracePass::GenerateBookScene()
         });
     };
 
-    using Type = MaterialType;
-    add({ 0.0f, -1000.0f, 0.0f }, 1000.0f, Gram::Material { .Albedo = glm::vec3(0.5f), .Kind = static_cast<uint32_t>(Type::Lambertian) });
+    add({ 0.0f, -1000.0f, 0.0f }, 1000.0f, Gram::Material { .Albedo = glm::vec3(0.5f) });
 
     for (int a = -11; a < 11; a++)
     {
@@ -80,15 +92,15 @@ void RayTracePass::GenerateBookScene()
             const glm::vec3 center(a + 0.9f * random(), 0.2f, b + 0.9f * random());
             if (glm::length(center - glm::vec3(4.0f, 0.2f, 0.0f)) <= 0.9f) continue;   // room for the big metal one
 
-            if      (choose < 0.80f) add(center, 0.2f, Gram::Material { .Albedo = randomColor() * randomColor(), .Kind = static_cast<uint32_t>(Type::Lambertian) });
-            else if (choose < 0.95f) add(center, 0.2f, Gram::Material { .Albedo = randomColor(0.5f, 1.0f), .Fuzz = random(0.0f, 0.5f), .Kind = static_cast<uint32_t>(Type::Metal) });
-            else                     add(center, 0.2f, Gram::Material { .Albedo = glm::vec3(1.0f), .RefractIndex = 1.5f, .AbsorptionDistance = 1.0f, .Kind = static_cast<uint32_t>(Type::Dielectric) });
+            if      (choose < 0.80f) add(center, 0.2f, Gram::Material { .Albedo = randomColor() * randomColor() });
+            else if (choose < 0.95f) add(center, 0.2f, Gram::Material { .Albedo = randomColor(0.5f, 1.0f), .Metallic = 1, .Roughness = random(0.0f, 0.5f) });
+            else                     add(center, 0.2f, Gram::Material { .Albedo = glm::vec3(1.0f), .Transmission = 1.0f, .Ior = 1.5f });
         }
     }
 
-    add({  0.0f, 1.0f, 0.0f }, 1.0f, Gram::Material { .Albedo = glm::vec3(1.0f), .RefractIndex = 1.5f, .AbsorptionDistance = 1.0f, .Kind = static_cast<uint32_t>(Type::Dielectric) });
-    add({ -4.0f, 1.0f, 0.0f }, 1.0f, Gram::Material { .Albedo = { 0.4f, 0.2f, 0.1f }, .Kind = static_cast<uint32_t>(Type::Lambertian) });
-    add({  4.0f, 1.0f, 0.0f }, 1.0f, Gram::Material { .Albedo = { 0.7f, 0.6f, 0.5f }, .Fuzz = 0.0f, .Kind = static_cast<uint32_t>(Type::Metal) });
+    add({  0.0f, 1.0f, 0.0f }, 1.0f, Gram::Material { .Albedo = glm::vec3(1.0f), .Transmission = 1.0f, .Ior = 1.5f });
+    add({ -4.0f, 1.0f, 0.0f }, 1.0f, Gram::Material { .Albedo = { 0.4f, 0.2f, 0.1f } });
+    add({  4.0f, 1.0f, 0.0f }, 1.0f, Gram::Material { .Albedo = { 0.7f, 0.6f, 0.5f }, .Metallic = 1, .Roughness = 0.0f });
 
     // The book's camera: from (13, 2, 3) looking at the origin, vfov 20°, focused at 10.
     const glm::vec3 forward = glm::normalize(glm::vec3(0.0f) - glm::vec3(13.0f, 2.0f, 3.0f));
@@ -113,13 +125,7 @@ bool RayTracePass::PackScene()
         const Gram::Material* material = m_World.Get<Gram::Material>(entity);
         if (!material || spheres.size() >= m_SphereCount) return;   // no material to rande; the buffer is full
 
-        materials.push_back({
-            .Albedo             = material->Albedo,
-            .Fuzz               = material->Fuzz,
-            .RefractIndex       = material->RefractIndex,
-            .AbsorptionDistance = material->AbsorptionDistance,
-            .Type               = material->Kind,   // MaterialType's numbers
-        });
+        materials.push_back(ToMaterialData(*material));
         spheres.push_back({
             .Position      = sphere.Center,
             .Radius        = sphere.Radius,
@@ -145,13 +151,8 @@ bool RayTracePass::PackScene()
             return;
         }
 
-        materials.push_back({
-            .Albedo             = material->Albedo,
-            .Fuzz               = material->Fuzz,
-            .RefractIndex       = material->RefractIndex,
-            .AbsorptionDistance = material->AbsorptionDistance,
-            .Type               = material->Kind,   // MaterialType's numbers
-        });
+        materials.push_back(ToMaterialData(*material));
+
         const uint32_t materialIndex = static_cast<uint32_t>(materials.size() - 1);
 
         for (size_t index = 0; index + 2 < object.Corners.size(); index += 3)
@@ -436,11 +437,7 @@ void RayTracePass::DrawRayTracerUI()
             .InnerRadius = 0.0f
         });
         m_World.Add(entity, Gram::Material {
-            .Albedo = { 0.8f, 0.3f, 0.3f },
-            .Fuzz = 0.5f,
-            .RefractIndex = 1.5f,
-            .AbsorptionDistance = 1.0f,
-            .Kind = static_cast<uint32_t>(MaterialType::Lambertian)
+            .Albedo = { 0.8f, 0.3f, 0.3f }
         });
     }
     ImGui::EndDisabled();

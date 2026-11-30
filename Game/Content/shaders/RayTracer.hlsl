@@ -17,14 +17,10 @@ static uint g_Seed        = 0;
 static uint g_BoxTests    = 0;   // the heat map's two measures, per ray: box tests (the BVH's nodes)...
 static uint g_SphereTests = 0;   // ...and sphere tests (its leaves, the ground, or every sphere without it)
 
-static const float g_PI                 = 3.14159265359;
-static const float g_Miss               = 3.402823466e+38f;
-static const uint  g_StackSize          = 32;
-static const float g_TieDistance        = 1e-4f;   // metres: two hits closer than this are a tie (coplanar faces, objects touching)
-// Material Types; Keep the numeric values 1:1 with C++
-static const uint  g_MaterialLambertian = 0;
-static const uint  g_MaterialMetal      = 1;
-static const uint  g_MaterialDielectric = 2;
+static const float g_PI          = 3.14159265359;
+static const float g_Miss        = 3.402823466e+38f;
+static const uint  g_StackSize   = 32;
+static const float g_TieDistance = 1e-4f;   // metres: two hits closer than this are a tie (coplanar faces, objects touching)
 
 float reflectance(float cosine, float refractionIndex)
 {
@@ -364,41 +360,43 @@ bool HitScene(in Ray ray, float tmin, float tmax, out HitRecord hitRecord)
 bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 attenuation)
 {
     attenuation = mat.Albedo;
+    ray.Origin  = hit.Position;
 
-    switch (mat.Type)
+    if (RandomFloat(g_Seed) < mat.Transmission)
     {
-        case g_MaterialLambertian:
-        {
-            float3 direction = hit.Normal + RandomUnitVector(g_Seed);
-            if (dot(direction, direction) < 1e-8f) direction = hit.Normal;
+        float ri       = hit.FrontFace ? (1.0f / mat.Ior) : mat.Ior;
+        float cosTheta = min(dot(-ray.Direction, hit.Normal), 1.0f);
+        float sinTheta = sqrt(1.0f - cosTheta * cosTheta);
 
-            ray.Origin    = hit.Position;
-            ray.Direction = normalize(direction);
-            return true;
-        }
-        case g_MaterialMetal:
+        float3 direction;
+        if (ri * sinTheta > 1.0f || reflectance(cosTheta, ri) > RandomFloat(g_Seed))   // both sides run: harmless, they only compute
         {
-            ray.Origin    = hit.Position;
-            ray.Direction = normalize(reflect(ray.Direction, hit.Normal) + (mat.Fuzz * RandomUnitVector(g_Seed)));
-            return dot(ray.Direction, hit.Normal) > 0;
+            direction   = reflect(ray.Direction, hit.Normal);
+            attenuation = 1.0f;                                   // a reflection off glass has the colors around it, not the glass's
         }
-        case g_MaterialDielectric:
+        else
         {
-            float ri       = hit.FrontFace ? (1.0f / mat.RefractIndex) : mat.RefractIndex;
-            float cosTheta = min(dot(-ray.Direction, hit.Normal), 1.0f);
-            float sinTheta = sqrt(1.0f - cosTheta * cosTheta);
+            direction = refract(ray.Direction, hit.Normal, ri);   // attenuation stays the albedo: the light that went through
+        }
 
-            attenuation   = 1.0f;
-            ray.Origin    = hit.Position;
-            ray.Direction = normalize((ri * sinTheta > 1.0f || reflectance(cosTheta, ri) > RandomFloat(g_Seed)) 
-                          ? reflect(ray.Direction, hit.Normal)
-                          : refract(ray.Direction, hit.Normal, ri))
-                          ;
-            return true;
-        }
+        // Roughness on both: frosted glass. hit.Normal faces the ray, so a reflection leaves on its side (dot > 0) and
+        // a refraction goes through (dot < 0); a perturbation that crossed to the wrong side keeps the smooth direction.
+        const float3 rough  = normalize(direction + mat.Roughness * RandomUnitVector(g_Seed));
+        const bool   intact = (dot(rough, hit.Normal) > 0.0f) == (dot(direction, hit.Normal) > 0.0f);
+        ray.Direction = intact ? rough : normalize(direction);   // ?: on values already computed: fine
+        return true;
+    }
+    if (RandomFloat(g_Seed) < mat.Metallic)
+    {
+        ray.Direction = normalize(reflect(ray.Direction, hit.Normal) + (mat.Roughness * RandomUnitVector(g_Seed)));
+        return dot(ray.Direction, hit.Normal) > 0;
     }
 
-    return false;
+    float3 direction = hit.Normal + RandomUnitVector(g_Seed);
+    if (dot(direction, direction) < 1e-8f) direction = hit.Normal;
+
+    ray.Direction = normalize(direction);
+    return true;
 }
 
 float2 DirToSphericalUV(float3 dir)
@@ -413,6 +411,7 @@ float2 DirToSphericalUV(float3 dir)
 
 float3 RayColor(in Ray ray)
 {
+    float3 radiance    = 0.0f;
     float3 attenuation = 1.0f;
 
     for (uint bounce = 0; bounce < Params.MaxBounces; bounce++)
@@ -420,24 +419,18 @@ float3 RayColor(in Ray ray)
         HitRecord hitRecord;
         if (!HitScene(ray, 0.01f, 3.402823466e+38f, hitRecord))
         {
-            return attenuation * Skybox.SampleLevel(SkyboxSampler, DirToSphericalUV(ray.Direction), 0).rgb;
+            return radiance + attenuation * Skybox.SampleLevel(SkyboxSampler, DirToSphericalUV(ray.Direction), 0).rgb;
         }
 
         const MaterialData mat = Materials[hitRecord.MaterialIndex];
-
-        // Lovită din spate: raza a parcurs hitRecord.Distance prin interiorul materialului.
-        if (mat.Type == g_MaterialDielectric && !hitRecord.FrontFace)
-        {
-            // Albedo = culoarea văzută printr-o grosime AbsorptionDistance; max: pow(0, x) e bine definit, log2(0) nu.
-            attenuation *= pow(max(mat.Albedo, 1e-4f), hitRecord.Distance / mat.AbsorptionDistance);
-        }
+        radiance += attenuation * mat.Emission;
 
         float3 materialAttenuation;
-        if (!Scatter(Materials[hitRecord.MaterialIndex], ray, hitRecord, materialAttenuation)) return 0.0f;
+        if (!Scatter(mat, ray, hitRecord, materialAttenuation)) return radiance;
         attenuation *= materialAttenuation;
     }
 
-    return 0.0f;
+    return radiance;
 }
 
 // The pinhole ray through the pixel's center (no jitter, no lens) and what it hits first: the depth output's

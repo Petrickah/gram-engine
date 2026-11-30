@@ -14,23 +14,20 @@ namespace Gram { class MeshStore; }
 
 struct CameraControls
 {
-    glm::vec3 Position      = { 0.0f, 0.0f, 2.0f };
-    float     Yaw           = 00.0f; // degrees, around Y axis; 0 = looks at -Z
-    float     Pitch         = 00.0f; // degrees, up/down; limited at ±89
-    float     FovY          = 45.0f; // degrees
-    float     FStop         = 05.6f; // f/1.4 (wide open, most blur) ... f/22 (almost everything sharp)
-    float     FocusDistance = 02.2f; // metres to the sharp plane (camera at z = 2, first sphere at z = -0.2)
-    float     BokehScale    = 01.0f; // artistic: multiplies the physical lens radius (1 = a real camera)
+    glm::vec3 Position       = { 0.0f, 0.0f, 2.0f };
+    float     Yaw            = 00.0f; // degrees, around Y axis; 0 = looks at -Z
+    float     Pitch          = 00.0f; // degrees, up/down; limited at ±89
+    float     FovY           = 45.0f; // degrees
+    float     FStop          = 05.6f; // f/1.4 (wide open, most blur) ... f/22 (almost everything sharp)
+    float     FocusDistance  = 02.2f; // metres to the sharp plane (camera at z = 2, first sphere at z = -0.2)
+    float     BokehScale     = 01.0f; // artistic: multiplies the physical lens radius (1 = a real camera)
     bool      PostProcessDoF = false; // false: the lens blurs in the ray tracer; true: a pinhole here, DepthOfField.hlsl blurs from the depth output
-    uint32_t  MaxBounces    = 6;
+    uint32_t  MaxBounces     = 6;
 };
 
 // The GPU-side structs (RayTracerParams: the camera uniform; SphereData, MaterialData: the storage
 // buffers' elements) and every binding number are generated from Content/shaders/RayTracer.pass.ron into
 // Passes.generated.hpp, the same layout as RayTracer.generated.hlsli.
-
-// What MaterialData::Type holds: the same numbers as RayTracer.hlsl's g_Material* constants.
-enum class MaterialType : uint32_t { Lambertian, Metal, Dielectric };
 
 // The game's scene: one complete scene raytraced from Content/shaders/RayTracer.hlsl, drawn into the
 // renderer's scene target (shown by the editor's viewport panel), at whatever size the target currently has.

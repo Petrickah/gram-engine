@@ -172,12 +172,12 @@ bool MeshStore::LoadMaterials(const std::filesystem::path& mtl)
 
         // Every other line describes the material last named. One before any "newmtl" changes the default.
         Material& material = m_Materials.back();
-        if      (kind == "Kd") words >> material.Albedo.r   >> material.Albedo.g   >> material.Albedo.b;
-        else if (kind == "Ke") words >> material.Emission.r >> material.Emission.g >> material.Emission.b;
-        else if (kind == "Pr") words >> material.Roughness;
-        else if (kind == "Pm") words >> material.Metallic;
-        else if (kind == "Ni") words >> material.IOR;
-        else if (kind == "d")  words >> material.Opacity;
+        if      (kind == "Kd") { words >> material.Albedo.r   >> material.Albedo.g   >> material.Albedo.b;   }
+        else if (kind == "Pm") { words >> material.Metallic;                                                 }
+        else if (kind == "Ke") { words >> material.Emission.r >> material.Emission.g >> material.Emission.b; }
+        else if (kind == "Pr") { words >> material.Roughness;                                                }
+        else if (kind == "Tf") { words >> material.Transmission.x >> material.Transmission.y >> material.Transmission.z; }
+        else if (kind == "Ni") { words >> material.Ior;                                                      }
         // "#", "Ks", "illum", "Ps", "Pc", "Pcr", "aniso", "anisor": ignored.
     }
     return true;

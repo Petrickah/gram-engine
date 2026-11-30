@@ -36,12 +36,12 @@ public:
     struct Material
     {
         std::string Name;
-        glm::vec3   Albedo    = glm::vec3(0.8f);   // Kd
-        glm::vec3   Emission  = glm::vec3(0.0f);   // Ke
-        float       Roughness = 0.5f;              // Pr
-        float       Metallic  = 0.0f;              // Pm
-        float       IOR       = 1.5f;              // Ni
-        float       Opacity   = 1.0f;              // d
+        glm::vec3   Albedo       = glm::vec3(0.8f);    // Kd
+        float       Metallic     = 0.0f;    // Pm
+        glm::vec3   Emission     = glm::vec3(0.0f);    // Ke
+        float       Roughness    = 0.5f;    // Pr
+        glm::vec3   Transmission = glm::vec3(0.0f);    // Tf: only glass materials have it; none = opaque
+        float       Ior          = 1.5f;    // Ni
     };
 
 public:

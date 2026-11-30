@@ -33,13 +33,13 @@ Each one leaves the existing scene rendering as before; that is the first check 
 | roughness | `Pr` | from `Ns` (`Ns = (1 - roughness)^2 * 1000`), else 0.5 |
 | index of refraction | `Ni` | 1.5 |
 | emission | `Ke` | black |
-| transmission | to be found (see below) | 0 |
+| transmission | `Tf` (written only for materials with Transmission) | 0 |
 
 The current materials fit it: Lambertian = metallic 0; Metal = metallic 1, roughness for fuzz; Dielectric = transmission 1 with the IOR. Emission is new.
 
 What Blender's exporter does (checked on Blender 5.3, 2026-11-24): `Pr`/`Pm` only with the OBJ exporter's *PBR Extensions* option, which then drops `Ns`/`Ka` and adds `Pr`, `Pm`, `Ps`, `Pc`, `Pcr`, `aniso`, `anisor`. Without it roughness survives only in `Ns` (Gold's `Pr 0.2` was `Ns 640`) and metal as `illum 3`. The reader goes line by line, keyword first, takes the keys it knows and ignores the rest, so both exports load.
 
-**Still unknown, check at step 4:** how Blender writes transmission (`d`, `Tf` or another key) and emission strength (folded into `Ke` or a key of its own). Export one object with Transmission 1 and one with an Emission Strength other than 1, and read the `.mtl`.
+**Checked at step 4** (`Content/scenes/cubes/`, 2026-11-30): transmission goes into `Tf` (`Tf 1 1 1` for Transmission 1), written only on materials that have it; `d` is Alpha (1 on a glass material). Emission strength is folded into `Ke` (Strength 5 on orange: `Ke 5.0 2.08 0.66`), so `Ke` is read as is, values above 1 included.
 
 ## Later, not now
 
