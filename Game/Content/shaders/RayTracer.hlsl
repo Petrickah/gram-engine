@@ -91,12 +91,6 @@ float3 RayAt(in Ray ray, float distance)
     return ray.Origin + distance * ray.Direction;
 }
 
-void SetFaceNormal(inout HitRecord rec, float3 direction, float3 normal)
-{
-    rec.FrontFace = dot(direction, normal) < 0;
-    rec.Normal    = rec.FrontFace ? normal : -normal;
-}
-
 bool HitSurface(float3 center, float radius, float outwardSign, in Ray ray, float tmin, float tmax, out HitRecord rec)
 {
     float3 oc     = center - ray.Origin;
@@ -115,9 +109,12 @@ bool HitSurface(float3 center, float radius, float outwardSign, in Ray ray, floa
             return false;
     }
 
+    const float3 normal = outwardSign * (rec.Position - center) / radius;   // already unit length: |P - C| = radius
+
     rec.Distance  = root;
     rec.Position  = RayAt(ray, rec.Distance);
-    SetFaceNormal(rec, ray.Direction, outwardSign * (rec.Position - center) / radius);
+    rec.FrontFace = dot(ray.Direction, normal) < 0.0f;
+    rec.Normal    = rec.FrontFace ? normal : -normal;
     return true;
 }
 
@@ -148,10 +145,14 @@ bool HitTriangle(in TriangleData t, in Ray ray, float tmin, float tmax, out HitR
     const float root = invDet * dot(edge2, sCrossEdge1); // the distance along the ray to the triangle's plane
     if (root <= tmin || root >= tmax) return false; // behind the ray (or too close), or farther than the closest hit so far
 
+    const float  w      = 1.0f - u - v;
+    const float3 smooth = normalize(w * t.Normal1 + u * t.Normal2 + v * t.Normal3);   // the file's normals, blended
+
     rec.Distance      = root;
     rec.Position      = RayAt(ray, rec.Distance);
+    rec.FrontFace     = dot(ray.Direction, normal) < 0.0f;     // the flat normal decides the side: inside or outside
+    rec.Normal        = rec.FrontFace ? smooth : -smooth;      // the smooth one is what Scatter bends light around
     rec.MaterialIndex = t.Material;
-    SetFaceNormal(rec, ray.Direction, normal);
     return true;
 }
 
@@ -381,14 +382,14 @@ bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 at
 
         // Roughness on both: frosted glass. hit.Normal faces the ray, so a reflection leaves on its side (dot > 0) and
         // a refraction goes through (dot < 0); a perturbation that crossed to the wrong side keeps the smooth direction.
-        const float3 rough  = normalize(direction + mat.Roughness * RandomUnitVector(g_Seed));
+        const float3 rough  = normalize(direction + mat.Roughness * mat.Roughness * RandomUnitVector(g_Seed));
         const bool   intact = (dot(rough, hit.Normal) > 0.0f) == (dot(direction, hit.Normal) > 0.0f);
         ray.Direction = intact ? rough : normalize(direction);   // ?: on values already computed: fine
         return true;
     }
     if (RandomFloat(g_Seed) < mat.Metallic)
     {
-        ray.Direction = normalize(reflect(ray.Direction, hit.Normal) + (mat.Roughness * RandomUnitVector(g_Seed)));
+        ray.Direction = normalize(reflect(ray.Direction, hit.Normal) + (mat.Roughness * mat.Roughness * RandomUnitVector(g_Seed)));
         return dot(ray.Direction, hit.Normal) > 0;
     }
 

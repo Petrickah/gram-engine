@@ -12,15 +12,20 @@
 
 namespace Gram { class MeshStore; }
 
+// The defaults are the camera of Content/scenes/random-objects/random-objects.blend, the scene loaded at startup,
+// so the two renders can be compared as they are. From Blender (Z up) to here (Y up, the OBJ export's axes):
+// position (x, y, z) -> (x, z, -y), pitch = rotation X - 90, yaw = -rotation Z, and FovY from the focal length
+// on Blender's 36 mm wide sensor: 2 atan(18 / focal * 9/16) for 16:9 (50 mm -> ~23 degrees).
+// GenerateBookScene sets the book's own camera.
 struct CameraControls
 {
-    glm::vec3 Position       = { 0.0f, 0.0f, 2.0f };
-    float     Yaw            = 00.0f; // degrees, around Y axis; 0 = looks at -Z
-    float     Pitch          = 00.0f; // degrees, up/down; limited at ±89
-    float     FovY           = 45.0f; // degrees
-    float     FStop          = 05.6f; // f/1.4 (wide open, most blur) ... f/22 (almost everything sharp)
-    float     FocusDistance  = 02.2f; // metres to the sharp plane (camera at z = 2, first sphere at z = -0.2)
-    float     BokehScale     = 01.0f; // artistic: multiplies the physical lens radius (1 = a real camera)
+    glm::vec3 Position       = { -12.0f, 6.5f, 12.5f };   // Blender: (-12, -12.5, 6.5)
+    float     Yaw            =  47.5f; // degrees, around Y axis; 0 = looks at -Z (Blender: rotation Z -47.5)
+    float     Pitch          = -17.5f; // degrees, up/down; limited at ±89 (Blender: rotation X 72.5)
+    float     FovY           =  23.0f; // degrees (Blender: 50 mm)
+    float     FStop          =  01.8f; // f/1.4 (wide open, most blur) ... f/22 (almost everything sharp)
+    float     FocusDistance  =  12.5f; // metres to the sharp plane: the middle of the objects
+    float     BokehScale     =  01.0f; // artistic: multiplies the physical lens radius (1 = a real camera)
     bool      PostProcessDoF = false; // false: the lens blurs in the ray tracer; true: a pinhole here, DepthOfField.hlsl blurs from the depth output
     uint32_t  MaxBounces     = 6;
 };

@@ -93,7 +93,7 @@ void RayTracePass::GenerateBookScene()
             if (glm::length(center - glm::vec3(4.0f, 0.2f, 0.0f)) <= 0.9f) continue;   // room for the big metal one
 
             if      (choose < 0.80f) add(center, 0.2f, Gram::Material { .Albedo = randomColor() * randomColor() });
-            else if (choose < 0.95f) add(center, 0.2f, Gram::Material { .Albedo = randomColor(0.5f, 1.0f), .Metallic = 1, .Roughness = random(0.0f, 0.5f) });
+            else if (choose < 0.95f) add(center, 0.2f, Gram::Material { .Albedo = randomColor(0.5f, 1.0f), .Metallic = 1, .Roughness = std::sqrt(random(0.0f, 0.5f)) });
             else                     add(center, 0.2f, Gram::Material { .Albedo = glm::vec3(1.0f), .Transmission = 1.0f, .Ior = 1.5f });
         }
     }
@@ -137,6 +137,7 @@ bool RayTracePass::PackScene()
     // Each Mesh entity: its material after the spheres', then its object's triangles, all pointing at it.
     const std::vector<Gram::MeshStore::Object>& objects   = m_MeshStore.GetObjects();
     const std::vector<glm::vec3>&               positions = m_MeshStore.GetPositions();
+    const std::vector<glm::vec3>&               normals   = m_MeshStore.GetNormals();
     bool full = false;   // a buffer ran out: what's left of the scene isn't drawn
     m_World.Each<Gram::Mesh>([&](Gram::ObjectID entity, Gram::Mesh& m)
     {
@@ -155,13 +156,27 @@ bool RayTracePass::PackScene()
 
         const uint32_t materialIndex = static_cast<uint32_t>(materials.size() - 1);
 
+        
         for (size_t index = 0; index + 2 < object.Corners.size(); index += 3)
         {
+            const glm::vec3 v1   = positions[object.Corners[index + 0].Position];
+            const glm::vec3 v2   = positions[object.Corners[index + 1].Position];
+            const glm::vec3 v3   = positions[object.Corners[index + 2].Position];
+            const glm::vec3 flat = glm::normalize(glm::cross(v2 - v1, v3 - v1));
+            const auto normalOf = [&](const Gram::MeshStore::Corner& c)
+            {
+                return c.Normal == Gram::MeshStore::NoIndex ? flat : normals[c.Normal];
+            };
+            
+            const glm::vec3 n1 = normalOf(object.Corners[index + 0]);
+            const glm::vec3 n2 = normalOf(object.Corners[index + 1]);
+            const glm::vec3 n3 = normalOf(object.Corners[index + 2]);
+
             triangles.push_back(TriangleData {
-                .Vertex1  = positions[object.Corners[index + 0].Position],
+                .Vertex1  = v1, .Normal1  = n1,
+                .Vertex2  = v2, .Normal2  = n2,
+                .Vertex3  = v3, .Normal3  = n3,
                 .Material = materialIndex,
-                .Vertex2  = positions[object.Corners[index + 1].Position],
-                .Vertex3  = positions[object.Corners[index + 2].Position],
             });
         }
     });

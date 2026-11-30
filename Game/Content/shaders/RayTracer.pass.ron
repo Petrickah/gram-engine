@@ -33,9 +33,10 @@ Pass(
             Field(name: "material_index", ty: U32),
         ]),
         Buffer(name: "triangles", element: "TriangleData", fields: [
-            Field(name: "vertex1",  ty: Vec3), Field(name: "material", ty: U32),   // one material per triangle: Materials[material]
-            Field(name: "vertex2",  ty: Vec3),
-            Field(name: "vertex3",  ty: Vec3),
+            Field(name: "vertex1",  ty: Vec3), Field(name: "normal1", ty: Vec3),
+            Field(name: "vertex2",  ty: Vec3), Field(name: "normal2", ty: Vec3),
+            Field(name: "vertex3",  ty: Vec3), Field(name: "normal3", ty: Vec3),
+            Field(name: "material", ty: U32),   // one material per triangle: Materials[material]
         ]),
         Buffer(name: "materials", element: "MaterialData", fields: [
             Field(name: "albedo",       ty: Vec3),
