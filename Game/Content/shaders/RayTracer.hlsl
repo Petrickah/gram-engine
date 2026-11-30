@@ -19,7 +19,7 @@ static uint g_SphereTests = 0;   // ...and sphere tests (its leaves, the ground,
 
 static const float g_PI                 = 3.14159265359;
 static const float g_Miss               = 3.402823466e+38f;
-static const uint  g_StackSize          = 16;
+static const uint  g_StackSize          = 32;
 // Material Types; Keep the numeric values 1:1 with C++
 static const uint  g_MaterialLambertian = 0;
 static const uint  g_MaterialMetal      = 1;
@@ -192,42 +192,33 @@ bool HitSphere(in SphereData s, in Ray ray, float tmin, float tmax, out HitRecor
     return hit;
 }
 
-bool HitSpheresBvh(in Ray ray, float tmin, float tmax, out HitRecord hitRecord)
+// Walks one tree of the Nodes buffer, from `root`: its leaves hold triangles or spheres.
+bool HitBVH(uint root, bool triangles, in Ray ray, float tmin, float tmax, out HitRecord hitRecord)
 {
     hitRecord = (HitRecord)0;
-    if (Params.NodeCount == 0) return false;   // an empty scene has no root
-
     const float3 invDirection = 1.0f / ray.Direction;
     bool  hitAnything = false;
     float hitClosest  = tmax;
 
-    for (uint index = 0; index < Params.LargeCount; index++)
-    {
-        HitRecord temp;
-        if (HitSphere(Spheres[index], ray, tmin, hitClosest, temp))
-        {
-            hitAnything = true;
-            hitClosest  = temp.Distance;
-            hitRecord   = temp;
-        }
-    }
-
     uint top = 0;
     uint stack[g_StackSize];
-    stack[top++] = 0;   // the root
-    while (top > 0)     // while there is something on the stack
+    stack[top++] = root;   // the sphere tree's is 0, the triangle tree's Params.TriangleRoot
+    while (top > 0)
     {
         const BVHNode node = Nodes[stack[--top]];
 
         // hitClosest, not tmax: a box entirely behind the closest hit so far can't hold a closer one.
         if (HitBox(node.Min, node.Max, ray.Origin, invDirection, tmin, hitClosest) == g_Miss) continue;
 
-        if (node.Count > 0)   // a leaf: test its spheres, like HitSpheres does
+        if (node.Count > 0)    // a leaf: test its primitives, like HitSpheres or HitTriangles does
         {
             for (uint index = node.First; index < node.First + node.Count; index++)
             {
                 HitRecord temp;
-                if (HitSphere(Spheres[Params.LargeCount + index], ray, tmin, hitClosest, temp))
+                const bool hit = triangles ? HitTriangle(Triangles[index], ray, tmin, hitClosest, temp)
+                                           : HitSphere(Spheres[Params.LargeCount + index], ray, tmin, hitClosest, temp);
+                
+                if (hit)
                 {
                     hitAnything = true;
                     hitClosest  = temp.Distance;
@@ -235,6 +226,8 @@ bool HitSpheresBvh(in Ray ray, float tmin, float tmax, out HitRecord hitRecord)
                 }
             }
         }
+        // An interior node: its children are at node.First and node.First + 1, absolute indices in Nodes (C++ added
+        // TriangleRoot to the triangle tree's when it put both trees in one buffer).
         else if (top + 2 <= g_StackSize)   // an interior node: walk both children (guarded: the stack is fixed)
         {
             const BVHNode left    = Nodes[node.First];
@@ -263,9 +256,10 @@ bool HitSpheres(in Ray ray, float tmin, float tmax, out HitRecord hitRecord)
     bool hitAnything = false;
     float hitClosest = tmax;
 
-    if (Params.UseBvh != 0) return HitSpheresBvh(ray, tmin, tmax, hitRecord);
-
-    for (uint index = 0; index < Params.SphereCount; index++)
+    // Without the tree: every sphere. With it, only the large ones (Spheres[0, LargeCount): the ground, outside
+    // the tree) one by one, then the tree, which starts with tmax already shortened by them.
+    const uint linearCount = Params.UseBvh != 0 ? Params.LargeCount : Params.SphereCount;
+    for (uint index = 0; index < linearCount; index++)
     {
         if (HitSphere(Spheres[index], ray, tmin, hitClosest, temp))
         {
@@ -273,6 +267,13 @@ bool HitSpheres(in Ray ray, float tmin, float tmax, out HitRecord hitRecord)
             hitClosest  = temp.Distance;
             hitRecord   = temp;
         }
+    }
+
+    // The sphere tree is Nodes[0, TriangleRoot): empty when the triangle tree starts at 0.
+    if (Params.UseBvh != 0 && Params.TriangleRoot > 0 && HitBVH(0, false, ray, tmin, hitClosest, temp))
+    {
+        hitAnything = true;
+        hitRecord   = temp;
     }
 
     return hitAnything;
@@ -284,7 +285,12 @@ bool HitTriangles(in Ray ray, float tmin, float tmax, out HitRecord hitRecord)
     bool hitAnything = false;
     float hitClosest = tmax;
 
-    // if (Params.UseBvh != 0) return HitSpheresBvh(ray, tmin, tmax, hitRecord);
+    // The triangle tree is Nodes[TriangleRoot, NodeCount): empty when it ends where it starts.
+    if (Params.UseBvh != 0)
+    {
+        hitRecord = (HitRecord)0;
+        return Params.NodeCount > Params.TriangleRoot && HitBVH(Params.TriangleRoot, true, ray, tmin, tmax, hitRecord);
+    }
 
     for (uint index = 0; index < Params.TriangleCount; index++)
     {

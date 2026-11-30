@@ -23,6 +23,7 @@ Pass(
         Field(name: "box_threshold",    ty: U32),        // the heat map: this many box tests = full red
         Field(name: "sphere_threshold", ty: U32),        // ... this many sphere tests = full blue; past either one, white
         Field(name: "triangle_count",   ty: U32),
+        Field(name: "triangle_root",    ty: U32),
     ],
     buffers: [
         Buffer(name: "spheres", element: "SphereData", fields: [

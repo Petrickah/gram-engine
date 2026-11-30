@@ -83,11 +83,10 @@ private:
 
     bool           m_SceneChanged  = false;
     uint32_t       m_FrameCounter  = 0;
-    uint32_t       m_SphereCount   = 0;
-    uint32_t       m_MaterialCount = 0;
     CameraControls m_CameraControls;
 
-    BVHTree           m_Tree;
+    BVHTree           m_SphereTree;
+    BVHTree           m_TriangleTree;
     bool              m_UseBvh       = true;
     bool              m_RebuildTree  = false;                    // set by the Build combo: rebuild even if the scene didn't change
     BVHTree::Strategy m_TreeStrategy = BVHTree::Strategy::Sah;
@@ -103,20 +102,26 @@ private:
         float    Sharpening  = 0.2f;   // RCAS, in stops below its strongest (0 = the most); AMD's default
     } m_Quality;
 
-    bool           m_DebugWholePath = false;   // the heat map counts every bounce, not only the camera's ray
-    uint32_t       m_DebugView = 0;      // the heat map: 0 off, 1 box tests, 2 sphere tests, 3 both
-    uint32_t       m_BoxThreshold    = 64;    // the heat map: box tests for full red
-    uint32_t       m_SphereThreshold = 16;    // ... sphere tests for full blue
-    uint32_t       m_LargeCount = 0;   // Spheres[0, m_LargeCount): outside the tree (the ground)
-    std::vector<SphereData> m_PackedSpheres;   // last frame's spheres in the World's order, before the tree reordered them
-    BVHTree::Stats m_TreeStats;
+    bool           m_DebugWholePath = false;     // the heat map counts every bounce, not only the camera's ray
+    uint32_t       m_DebugView         = 0;      // the heat map: 0 off, 1 box tests, 2 sphere tests, 3 both
+    uint32_t       m_BoxThreshold      = 64;     // the heat map: box tests for full red
+    uint32_t       m_SphereThreshold   = 16;     // ... sphere tests for full blue
+    uint32_t       m_LargeSpheresCount = 0;      // Spheres[0, m_LargeCount): outside the tree (the ground)
+    std::vector<SphereData> m_PackedSpheres;     // last frame's spheres in the World's order, before the tree reordered them
+    std::vector<TriangleData> m_PackedTriangles; // last frame's triangles in the World's order (the Mesh entities'), before the tree reordered them
+    BVHTree::Stats m_SphereTreeStats;
+    BVHTree::Stats m_TriangleTreeStats;
 
     std::vector<MaterialData> m_Materials;
     std::vector<SphereData>   m_Spheres;
+    std::vector<TriangleData> m_Triangles;
+    std::vector<BVHNode>      m_Nodes;              // both trees, as uploaded: the spheres', then the triangles'
+    uint32_t                  m_TriangleRoot = 0;   // where the triangle tree starts in m_Nodes
 
-    // Triangles of the World's Mesh entities (their MeshStore objects), filled by PackScene; no tree over them yet.
-    static constexpr uint32_t  m_TriangleCapacity = 4096;
-    std::vector<TriangleData>  m_Triangles;
+    static constexpr uint32_t m_TriangleCount = 4096;
+    static constexpr uint32_t m_SphereCount   = 512;
+    static constexpr uint32_t m_MaterialCount = 512;
+
 };
 
 #endif // #ifdef GRAM_VULKAN_RENDERER
