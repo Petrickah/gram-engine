@@ -13,13 +13,14 @@ struct HitRecord
     uint   MaterialIndex;
 };
 
-static uint g_Seed  = 0;
+static uint g_Seed        = 0;
 static uint g_BoxTests    = 0;   // the heat map's two measures, per ray: box tests (the BVH's nodes)...
 static uint g_SphereTests = 0;   // ...and sphere tests (its leaves, the ground, or every sphere without it)
 
 static const float g_PI                 = 3.14159265359;
 static const float g_Miss               = 3.402823466e+38f;
 static const uint  g_StackSize          = 32;
+static const float g_TieDistance        = 1e-4f;   // metres: two hits closer than this are a tie (coplanar faces, objects touching)
 // Material Types; Keep the numeric values 1:1 with C++
 static const uint  g_MaterialLambertian = 0;
 static const uint  g_MaterialMetal      = 1;
@@ -158,6 +159,19 @@ bool HitTriangle(in TriangleData t, in Ray ray, float tmin, float tmax, out HitR
     return true;
 }
 
+// A ray's 1 / direction for HitBox, kept finite: a component near 0 gives a huge number instead of infinity.
+// MoltenVK compiles shaders with Metal's fast math, which assumes no infinity or NaN ever appears; with one in
+// the slab test (0 x inf when the ray starts on a box's plane, min/max of a NaN) a box could be reported missed,
+// and the triangles inside it with it (a dark spot on the red sphere, SAH only, Mac only: RADV was fine).
+float3 SafeInverse(float3 direction)
+{
+    const float  tiny = 1e-20f;
+    const float3 size = max(abs(direction), tiny);
+    return float3(direction.x < 0.0f ? -1.0f : 1.0f,
+                  direction.y < 0.0f ? -1.0f : 1.0f,
+                  direction.z < 0.0f ? -1.0f : 1.0f) / size;
+}
+
 float HitBox(float3 boxMin, float3 boxMax, float3 origin, float3 invDirection, float tmin, float tmax)
 {
     g_BoxTests++;
@@ -169,7 +183,9 @@ float HitBox(float3 boxMin, float3 boxMax, float3 origin, float3 invDirection, f
     const float3 exit  = max(t0, t1);   // ... the later one the exit
 
     const float near = max(max(enter.x, enter.y), max(enter.z, tmin));   // the last entry
-    const float far  = min(min(exit.x,  exit.y),  min(exit.z,  tmax));   // the first exit
+    // The first exit, widened by a few float roundings (Ize, "Robust BVH Ray Traversal", 2013): rounded the
+    // other way, a ray grazing the box would come out with exit just before entry.
+    const float far  = min(min(exit.x, exit.y), min(exit.z, tmax)) * (1.0f + 2.0f * 3.0f * 1.19209290e-7f);
     return near <= far ? near : g_Miss;
 }
 
@@ -192,11 +208,21 @@ bool HitSphere(in SphereData s, in Ray ray, float tmin, float tmax, out HitRecor
     return hit;
 }
 
+// Whether `candidate` takes the place of `closest`. Clearly nearer wins; a tie (two surfaces at the same distance,
+// facing opposite ways: an object resting on another, bottom and top face in one plane) goes to the front face, so
+// the winner doesn't depend on which was tested first (the file's order without the tree, the tree's with it).
+// Kept as a guard against such z-fighting; it wasn't the dark spot's cause (see HitBVH's leaf).
+bool Replaces(in HitRecord candidate, in HitRecord closest)
+{
+    if (candidate.Distance < closest.Distance - g_TieDistance) return true;
+    return candidate.Distance < closest.Distance + g_TieDistance && candidate.FrontFace && !closest.FrontFace;
+}
+
 // Walks one tree of the Nodes buffer, from `root`: its leaves hold triangles or spheres.
 bool HitBVH(uint root, bool triangles, in Ray ray, float tmin, float tmax, out HitRecord hitRecord)
 {
     hitRecord = (HitRecord)0;
-    const float3 invDirection = 1.0f / ray.Direction;
+    const float3 invDirection = SafeInverse(ray.Direction);
     bool  hitAnything = false;
     float hitClosest  = tmax;
 
@@ -207,18 +233,25 @@ bool HitBVH(uint root, bool triangles, in Ray ray, float tmin, float tmax, out H
     {
         const BVHNode node = Nodes[stack[--top]];
 
-        // hitClosest, not tmax: a box entirely behind the closest hit so far can't hold a closer one.
-        if (HitBox(node.Min, node.Max, ray.Origin, invDirection, tmin, hitClosest) == g_Miss) continue;
+        // hitClosest, not tmax: a box entirely behind the closest hit so far can't hold a closer one. Plus the tie
+        // distance: a box starting right at the closest hit may hold a front face tied with it.
+        const float reach = hitAnything ? hitClosest + g_TieDistance : hitClosest;
+        if (HitBox(node.Min, node.Max, ray.Origin, invDirection, tmin, reach) == g_Miss) continue;
 
         if (node.Count > 0)    // a leaf: test its primitives, like HitSpheres or HitTriangles does
         {
             for (uint index = node.First; index < node.First + node.Count; index++)
             {
+                // if/else, not ?: — HLSL 2018 evaluates both sides of a ternary. Both calls then ran, each copying
+                // its `out` record into temp, and HitSphere copies back an unwritten record when it misses: a
+                // triangle's hit, kept in `hit`, ended up with garbage in temp (the dark spot, Mac only: what an
+                // unwritten value holds is up to the driver). HitSphere also read Spheres past their end.
                 HitRecord temp;
-                const bool hit = triangles ? HitTriangle(Triangles[index], ray, tmin, hitClosest, temp)
-                                           : HitSphere(Spheres[Params.LargeCount + index], ray, tmin, hitClosest, temp);
-                
-                if (hit)
+                bool hit;
+                if (triangles) hit = HitTriangle(Triangles[index], ray, tmin, reach, temp);
+                else           hit = HitSphere(Spheres[Params.LargeCount + index], ray, tmin, reach, temp);
+
+                if (hit && (!hitAnything || Replaces(temp, hitRecord)))
                 {
                     hitAnything = true;
                     hitClosest  = temp.Distance;
@@ -232,8 +265,8 @@ bool HitBVH(uint root, bool triangles, in Ray ray, float tmin, float tmax, out H
         {
             const BVHNode left    = Nodes[node.First];
             const BVHNode right   = Nodes[node.First + 1];
-            const float   toLeft  = HitBox(left.Min,  left.Max,  ray.Origin, invDirection, tmin, hitClosest);
-            const float   toRight = HitBox(right.Min, right.Max, ray.Origin, invDirection, tmin, hitClosest);
+            const float   toLeft  = HitBox(left.Min,  left.Max,  ray.Origin, invDirection, tmin, reach);
+            const float   toRight = HitBox(right.Min, right.Max, ray.Origin, invDirection, tmin, reach);
 
             // The farther one pushed first: the nearer is popped next, and a hit in it may make the farther one skippable.
             const bool  leftIsNearer = toLeft <= toRight;
@@ -242,8 +275,8 @@ bool HitBVH(uint root, bool triangles, in Ray ray, float tmin, float tmax, out H
             const uint  nearNode = leftIsNearer ? node.First : node.First + 1;
             const uint  farNode  = leftIsNearer ? node.First + 1 : node.First;
 
-            if (farDist  != g_Miss && top < g_StackSize) stack[top++] = farNode;
-            if (nearDist != g_Miss && top < g_StackSize) stack[top++] = nearNode;
+            if (farDist  != g_Miss || top < g_StackSize) stack[top++] = farNode;
+            if (nearDist != g_Miss || top < g_StackSize) stack[top++] = nearNode;
         }
     }
 
@@ -270,10 +303,15 @@ bool HitSpheres(in Ray ray, float tmin, float tmax, out HitRecord hitRecord)
     }
 
     // The sphere tree is Nodes[0, TriangleRoot): empty when the triangle tree starts at 0.
-    if (Params.UseBvh != 0 && Params.TriangleRoot > 0 && HitBVH(0, false, ray, tmin, hitClosest, temp))
+    // Nested ifs, not &&: HLSL 2018 (-HV 2018) evaluates both sides of && and ||, so HitBVH ran even with no sphere
+    // tree, from node 0 (the triangle tree's root then), reading its triangle leaves as Spheres, past their end.
+    if (Params.UseBvh != 0 && Params.TriangleRoot > 0)
     {
-        hitAnything = true;
-        hitRecord   = temp;
+        if (HitBVH(0, false, ray, tmin, hitClosest, temp))
+        {
+            hitAnything = true;
+            hitRecord   = temp;
+        }
     }
 
     return hitAnything;
@@ -289,12 +327,14 @@ bool HitTriangles(in Ray ray, float tmin, float tmax, out HitRecord hitRecord)
     if (Params.UseBvh != 0)
     {
         hitRecord = (HitRecord)0;
-        return Params.NodeCount > Params.TriangleRoot && HitBVH(Params.TriangleRoot, true, ray, tmin, tmax, hitRecord);
+        if (Params.NodeCount == Params.TriangleRoot) return false;   // no triangle tree (a separate if: see HitSpheres)
+        return HitBVH(Params.TriangleRoot, true, ray, tmin, tmax, hitRecord);
     }
 
     for (uint index = 0; index < Params.TriangleCount; index++)
     {
-        if (HitTriangle(Triangles[index], ray, tmin, hitClosest, temp))
+        const float reach = hitAnything ? hitClosest + g_TieDistance : hitClosest;   // the same tie rule as HitBVH's
+        if (HitTriangle(Triangles[index], ray, tmin, reach, temp) && (!hitAnything || Replaces(temp, hitRecord)))
         {
             hitAnything = true;
             hitClosest  = temp.Distance;

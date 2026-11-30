@@ -18,14 +18,15 @@ BVHTree::AABBBox BVHTree::Bounds(const SphereData& sphere)
 
 BVHTree::AABBBox BVHTree::Bounds(const TriangleData& triangle)
 {
-    const glm::vec3 p1 = triangle.Vertex1;
-    const glm::vec3 p2 = triangle.Vertex2;
-    const glm::vec3 p3 = triangle.Vertex3;
+    const glm::vec3 p1  = triangle.Vertex1;
+    const glm::vec3 p2  = triangle.Vertex2;
+    const glm::vec3 p3  = triangle.Vertex3;
+    const float epsilon = 1e-4f;
 
     return BVHTree::AABBBox
     {
-        .Min = glm::min(glm::min(p1, p2), p3),
-        .Max = glm::max(glm::max(p1, p2), p3)
+        .Min = glm::min(glm::min(p1, p2), p3) - epsilon,
+        .Max = glm::max(glm::max(p1, p2), p3) + epsilon
     };
 }
 
