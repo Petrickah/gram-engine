@@ -159,6 +159,7 @@ private:
     static constexpr uint32_t m_LightCount    = 4096;   // suns and points, then every emissive triangle
     uint32_t                  m_AreaLightFirst = 0;     // m_Lights[first, + count): the emissive triangles
     uint32_t                  m_AreaLightCount = 0;
+    float                     m_AreaLightPower = 0.0f;  // their power in all, the denominator of picking one (Cdf)
 
 };
 

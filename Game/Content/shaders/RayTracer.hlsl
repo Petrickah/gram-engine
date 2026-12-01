@@ -28,6 +28,11 @@ float reflectance(float cosine, float refractionIndex)
     return (r0 * r0) + (1.0f - (r0 * r0)) * pow(1.0f - cosine, 5);
 }
 
+float luminance(float3 Le)
+{
+    return dot(Le, float3(0.2126f, 0.7152f, 0.0722f));
+}
+
 uint PcgHash(uint input)
 {
     uint state = input * 747796405u + 2891336453u;
@@ -148,6 +153,54 @@ float GgxPdf(float3 N, float3 V, float3 L, float alpha)
     const float DH        = GgxD(NdotH, safeAlpha);
 
     return DH * NdotH / max(4 * VdotH, 1e-4f);
+}
+
+// includeGlossy false: the diffuse part only (Caustics off, after a diffuse hit: light off the metal is a caustic).
+float3 MaterialEval(in MaterialData mat, float3 N, float3 V, float3 L, bool includeGlossy)
+{
+    const float opaque = (1.0f - mat.Transmission) * (1.0f - mat.Transparency);
+    const float alpha  = mat.Roughness * mat.Roughness;
+    if (dot(N, L) <= 0.0f) return 0.0f;
+    float3 glossy = 0.0f;
+    if (includeGlossy) glossy = mat.Metallic * EvalGgx(N, V, L, alpha, mat.Albedo);
+    return opaque * (glossy + (1.0f - mat.Metallic) * mat.Albedo / g_PI);
+}
+
+float MaterialPdf(in MaterialData mat, float3 N, float3 V, float3 L)
+{
+    const float opaque = (1.0f - mat.Transmission) * (1.0f - mat.Transparency);
+    const float alpha  = mat.Roughness * mat.Roughness;
+    if (dot(N, L) <= 0.0f) return 0.0f;
+    return opaque * (mat.Metallic * GgxPdf(N, V, L, alpha) + (1.0f - mat.Metallic) * dot(N, L) / g_PI);
+}
+
+float PowerHeuristic(float pA, float pB)
+{
+    if (pA == 0.0f && pB == 0.0f) return 0.0f;
+    return (pA * pA) / (pA * pA + pB * pB);
+}
+
+float SunPdf(in LightData light)
+{
+    const uint groups = Params.AreaLightFirst + (Params.AreaLightCount > 0 ? 1 : 0);
+    if (groups == 0.0f) return 0.0f;
+
+    return 1.0f / (2.0f * g_PI * max(1.0f - light.CosAngle, 1e-7f)) / groups;
+}
+
+// One number for a color's brightness: Rec.709's weights, as the tone mapping's.
+float Luminance(float3 c)
+{
+    return dot(c, float3(0.2126f, 0.7152f, 0.0722f));
+}
+
+float AreaPdf(float3 Le, float d2, float cosLight)
+{
+    const uint groups = Params.AreaLightFirst + (Params.AreaLightCount > 0 ? 1 : 0);
+    if (groups == 0.0f) return 0.0f;
+    if (Params.AreaLightPower <= 0.0f) return 0.0f;
+
+    return Luminance(Le) / Params.AreaLightPower * d2 / max(cosLight, 1e-6f) / groups;
 }
 
 uint InitRandom(uint2 pixel, uint width, uint frame)
@@ -465,10 +518,13 @@ static const uint g_LobeDiffuse      = 0;
 static const uint g_LobeGlossy       = 1;   // a metal's reflection, or glass's
 static const uint g_LobeTransmission = 2;   // through glass
 
-bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 attenuation, out uint lobe)
+// opaquePart: the direction came from the material's opaque part (diffuse, metal), the part MaterialEval and
+// MaterialPdf describe; false for a pass through (transparency) and for glass, which shadow rays don't ask.
+bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 attenuation, out uint lobe, out bool opaquePart)
 {
     attenuation = mat.Albedo;
     ray.Origin  = hit.Position;
+    opaquePart  = false;
 
     // Blender's Alpha: part of the surface isn't there, the ray goes on as it came, untouched (a transmission
     // bounce: through, not diffuse, so the lights weren't asked here).
@@ -534,6 +590,7 @@ bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 at
 
     if (RandomFloat(g_Seed) < mat.Metallic)
     {
+        opaquePart = true;
         const float  alpha = mat.Roughness * mat.Roughness;
         const float3 F0    = mat.Albedo;
         const float3 N     = hit.Normal;
@@ -559,7 +616,8 @@ bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 at
     if (dot(direction, direction) < 1e-8f) direction = hit.Normal;
     ray.Direction = normalize(direction);
 
-    lobe = g_LobeDiffuse;
+    lobe       = g_LobeDiffuse;
+    opaquePart = true;
     return true;
 }
 
@@ -575,7 +633,7 @@ float2 DirToSphericalUV(float3 dir)
 
 // What a sun sends along a ray that reaches its disc (straight from the camera, a reflection, a refraction): its
 // irradiance spread over the disc's solid angle 2pi(1 - cos). The sky's own was painted over: it's a light now.
-float3 SunsSeenAlong(float3 direction)
+float3 SunsSeenAlong(float3 direction, float lastPdf)
 {
     float3 seen = 0.0f;
     for (uint i = 0; i < Params.AreaLightFirst; i++)
@@ -583,7 +641,11 @@ float3 SunsSeenAlong(float3 direction)
         const LightData light = Lights[i];
         if (light.Kind != 0) continue;
         if (dot(direction, -light.Direction) < light.CosAngle) continue;
-        seen += light.Radiance / (2.0f * g_PI * max(1.0f - light.CosAngle, 1e-7f));
+
+        // MIS: the shadow rays could have found this direction too; lastPdf 0 (the camera's ray, glass) only this way.
+        float weight = 1.0f;
+        if (lastPdf > 0.0f) weight = PowerHeuristic(lastPdf, SunPdf(light));
+        seen += weight * light.Radiance / (2.0f * g_PI * max(1.0f - light.CosAngle, 1e-7f));
     }
     return seen;
 }
@@ -592,12 +654,13 @@ float3 SunsSeenAlong(float3 direction)
 // point, and the emissive triangles as one group, by power within it), a direction to it, how far the shadow ray
 // may look, and what the light brings if nothing is in the way, divided by the probability of picking it. One
 // shadow ray per hit, whatever the number of lights, traced by CSMain's one traversal.
-bool SampleLight(in HitRecord hit, float3 albedo, out Ray shadowRay, out float shadowDistance, out float3 contribution)
+bool SampleLight(in HitRecord hit, out Ray shadowRay, out float shadowDistance, out float3 lightOverPdf, out float lightPdf)
 {
     shadowRay.Origin = hit.Position;
     shadowRay.Direction = hit.Normal;
     shadowDistance = 0.0f;
-    contribution   = 0.0f;
+    lightOverPdf   = 0.0f;
+    lightPdf       = 0.0f;
 
     const uint groups = Params.AreaLightFirst + (Params.AreaLightCount > 0 ? 1 : 0);
     if (groups == 0) return false;
@@ -611,6 +674,7 @@ bool SampleLight(in HitRecord hit, float3 albedo, out Ray shadowRay, out float s
         {
             L = RandomCone(-light.Direction, light.CosAngle, g_Seed);
             E = light.Radiance;
+            lightPdf = SunPdf(light);
             shadowDistance = g_Miss;
         }
         else if (light.Kind == 1)            // a point: a point on its sphere, up to it, the inverse square
@@ -646,6 +710,7 @@ bool SampleLight(in HitRecord hit, float3 albedo, out Ray shadowRay, out float s
         // Seen at the angle cosLight from the triangle (both sides glow, as a hit on either adds it), spread over
         // d2, times its area over the probability of picking it (Weight).
         const float cosLight = abs(dot(normalize(cross(light.Edge1, light.Edge2)), L));
+        lightPdf = AreaPdf(light.Radiance, d2, cosLight);
         E = light.Radiance * (cosLight * light.Weight / d2);
         shadowDistance = d - 0.01f;
     }
@@ -654,7 +719,7 @@ bool SampleLight(in HitRecord hit, float3 albedo, out Ray shadowRay, out float s
     if (cosSurface <= 0.0f) return false;    // behind the surface: no light, no shadow ray
 
     shadowRay.Direction = L;
-    contribution = albedo / g_PI * E * cosSurface * float(groups);   // times the groups: one was picked of them
+    lightOverPdf = E * float(groups);   // times the groups: one was picked of them
     return true;
 }
 
@@ -673,57 +738,85 @@ float3 RayColor(in Ray ray)
 {
     float3 radiance     = 0.0f;
     float3 attenuation  = 1.0f;
-    bool   lastDiffuse  = false;   // the ray left a diffuse hit: the lights were already asked there (no counting them twice)
-    bool   anyDiffuse   = false;   // the path went through a diffuse hit: what reaches a light from here on is a caustic
+    float  lastPdf      = 0.0f;    // the density the ray was sampled with, for MIS; 0: nothing else could have found it (the camera, glass)
+    bool   lastDiffuse  = false;   // the ray left a diffuse hit
+    bool   anyDiffuse   = false;   // the path went through a diffuse hit: a light reached after glass or a reflection from here on is a caustic
     uint3  bounces      = 0;       // per lobe (diffuse, glossy, transmission), against Params' limits; MaxBounces caps them all
 
     for (uint bounce = 0; bounce < Params.MaxBounces; bounce++)
     {
+        // Caustics off: what reaches a light through glass or a reflection after a diffuse hit (the sun off the gold
+        // onto the floor) is left out, found by BSDF rays or by shadow rays alike (Cycles has the same switch).
+        const bool caustic = anyDiffuse && !lastDiffuse && Params.Caustics == 0;
+
         HitRecord hitRecord;
         const bool hits = HitScene(ray, 0.01f, g_Miss, false, hitRecord);
         if (!hits)
         {
-            // The sky, and the suns a ray from the camera, a reflection or a refraction reaches. After a diffuse hit
-            // they were already asked by a shadow ray; after diffuse then glass or a reflection it's a caustic (the
-            // sun off the gold onto the floor): ~46 000 times the sky, found by chance, white fireflies that take
-            // forever to settle, so only with Caustics on (Cycles has the same switch).
+            // The sky, and the suns this ray reaches, weighted against the shadow rays that could have found them (MIS).
             float3 sky = Params.SkyStrength * Skybox.SampleLevel(SkyboxSampler, DirToSphericalUV(ray.Direction), 0).rgb;
-            if (!lastDiffuse)
-            {
-                if (!anyDiffuse || Params.Caustics != 0) sky += SunsSeenAlong(ray.Direction);
-            }
+            if (!caustic) sky += SunsSeenAlong(ray.Direction, lastPdf);
             return radiance + attenuation * sky;
         }
 
         const MaterialData mat = Materials[hitRecord.MaterialIndex];
+        const float3 N = hitRecord.Normal;
+        const float3 V = -1.0f * ray.Direction;
 
-        // An emissive mesh's triangles are area lights: found again after a diffuse hit (already asked through a
-        // shadow ray) or as a caustic (Caustics off), its emission isn't added. Anything else that glows (a sphere)
-        // is only ever found this way.
-        bool counted = false;
+        // Emission. An emissive mesh's triangles are area lights the shadow rays also find: weighted against them (MIS),
+        // per solid angle from here, d² / cosLight. Anything else that glows (a sphere) is only ever found this way.
         if (mat.Sampled != 0)
         {
-            if (lastDiffuse) counted = true;
-            else if (anyDiffuse && Params.Caustics == 0) counted = true;
+            if (!caustic)
+            {
+                float weight = 1.0f;
+                if (lastPdf > 0.0f)
+                {
+                    const float cosLight = abs(dot(N, ray.Direction));
+                    weight = PowerHeuristic(lastPdf, AreaPdf(mat.Emission, hitRecord.Distance * hitRecord.Distance, cosLight));
+                }
+                radiance += attenuation * mat.Emission * weight;
+            }
         }
-        if (!counted) radiance += attenuation * mat.Emission;
+        else
+        {
+            radiance += attenuation * mat.Emission;
+        }
 
-        uint   lobe;
-        float3 materialAttenuation;
-        if (!Scatter(mat, ray, hitRecord, materialAttenuation, lobe)) return radiance;
-        const bool diffuse = lobe == g_LobeDiffuse;
-
-        if (diffuse)
+        // Next event estimation, at every hit with something opaque: one light picked, a shadow ray to it, what the
+        // whole material (MaterialEval: every reflecting lobe in its share) sends back from it, weighted against the
+        // material's own rays (MIS). A point light can't be hit by those: weight 1. Clear glass has nothing to ask.
+        const float opaque = (1.0f - mat.Transmission) * (1.0f - mat.Transparency);
+        if (opaque > 0.0f)
         {
             Ray    shadowRay;
             float  shadowDistance;
-            float3 lightBrings;
-            if (SampleLight(hitRecord, mat.Albedo, shadowRay, shadowDistance, lightBrings))
+            float3 lightOverPdf;
+            float  lightPdf;
+            if (SampleLight(hitRecord, shadowRay, shadowDistance, lightOverPdf, lightPdf))
             {
+                const float3 L          = shadowRay.Direction;
+                const float  cosSurface = dot(N, L);
+                float wL = 1.0f;
+                if (lightPdf > 0.0f) wL = PowerHeuristic(lightPdf, MaterialPdf(mat, N, V, L));
+                const bool   includeGlossy = !(anyDiffuse && Params.Caustics == 0);   // light off the metal, after a diffuse hit: a caustic
+                const float3 contribution  = MaterialEval(mat, N, V, L, includeGlossy) * cosSurface * lightOverPdf * wL;
+
                 HitRecord blocker;
-                if (!HitScene(shadowRay, 0.01f, shadowDistance, true, blocker)) radiance += attenuation * lightBrings;
+                if (!HitScene(shadowRay, 0.01f, shadowDistance, true, blocker)) radiance += attenuation * contribution;
             }
         }
+
+        uint   lobe;
+        bool   opaquePart;
+        float3 materialAttenuation;
+        if (!Scatter(mat, ray, hitRecord, materialAttenuation, lobe, opaquePart)) return radiance;
+        const bool diffuse = lobe == g_LobeDiffuse;
+
+        // The density of the direction Scatter chose, as the shadow rays see the material (MaterialPdf), for the light
+        // this ray may find next; 0 when it came from glass or a pass through, which the shadow rays don't cover.
+        lastPdf = 0.0f;
+        if (opaquePart) lastPdf = MaterialPdf(mat, N, V, ray.Direction);
 
         // The lights were asked at this hit whatever happens next; what's limited is the ray going on from it.
         // Glass needs many (in and out of each surface, more inside a thick cone), a diffuse path few (each one darker).

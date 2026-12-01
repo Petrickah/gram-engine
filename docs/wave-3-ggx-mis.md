@@ -140,6 +140,49 @@ wB = pB² / (pL² + pB²)      for what the BSDF's own ray found
 2. The path's ray remembers the density it was sampled with (`lastPdf`). When it reaches a sun's disc or an emissive triangle: add the light times `wB`, with `pL` computed for that light at that point (`SunsSeenAlong` and the emission branch).
 3. Caustics: MIS makes most of them far less noisy; the *Caustics* switch stays, maybe on by default afterwards. Measure before deciding.
 
+### In this shader, in order (written 2026-12-01, after step a)
+
+Each piece compiles and can be checked before the next.
+
+**b1 — the material as a whole.** `Scatter` picks one lobe at random, with these probabilities: transparency `Tr`, else transmission `T`, else metal `M`, else diffuse. A shadow ray asks the whole material at once, so it needs the mix of the lobes that reflect (the transparent and refracting parts can't send light back towards a light that's on this side):
+
+```
+opaque = (1 − Tr) · (1 − T)
+MaterialEval(mat, N, V, L) = opaque · ( M · EvalGgx(N, V, L, alpha, albedo) + (1 − M) · albedo / π )     (0 when NdotL ≤ 0)
+MaterialPdf (mat, N, V, L) = opaque · ( M · GgxPdf (N, V, L, alpha)         + (1 − M) · NdotL / π )
+```
+
+and `PowerHeuristic(float pA, float pB)` = `pA² / (pA² + pB²)` (0 when both are 0).
+
+**b2 — what a light sample says about itself.** `SampleLight` today returns the whole contribution, albedo / π included. Split it: it returns the direction `L`, the shadow distance, what arrives divided by the probability of having picked that point (`lightOverPdf`: a sun `E · groups`, an emissive triangle `Le · cosLight · Weight / d² · groups`, a point `I / d² · groups`), and the density per solid angle it was picked with (`lightPdf`), for MIS:
+
+```
+SunPdf(light)              = 1 / (2π · (1 − cos_angle)) / groups
+AreaPdf(Le, d², cosLight)  = luminance(Le) / Params.AreaLightPower · d² / cosLight / groups
+a point light              = 0   (a BSDF ray can't hit it: wL = 1)
+```
+
+The area one: picking triangle i has probability `luminance(Le) · areaᵢ / total power`, a uniform point on it `1 / areaᵢ`, so per area it's `luminance(Le) / total power` whatever the triangle, and per solid angle `d² / cosLight` times that. `Params.AreaLightPower` is the total (Claude added it with this plan).
+
+**b3 — the shadow ray, at every hit.** Not only when `Scatter` chose diffuse: `MaterialEval` already holds every reflecting lobe in its proportion, so the shadow ray runs once per hit, before or after `Scatter`, skipped where `opaque` is 0 (clear glass):
+
+```
+contribution = MaterialEval(V, L) · cosSurface · lightOverPdf · wL,   wL = PowerHeuristic(lightPdf, MaterialPdf(V, L)), or 1 when lightPdf = 0
+```
+
+`attenuation` is the path's before this hit, as now.
+
+**b4 — the path's own rays.** After `Scatter`, keep `lastPdf = MaterialPdf(mat, N, V, newDirection)` when the lobe was diffuse or glossy, `0` after a transparency pass or a refraction, and `0` for the camera's ray (nothing could have sampled those: weight 1). Then:
+
+- a ray that leaves to the sky inside a sun's disc: the sun's radiance times `wB = PowerHeuristic(lastPdf, SunPdf)`, or 1 when `lastPdf` is 0 (`SunsSeenAlong` takes the weight);
+- a ray that hits a `sampled` emissive triangle: its emission times `wB = PowerHeuristic(lastPdf, AreaPdf(Le, hit distance², |dot(hit normal, ray direction)|))`, or 1.
+
+`lastDiffuse` and its rules go away: the weights do their job. `anyDiffuse` stays for the *Caustics* switch.
+
+### Done (2026-12-01)
+
+As b1–b4 above, plus `Scatter`'s `opaquePart` (glass's reflection is `g_LobeGlossy` too, but shadow rays don't ask glass) and *Caustics* off dropping the metal's share of a shadow ray after a diffuse hit, as it drops the BSDF rays'. MIS and BSDF rays only agree: the Cornell box within 1%; random-objects with its sun widened to 10 degrees and the exposure at −3 EV, to the third decimal. With the real 0.6-degree sun, BSDF rays only find it as rare huge values an 8-bit capture clips, so that comparison can't be made on the real sun.
+
 ### Checks
 
 - **Unbiased**: a scene rendered with MIS and with BSDF sampling only (no shadow rays) must average to the same image, as for the area lights in 3.4h. The furnace stays invisible (no lights there, nothing changes).

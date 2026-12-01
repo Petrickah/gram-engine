@@ -269,6 +269,7 @@ bool RayTracePass::PackScene()
             l.Weight  = static_cast<float>(0.5 * glm::length(glm::cross(l.Edge1, l.Edge2)) / p);
         }
         if (!areaLights.empty()) areaLights.back().Cdf = 1.0f;   // whatever the rounding: the last one catches every number
+        m_AreaLightPower = static_cast<float>(total);
         lights.insert(lights.end(), areaLights.begin(), areaLights.end());
     }
     m_AreaLightFirst = areaFirst;
@@ -450,6 +451,7 @@ void RayTracePass::Fill(RayTracerParams& params, Gram::VulkanPass::Context ctx)
         .Caustics            = m_CameraControls.Caustics ? 1u : 0u,
         .AreaLightFirst      = m_AreaLightFirst,
         .AreaLightCount      = m_AreaLightCount,
+        .AreaLightPower      = m_AreaLightPower,
     };
 }
 

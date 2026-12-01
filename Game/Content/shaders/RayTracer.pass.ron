@@ -31,7 +31,9 @@ Pass(
         Field(name: "transmission_bounces", ty: U32),
         Field(name: "caustics",             ty: U32),
         Field(name: "area_light_first",     ty: U32),    // Lights[area_light_first, + area_light_count): the emissive meshes' triangles,
-        Field(name: "area_light_count",     ty: U32),    // after the suns and points; one of them, picked by power, at each diffuse hit    // 1: a path that went through a diffuse hit may still see a sun's disc (fireflies)
+        Field(name: "area_light_count",     ty: U32),
+        Field(name: "area_light_power",     ty: F32),    // the emissive triangles' power in all (luminance of the emission x area): picking one
+                                                         // of emission Le has the probability luminance(Le) x its area / this (MIS needs it per hit)    // after the suns and points; one of them, picked by power, at each diffuse hit    // 1: a path that went through a diffuse hit may still see a sun's disc (fireflies)
     ],
     buffers: [
         Buffer(name: "spheres", element: "SphereData", fields: [
