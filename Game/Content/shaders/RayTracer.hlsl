@@ -90,6 +90,66 @@ float3 SampleGgxNormal(float3 n, float alpha, inout uint state)
     return normalize(t * (cos(phi) * sinTheta) + b * (sin(phi) * sinTheta) + n * cosTheta);
 }
 
+float GgxD(float NdotH, float alpha)
+{
+    float value = alpha * alpha;
+    value = NdotH * (value - 1.0f);
+    value = NdotH * value + 1.0f;
+    value = g_PI  * (value * value);
+    value = alpha / value;
+    value = alpha * value;
+    return value;
+}
+
+float SmithG1(float NdotX, float alpha)
+{
+    float value = NdotX * (1.0f + alpha);
+    value = NdotX * (1.0f - alpha) * value;
+    value = NdotX + sqrt(alpha * alpha + value);
+    value = max(value, 1e-6f);
+    value = 2.0f * NdotX / value;
+    return value;
+}
+
+float3 SchlickF(float3 F0, float VdotH)
+{
+    float3 value = 1.0f - F0;
+    value = value * pow(saturate(1.0f - VdotH), 5);
+    value = value + F0;
+    return value;
+}
+
+float3 EvalGgx(float3 N, float3 V, float3 L, float alpha, float3 F0)
+{
+    const float3 H = normalize(V + L);
+    const float  NdotV = dot(N, V);
+    const float  NdotL = dot(N, L);
+    const float  NdotH = dot(N, H);
+    const float  VdotH = dot(V, H);
+
+    if (NdotV <= 0.0f || NdotL <= 0.0f) return 0.0f;
+
+    const float  safeAlpha = max(alpha, 1e-3f);
+    const float  DH        = GgxD(NdotH, safeAlpha);
+    const float3 FVdotH    = SchlickF(F0, VdotH);
+    const float  GVL       = SmithG1(NdotV, safeAlpha) * SmithG1(NdotL, safeAlpha);
+    return DH * GVL * FVdotH / max(4 * NdotV * NdotL, 1e-4f);
+}
+
+float GgxPdf(float3 N, float3 V, float3 L, float alpha)
+{
+    const float3 H = normalize(V + L);
+    const float  NdotH = dot(N, H);
+    const float  VdotH = dot(V, H);
+
+    if (NdotH <= 0.0f || VdotH <= 0.0f) return 0.0f;
+
+    const float safeAlpha = max(alpha, 1e-3f);
+    const float DH        = GgxD(NdotH, safeAlpha);
+
+    return DH * NdotH / max(4 * VdotH, 1e-4f);
+}
+
 uint InitRandom(uint2 pixel, uint width, uint frame)
 {
     return PcgHash(pixel.y * width + pixel.x) ^ PcgHash(frame);
@@ -138,10 +198,10 @@ bool HitSurface(float3 center, float radius, float outwardSign, in Ray ray, floa
             return false;
     }
 
-    const float3 normal = outwardSign * (rec.Position - center) / radius;   // already unit length: |P - C| = radius
-
     rec.Distance  = root;
     rec.Position  = RayAt(ray, rec.Distance);
+
+    const float3 normal = outwardSign * (rec.Position - center) / radius;   // already unit length: |P - C| = radius
     rec.FrontFace = dot(ray.Direction, normal) < 0.0f;
     rec.Normal    = rec.FrontFace ? normal : -normal;
     return true;
@@ -471,12 +531,28 @@ bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 at
         ray.Direction = normalize(direction);
         return true;
     }
+
     if (RandomFloat(g_Seed) < mat.Metallic)
     {
-        ray.Direction = normalize(reflect(ray.Direction, hit.Normal) + (mat.Roughness * mat.Roughness * RandomUnitVector(g_Seed)));
+        const float  alpha = mat.Roughness * mat.Roughness;
+        const float3 F0    = mat.Albedo;
+        const float3 N     = hit.Normal;
+        const float3 V     = -1.0f * ray.Direction;
+        const float3 H     = SampleGgxNormal(hit.Normal, alpha, g_Seed);
+        const float3 L     = reflect(ray.Direction, H);
+        const float  NdotL = dot(N, L);
+        const float  NdotV = dot(N, V);
+        const float  NdotH = dot(N, H);
+        const float  VdotH = dot(V, H);
+
+        if (NdotL <= 0.0f || NdotV <= 0.0f || NdotH <= 0.0f || VdotH <= 0.0f) return false;
+
+        attenuation = SchlickF(F0, VdotH) * SmithG1(NdotV, alpha) * SmithG1(NdotL, alpha) * VdotH / max(NdotV * NdotH, 1e-4f);
+        
+        ray.Direction = L;
 
         lobe = g_LobeGlossy;
-        return dot(ray.Direction, hit.Normal) > 0;
+        return true;
     }
 
     float3 direction = hit.Normal + RandomUnitVector(g_Seed);
