@@ -245,7 +245,7 @@ bool Replaces(in HitRecord candidate, in HitRecord closest)
 }
 
 // Walks one tree of the Nodes buffer, from `root`: its leaves hold triangles or spheres.
-bool HitBVH(uint root, bool triangles, in Ray ray, float tmin, float tmax, out HitRecord hitRecord)
+bool HitBVH(uint root, bool triangles, in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord hitRecord)
 {
     hitRecord = (HitRecord)0;
     const float3 invDirection = SafeInverse(ray.Direction);
@@ -282,6 +282,7 @@ bool HitBVH(uint root, bool triangles, in Ray ray, float tmin, float tmax, out H
                     hitAnything = true;
                     hitClosest  = temp.Distance;
                     hitRecord   = temp;
+                    if (anyHit) return true;   // a shadow ray: anything in the way is enough
                 }
             }
         }
@@ -309,7 +310,7 @@ bool HitBVH(uint root, bool triangles, in Ray ray, float tmin, float tmax, out H
     return hitAnything;
 }
 
-bool HitSpheres(in Ray ray, float tmin, float tmax, out HitRecord hitRecord)
+bool HitSpheres(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord hitRecord)
 {
     HitRecord temp;
     bool hitAnything = false;
@@ -325,6 +326,7 @@ bool HitSpheres(in Ray ray, float tmin, float tmax, out HitRecord hitRecord)
             hitAnything = true;
             hitClosest  = temp.Distance;
             hitRecord   = temp;
+            if (anyHit) return true;
         }
     }
 
@@ -333,7 +335,7 @@ bool HitSpheres(in Ray ray, float tmin, float tmax, out HitRecord hitRecord)
     // tree, from node 0 (the triangle tree's root then), reading its triangle leaves as Spheres, past their end.
     if (Params.UseBvh != 0 && Params.TriangleRoot > 0)
     {
-        if (HitBVH(0, false, ray, tmin, hitClosest, temp))
+        if (HitBVH(0, false, ray, tmin, hitClosest, anyHit, temp))
         {
             hitAnything = true;
             hitRecord   = temp;
@@ -343,7 +345,7 @@ bool HitSpheres(in Ray ray, float tmin, float tmax, out HitRecord hitRecord)
     return hitAnything;
 }
 
-bool HitTriangles(in Ray ray, float tmin, float tmax, out HitRecord hitRecord)
+bool HitTriangles(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord hitRecord)
 {
     HitRecord temp;
     bool hitAnything = false;
@@ -354,7 +356,7 @@ bool HitTriangles(in Ray ray, float tmin, float tmax, out HitRecord hitRecord)
     {
         hitRecord = (HitRecord)0;
         if (Params.NodeCount == Params.TriangleRoot) return false;   // no triangle tree (a separate if: see HitSpheres)
-        return HitBVH(Params.TriangleRoot, true, ray, tmin, tmax, hitRecord);
+        return HitBVH(Params.TriangleRoot, true, ray, tmin, tmax, anyHit, hitRecord);
     }
 
     for (uint index = 0; index < Params.TriangleCount; index++)
@@ -365,6 +367,7 @@ bool HitTriangles(in Ray ray, float tmin, float tmax, out HitRecord hitRecord)
             hitAnything = true;
             hitClosest  = temp.Distance;
             hitRecord   = temp;
+            if (anyHit) return true;
         }
     }
 
@@ -372,13 +375,23 @@ bool HitTriangles(in Ray ray, float tmin, float tmax, out HitRecord hitRecord)
 }
 
 // Everything a ray can hit, closest first: the triangles, then the spheres only closer than the triangle found.
-// RayColor's bounces and PrimaryHit's pinhole ray (the depth output, the heat map) both go through it.
-bool HitScene(in Ray ray, float tmin, float tmax, out HitRecord hitRecord)
+// anyHit (a shadow ray, which only asks whether anything is in the way): the first hit found, no closer one sought.
+// RayColor's rays, its shadow rays and PrimaryHit's pinhole ray (the depth output, the heat map) go through it.
+//
+// On a GPU every call is inlined, each a copy of both trees' walks, and the registers the hungriest part of the
+// kernel needs are reserved for every thread, whatever runs: fewer threads fit on a core, and a ray tracer, always
+// waiting on memory, has fewer to switch to while it waits. The kernel had seven copies (two RayColor calls, each
+// with two shadow rays) and ran at 120 ms at 1920x1080; with RayColor called once and one shadow ray per diffuse
+// hit, 63 ms (3.4j). Measured, not guessed: a single-walk state machine and one walk for both trees were both
+// slower (the compiler's choices aren't predictable from the source), and keeping the first hit alive through the
+// path cost more than PrimaryHit's own ray.
+bool HitScene(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord hitRecord)
 {
-    bool hit = HitTriangles(ray, tmin, tmax, hitRecord);
+    bool hit = HitTriangles(ray, tmin, tmax, anyHit, hitRecord);
+    if (hit && anyHit) return true;   // a shadow ray: blocked already
 
     HitRecord sphereHit;
-    if (HitSpheres(ray, tmin, hit ? hitRecord.Distance : tmax, sphereHit))
+    if (HitSpheres(ray, tmin, hit ? hitRecord.Distance : tmax, anyHit, sphereHit))
     {
         hit       = true;
         hitRecord = sphereHit;
@@ -387,7 +400,7 @@ bool HitScene(in Ray ray, float tmin, float tmax, out HitRecord hitRecord)
     return hit;
 }
 
-// What Scatter chose, for RayColor's bounce limits (Cycles': diffuse 4, glossy 4, transmission 12) and its lights.
+// What Scatter chose, for CSMain's bounce limits (Cycles': diffuse 4, glossy 4, transmission 12) and its lights.
 static const uint g_LobeDiffuse      = 0;
 static const uint g_LobeGlossy       = 1;   // a metal's reflection, or glass's
 static const uint g_LobeTransmission = 2;   // through glass
@@ -484,46 +497,139 @@ float2 DirToSphericalUV(float3 dir)
     return float2(u, v);
 }
 
+// What a sun sends along a ray that reaches its disc (straight from the camera, a reflection, a refraction): its
+// irradiance spread over the disc's solid angle 2pi(1 - cos). The sky's own was painted over: it's a light now.
+float3 SunsSeenAlong(float3 direction)
+{
+    float3 seen = 0.0f;
+    for (uint i = 0; i < Params.AreaLightFirst; i++)
+    {
+        const LightData light = Lights[i];
+        if (light.Kind != 0) continue;
+        if (dot(direction, -light.Direction) < light.CosAngle) continue;
+        seen += light.Radiance / (2.0f * g_PI * max(1.0f - light.CosAngle, 1e-7f));
+    }
+    return seen;
+}
+
+// Next event estimation at a diffuse hit, as a shadow ray to trace: one light picked among them all (each sun and
+// point, and the emissive triangles as one group, by power within it), a direction to it, how far the shadow ray
+// may look, and what the light brings if nothing is in the way, divided by the probability of picking it. One
+// shadow ray per hit, whatever the number of lights, traced by CSMain's one traversal.
+bool SampleLight(in HitRecord hit, float3 albedo, out Ray shadowRay, out float shadowDistance, out float3 contribution)
+{
+    shadowRay.Origin = hit.Position;
+    shadowRay.Direction = hit.Normal;
+    shadowDistance = 0.0f;
+    contribution   = 0.0f;
+
+    const uint groups = Params.AreaLightFirst + (Params.AreaLightCount > 0 ? 1 : 0);
+    if (groups == 0) return false;
+    const uint pick = min(uint(RandomFloat(g_Seed) * float(groups)), groups - 1);
+
+    float3 L, E;
+    if (pick < Params.AreaLightFirst)
+    {
+        const LightData light = Lights[pick];
+        if (light.Kind == 0)                 // a sun: a direction in its cone, at infinity
+        {
+            L = RandomCone(-light.Direction, light.CosAngle, g_Seed);
+            E = light.Radiance;
+            shadowDistance = g_Miss;
+        }
+        else if (light.Kind == 1)            // a point: a point on its sphere, up to it, the inverse square
+        {
+            const float3 toLight = light.Position + light.Radius * RandomUnitVector(g_Seed) - hit.Position;
+            const float  d2      = dot(toLight, toLight);
+            if (d2 < 1e-4f) return false;
+            const float  d       = sqrt(d2);
+            L = toLight / d;
+            E = light.Radiance / d2;
+            shadowDistance = d - 0.01f;      // up to the light, not past it: what's behind it casts no shadow
+        }
+        else return false;
+    }
+    else                                     // the emissive triangles: one by power, a uniform point on it
+    {
+        const float pickNumber = RandomFloat(g_Seed);
+        uint chosen = Params.AreaLightFirst + Params.AreaLightCount - 1;
+        for (uint i = Params.AreaLightFirst; i < Params.AreaLightFirst + Params.AreaLightCount; i++)
+        {
+            if (pickNumber <= Lights[i].Cdf) { chosen = i; break; }
+        }
+        const LightData light = Lights[chosen];
+
+        float a = RandomFloat(g_Seed);
+        float b = RandomFloat(g_Seed);
+        if (a + b > 1.0f) { a = 1.0f - a; b = 1.0f - b; }   // the half of the square outside the triangle, folded back in
+        const float3 toLight = light.Position + a * light.Edge1 + b * light.Edge2 - hit.Position;
+        const float  d2      = dot(toLight, toLight);
+        if (d2 < 1e-6f) return false;
+        const float  d       = sqrt(d2);
+        L = toLight / d;
+        // Seen at the angle cosLight from the triangle (both sides glow, as a hit on either adds it), spread over
+        // d2, times its area over the probability of picking it (Weight).
+        const float cosLight = abs(dot(normalize(cross(light.Edge1, light.Edge2)), L));
+        E = light.Radiance * (cosLight * light.Weight / d2);
+        shadowDistance = d - 0.01f;
+    }
+
+    const float cosSurface = dot(hit.Normal, L);
+    if (cosSurface <= 0.0f) return false;    // behind the surface: no light, no shadow ray
+
+    shadowRay.Direction = L;
+    contribution = albedo / g_PI * E * cosSurface * float(groups);   // times the groups: one was picked of them
+    return true;
+}
+
+
+// 0 → black, 0.5 → blue, 1 → red, past 1 → white: one measure of the heat map, read at a glance.
+float3 HeatRamp(float t)
+{
+    if (t > 1.0f) return float3(1.0f, 1.0f, 1.0f);
+    return t < 0.5f ? lerp(float3(0.0f, 0.0f, 0.0f), float3(0.0f, 0.0f, 1.0f), t * 2.0f)
+                    : lerp(float3(0.0f, 0.0f, 1.0f), float3(1.0f, 0.0f, 0.0f), t * 2.0f - 1.0f);
+}
+
+// One path's light: its rays (the HitScene at the top of the loop) and, at each diffuse hit, one shadow ray to one
+// light (SampleLight). Called once in the kernel (see HitScene for why it matters).
 float3 RayColor(in Ray ray)
 {
     float3 radiance     = 0.0f;
     float3 attenuation  = 1.0f;
-    bool   lastDiffuse  = false;   // the ray left a diffuse hit: the suns were already asked there (no counting them twice)
-    bool   anyDiffuse   = false;   // the path went through a diffuse hit: what reaches a sun from here on is a caustic
+    bool   lastDiffuse  = false;   // the ray left a diffuse hit: the lights were already asked there (no counting them twice)
+    bool   anyDiffuse   = false;   // the path went through a diffuse hit: what reaches a light from here on is a caustic
     uint3  bounces      = 0;       // per lobe (diffuse, glossy, transmission), against Params' limits; MaxBounces caps them all
 
     for (uint bounce = 0; bounce < Params.MaxBounces; bounce++)
     {
         HitRecord hitRecord;
-        if (!HitScene(ray, 0.01f, 3.402823466e+38f, hitRecord))
+        const bool hits = HitScene(ray, 0.01f, g_Miss, false, hitRecord);
+        if (!hits)
         {
+            // The sky, and the suns a ray from the camera, a reflection or a refraction reaches. After a diffuse hit
+            // they were already asked by a shadow ray; after diffuse then glass or a reflection it's a caustic (the
+            // sun off the gold onto the floor): ~46 000 times the sky, found by chance, white fireflies that take
+            // forever to settle, so only with Caustics on (Cycles has the same switch).
             float3 sky = Params.SkyStrength * Skybox.SampleLevel(SkyboxSampler, DirToSphericalUV(ray.Direction), 0).rgb;
-
-            // A sun is a light, not pixels of the sky (the sky's own was painted over): a ray that reaches its disc
-            // straight from the camera, a reflection or a refraction sees it, its irradiance spread over the disc's
-            // solid angle 2pi(1 - cos). After a diffuse hit it was already added by the shadow ray: not again.
-            // A path that went through a diffuse hit and then a reflection or a refraction to the disc is a caustic
-            // (the sun off the gold onto the floor): found by chance, ~46 000 times the sky, it's white fireflies
-            // that take forever to settle, so only with Caustics on (Cycles has the same switch).
-            if (!lastDiffuse && (!anyDiffuse || Params.Caustics != 0))
+            if (!lastDiffuse)
             {
-                for (uint i = 0; i < Params.AreaLightFirst; i++)
-                {
-                    const LightData light = Lights[i];
-                    if (light.Kind != 0) continue;
-                    if (dot(ray.Direction, -light.Direction) < light.CosAngle) continue;
-                    sky += light.Radiance / (2.0f * g_PI * max(1.0f - light.CosAngle, 1e-7f));
-                }
+                if (!anyDiffuse || Params.Caustics != 0) sky += SunsSeenAlong(ray.Direction);
             }
             return radiance + attenuation * sky;
         }
 
         const MaterialData mat = Materials[hitRecord.MaterialIndex];
 
-        // An emissive mesh's triangles are area lights: after a diffuse hit, one of them was already asked through a
-        // shadow ray, so finding it again here would count it twice; after diffuse, then glass or a reflection, it's
-        // a caustic (Caustics off). Anything else that glows (a sphere) is only ever found this way.
-        const bool counted = mat.Sampled != 0 && (lastDiffuse || (anyDiffuse && Params.Caustics == 0));
+        // An emissive mesh's triangles are area lights: found again after a diffuse hit (already asked through a
+        // shadow ray) or as a caustic (Caustics off), its emission isn't added. Anything else that glows (a sphere)
+        // is only ever found this way.
+        bool counted = false;
+        if (mat.Sampled != 0)
+        {
+            if (lastDiffuse) counted = true;
+            else if (anyDiffuse && Params.Caustics == 0) counted = true;
+        }
         if (!counted) radiance += attenuation * mat.Emission;
 
         uint   lobe;
@@ -533,84 +639,13 @@ float3 RayColor(in Ray ray)
 
         if (diffuse)
         {
-            for (uint i = 0; i < Params.AreaLightFirst; i++)   // the suns and the points, each one
+            Ray    shadowRay;
+            float  shadowDistance;
+            float3 lightBrings;
+            if (SampleLight(hitRecord, mat.Albedo, shadowRay, shadowDistance, lightBrings))
             {
-                const LightData light = Lights[i];
-                float3 L, E;
-                float  minDistance = 0.01f;
-                float  maxDistance = 0.01f;
-
-                if (light.Kind == 0)
-                {
-                    L = RandomCone(-light.Direction, light.CosAngle, g_Seed);
-                    E = light.Radiance;
-                    maxDistance = 3.402823466e+38f;   // infinity: the sun is „at infinitum”
-                }
-                else if (light.Kind == 1)
-                {
-                    float3 pointLight = light.Position + light.Radius * RandomUnitVector(g_Seed);
-                    float3 direction  = pointLight - hitRecord.Position;
-                    float  sqrLength  = dot(direction, direction);
-                    float  lenght     = sqrt(sqrLength);
-                    if (sqrLength < 1e-4f) continue;
-                    L = direction / lenght;
-                    E = light.Radiance / sqrLength;
-                    maxDistance = lenght - 0.01f;   // up to the light, not past it: what's behind it casts no shadow
-                }
-                else continue;
-
-                const float3 N = hitRecord.Normal;
-                const float  NdotL = max(dot(N, L), 0.0f);
-                if (NdotL <= 0) continue;
-
-                Ray shadowRay;
-                shadowRay.Origin    = hitRecord.Position;
-                shadowRay.Direction = L;
-
                 HitRecord blocker;
-                if (HitScene(shadowRay, minDistance, maxDistance, blocker)) continue;
-
-                radiance += attenuation * mat.Albedo / g_PI * E * NdotL;
-            }
-
-            // The emissive triangles: one, picked by power, and a point on it, uniform over its area. What it lights:
-            // its emission, seen at the angle cosLight from the triangle (both sides glow, as a hit on either adds it),
-            // spread over d2, times the area over the probability of picking it (Weight).
-            if (Params.AreaLightCount > 0)
-            {
-                const float pickNumber = RandomFloat(g_Seed);
-                uint pick = Params.AreaLightFirst + Params.AreaLightCount - 1;
-                for (uint i = Params.AreaLightFirst; i < Params.AreaLightFirst + Params.AreaLightCount; i++)
-                {
-                    if (pickNumber <= Lights[i].Cdf) { pick = i; break; }
-                }
-                const LightData light = Lights[pick];
-
-                float a = RandomFloat(g_Seed);
-                float b = RandomFloat(g_Seed);
-                if (a + b > 1.0f) { a = 1.0f - a; b = 1.0f - b; }   // the half of the square outside the triangle, folded back in
-                const float3 onLight  = light.Position + a * light.Edge1 + b * light.Edge2;
-                const float3 toLight  = onLight - hitRecord.Position;
-                const float  d2       = dot(toLight, toLight);
-                if (d2 > 1e-6f)
-                {
-                    const float  d          = sqrt(d2);
-                    const float3 L          = toLight / d;
-                    const float  cosSurface = dot(hitRecord.Normal, L);
-                    const float  cosLight   = abs(dot(normalize(cross(light.Edge1, light.Edge2)), L));
-                    if (cosSurface > 0.0f && cosLight > 0.0f)
-                    {
-                        Ray shadowRay;
-                        shadowRay.Origin    = hitRecord.Position;
-                        shadowRay.Direction = L;
-
-                        HitRecord blocker;
-                        if (!HitScene(shadowRay, 0.01f, d - 0.01f, blocker))
-                        {
-                            radiance += attenuation * mat.Albedo / g_PI * light.Radiance * (cosSurface * cosLight * light.Weight / d2);
-                        }
-                    }
-                }
+                if (!HitScene(shadowRay, 0.01f, shadowDistance, true, blocker)) radiance += attenuation * lightBrings;
             }
         }
 
@@ -629,8 +664,6 @@ float3 RayColor(in Ray ray)
     return radiance;
 }
 
-// The pinhole ray through the pixel's center (no jitter, no lens) and what it hits first: the depth output's
-// ray, and the heat map's (its tests are what the map counts, its surface what gives the map its shapes).
 bool PrimaryHit(in RayTracerParams cam, uint2 pixel, uint2 size, out Ray ray, out HitRecord hit)
 {
     float2 ndc = (pixel + 0.5f) / float2(size) * 2.0f - 1.0f;
@@ -639,16 +672,9 @@ bool PrimaryHit(in RayTracerParams cam, uint2 pixel, uint2 size, out Ray ray, ou
     ray.Origin    = cam.Position;
     ray.Direction = normalize(cam.Forward + ndc.x * cam.Aspect * cam.TanHalfFovY * cam.Right
                                           + ndc.y *              cam.TanHalfFovY * cam.Up);
-    return HitScene(ray, 0.01f, 3.402823466e+38f, hit);
+    return HitScene(ray, 0.01f, 3.402823466e+38f, false, hit);
 }
 
-// 0 → black, 0.5 → blue, 1 → red, past 1 → white: one measure of the heat map, read at a glance.
-float3 HeatRamp(float t)
-{
-    if (t > 1.0f) return float3(1.0f, 1.0f, 1.0f);
-    return t < 0.5f ? lerp(float3(0.0f, 0.0f, 0.0f), float3(0.0f, 0.0f, 1.0f), t * 2.0f)
-                    : lerp(float3(0.0f, 0.0f, 1.0f), float3(1.0f, 0.0f, 0.0f), t * 2.0f - 1.0f);
-}
 
 [shader("compute")]
 [numthreads(8,8,1)]
@@ -667,26 +693,31 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const bool  primaryHits = PrimaryHit(Params, id.xy, uint2(width, height), primary, primaryHit);
     const float viewDepth   = primaryHits ? primaryHit.Distance * dot(primary.Direction, Params.Forward) : 1e6f;   // along the camera's axis; 1e6 = sky
 
-    if (Params.DebugView != 0)
+    // The paths: for the image, or for the heat map's Whole path (the counts of every bounce of this frame's paths,
+    // per sample: noisy frame to frame, the accumulation averages them). RayColor's one call: one copy of it.
+    const bool heatMap   = Params.DebugView != 0;
+    const bool wholePath = heatMap && Params.DebugWholePath != 0;
+    if (wholePath)
     {
-        // Whole path: the counts of every bounce of this frame's paths (the image's own, jittered and random), per
-        // sample. Noisy frame to frame, so the accumulation averages it into each pixel's mean cost, and the
-        // shapes come out of that average: no shading needed. Otherwise, the camera's ray only (PrimaryHit above).
-        if (Params.DebugWholePath != 0)
+        g_BoxTests    = 0;
+        g_SphereTests = 0;
+    }
+    const uint paths = (!heatMap || wholePath) ? Params.Samples : 0u;
+    for (uint sampleCount = 0; sampleCount < paths; sampleCount++)
+    {
+        viewColor += RayColor(CalculateRay(Params, id.xy, uint2(width, height))) * Params.SampleScale;
+    }
+
+    if (heatMap)
+    {
+        if (wholePath)
         {
-            g_BoxTests    = 0;
-            g_SphereTests = 0;
-            for (uint sampleCount = 0; sampleCount < Params.Samples; sampleCount++)
-            {
-                RayColor(CalculateRay(Params, id.xy, uint2(width, height)));
-            }
-            g_BoxTests    /= Params.Samples;
-            g_SphereTests /= Params.Samples;
+            g_BoxTests    /= max(Params.Samples, 1u);
+            g_SphereTests /= max(Params.Samples, 1u);
         }
 
-        // The cost against the thresholds:
-        // 1 = full color, past 1 = white. One measure (box or sphere tests) as a ramp black → blue → red, or both
-        // at once, boxes in red and spheres in blue.
+        // The cost against the thresholds: 1 = full color, past 1 = white. One measure (box or sphere tests) as a
+        // ramp black → blue → red, or both at once, boxes in red and spheres in blue.
         const float boxes   = float(g_BoxTests)    / float(max(Params.BoxThreshold,    1u));
         const float spheres = float(g_SphereTests) / float(max(Params.SphereThreshold, 1u));
 
@@ -695,18 +726,12 @@ void CSMain(uint3 id : SV_DispatchThreadID)
         else                       heat = HeatRamp(Params.DebugView == 1 ? boxes : spheres);
 
         // The camera's ray only: shaded by the surface it hit (a light from above), so the shapes show even where
-        // every pixel costs the same (no BVH: 486 sphere tests everywhere); the sky stays unshaded.
-        const float shade = (primaryHits && Params.DebugWholePath == 0) ? 0.3f + 0.7f * saturate(dot(primaryHit.Normal, normalize(float3(0.4f, 1.0f, 0.3f)))) : 1.0f;
+        // every pixel costs the same; the sky stays unshaded.
+        const float shade = (primaryHits && !wholePath) ? 0.3f + 0.7f * saturate(dot(primaryHit.Normal, normalize(float3(0.4f, 1.0f, 0.3f)))) : 1.0f;
         Result[id.xy] = float4(heat * shade, 1.0f);
         return;
     }
 
-    Depth[id.xy] = viewDepth;
-
-    for (uint sampleCount = 0; sampleCount < Params.Samples; sampleCount++)
-    {
-        viewColor += RayColor(CalculateRay(Params, id.xy, uint2(width, height))) * Params.SampleScale;
-    }
-
+    Depth[id.xy]  = viewDepth;
     Result[id.xy] = float4(viewColor, 1.0f);
 }
