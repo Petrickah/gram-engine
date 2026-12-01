@@ -61,24 +61,45 @@ void ProfilerPanel::DrawRecording()
 
     if (recorder.IsRecording())
     {
-        const float elapsed  = recorder.GetElapsed();
-        const float duration = recorder.GetDuration();
-        const std::string progress = std::format("{:.0f} / {:.0f} s", elapsed, duration);
-        ImGui::ProgressBar(duration > 0.0f ? elapsed / duration : 0.0f, ImVec2(-1.0f, 0.0f), progress.c_str());
+        const float    elapsed  = recorder.GetElapsed();
+        const float    duration = recorder.GetDuration();
+        const uint64_t target   = m_Renderer.GetRecordingSamples();
+        if (target > 0)
+        {
+            const uint64_t    samples  = std::min(m_Renderer.GetAccumulatedSamples(), target);
+            const std::string progress = std::format("{} / {} samples, {:.0f} s", samples, target, elapsed);
+            ImGui::ProgressBar(static_cast<float>(samples) / static_cast<float>(target), ImVec2(-1.0f, 0.0f), progress.c_str());
+        }
+        else
+        {
+            const std::string progress = std::format("{:.0f} / {:.0f} s", elapsed, duration);
+            ImGui::ProgressBar(duration > 0.0f ? elapsed / duration : 0.0f, ImVec2(-1.0f, 0.0f), progress.c_str());
+        }
         if (ImGui::Button("Stop")) m_Renderer.StopRecording();
     }
     else
     {
         ImGui::SetNextItemWidth(120.0f);
         ImGui::InputFloat("Row every (s)", &m_RecordInterval, 0.1f, 1.0f, "%.1f");
+        // For a duration (the samples it gathers vary with the frame rate), or until a sample count (as long as
+        // the GPU takes): the second only for a game that accumulates its image.
+        if (!m_Renderer.HasAccumulation()) m_RecordUntilSamples = false;
+        ImGui::BeginDisabled(!m_Renderer.HasAccumulation());
+        if (ImGui::RadioButton("For a duration", !m_RecordUntilSamples)) m_RecordUntilSamples = false;
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Until a sample count", m_RecordUntilSamples)) m_RecordUntilSamples = true;
+        ImGui::EndDisabled();
+
         ImGui::SetNextItemWidth(120.0f);
-        ImGui::InputFloat("Duration (s)", &m_RecordDuration, 5.0f, 30.0f, "%.0f");
+        if (m_RecordUntilSamples) ImGui::InputScalar("Samples", ImGuiDataType_U32, &m_RecordSamples);
+        else                      ImGui::InputFloat("Duration (s)", &m_RecordDuration, 5.0f, 30.0f, "%.0f");
         m_RecordInterval = std::clamp(m_RecordInterval, 0.1f, 60.0f);
         m_RecordDuration = std::clamp(m_RecordDuration, m_RecordInterval, 3600.0f);
+        m_RecordSamples  = std::max(m_RecordSamples, 1u);
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputTextWithHint("##Note", "Note: what this run changes (a code change, a panel moved...)", m_RecordNote, sizeof(m_RecordNote));
 
-        if (ImGui::Button("Record")) m_Renderer.StartRecording(GetExecutableDirectory() / "benchmarks", m_RecordInterval, m_RecordDuration, m_RecordNote);
+        if (ImGui::Button("Record")) m_Renderer.StartRecording(GetExecutableDirectory() / "benchmarks", m_RecordInterval, m_RecordDuration, m_RecordNote, m_RecordUntilSamples ? m_RecordSamples : 0);
         ImGui::SameLine();
         ImGui::TextDisabled("fix the resolution and turn V-Sync off first (Debug/Display)");
     }

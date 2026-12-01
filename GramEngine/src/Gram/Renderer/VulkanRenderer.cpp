@@ -85,6 +85,10 @@ bool VulkanRenderer::OnDrawFrame()
     // frame and retry on the next one.
     if (m_VulkanFrame.IsSwapchainStale() && !RecreateSwapchain()) return true;
 
+    // A recording run until a sample count ends once the last frame brought the accumulation there: before the
+    // screenshot below, so its capture is that frame's image, exactly that many samples.
+    if (m_Recorder.IsRecording() && m_RecordingSamples > 0 && GetAccumulatedSamples() >= m_RecordingSamples) StopRecording();
+
     // A screenshot asked for while drawing the UI last frame: taken now, from the last frame's finished image,
     // before this frame's passes start recording into it.
     if (m_ScreenshotPath)
@@ -100,7 +104,11 @@ bool VulkanRenderer::OnDrawFrame()
     if (!frame) return true;
 
     m_Profiler.BeginFrame(frame->CommandBuffer, frame->FrameIndex);
-    if (m_Recorder.IsRecording()) m_Recorder.AddFrame(m_Profiler.GetFrameTimings(), frameMs);
+    if (m_Recorder.IsRecording())
+    {
+        m_Recorder.AddFrame(m_Profiler.GetFrameTimings(), frameMs);
+        if (!m_Recorder.IsRecording()) RequestBenchmarkCapture();   // it just reached its duration
+    }
     
     VulkanPass::Context ctx {
         .Device      = m_VulkanDevice,
@@ -243,8 +251,19 @@ bool VulkanRenderer::SaveScreenshot(const std::filesystem::path& path)
     return true;
 }
 
-bool VulkanRenderer::StartRecording(const std::filesystem::path& folder, float intervalSeconds, float durationSeconds, std::string_view note)
+// What the recording rendered, next to it: <date>_<time>_capture.png beside the .csv and .json of that name (not
+// <name>.png: gram benchmark writes its graph there). Saved at the start of the next frame (or of this one, for a
+// recording that reached its samples), the last frame the recording measured.
+void VulkanRenderer::RequestBenchmarkCapture()
 {
+    const std::filesystem::path csv = m_Recorder.GetPath();
+    if (csv.empty()) return;
+    RequestScreenshot(csv.parent_path() / (csv.stem().string() + "_capture.png"));
+}
+
+bool VulkanRenderer::StartRecording(const std::filesystem::path& folder, float intervalSeconds, float durationSeconds, std::string_view note, uint64_t samples)
+{
+    GramCheck(samples == 0 || HasAccumulation(), "benchmark: a sample count needs the game's accumulation (VulkanRenderer::SetAccumulation)");
     // The columns: the passes as the profiler last saw them, in the order they ran.
     std::vector<std::string> passes;
     for (const VulkanProfiler::Timing& timing : m_Profiler.GetTimings()) passes.push_back(timing.Name);
@@ -254,7 +273,13 @@ bool VulkanRenderer::StartRecording(const std::filesystem::path& folder, float i
     if (!note.empty()) settings.push_back({ "note", std::string(note) });   // first: gram benchmark's labels start with it
     for (BenchmarkRecorder::Setting& setting : EngineBenchmarkSettings()) settings.push_back(std::move(setting));
     if (m_BenchmarkSettings) m_BenchmarkSettings(settings);
-    return m_Recorder.Start(folder, std::move(passes), settings, intervalSeconds, durationSeconds);
+    settings.push_back({ "recording", samples > 0 ? std::format("{} samples", samples) : std::format("{:.0f} s", durationSeconds) });
+
+    // From a clean image: what was accumulated before the button isn't this recording's, and its capture would mix both.
+    if (HasAccumulation()) m_Accumulation.Restart();
+    m_RecordingSamples = samples;
+    constexpr float untilStopped = 365.0f * 24.0f * 3600.0f;   // the recorder's duration when the samples decide
+    return m_Recorder.Start(folder, std::move(passes), settings, intervalSeconds, samples > 0 ? untilStopped : durationSeconds);
 }
 
 // What section 1 of docs/wave-2-benchmarking.md asks to write down, as far as the engine knows it.

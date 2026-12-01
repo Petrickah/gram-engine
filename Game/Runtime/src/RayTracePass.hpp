@@ -33,6 +33,7 @@ struct CameraControls
     uint32_t  DiffuseBounces      = 4;
     uint32_t  GlossyBounces       = 4;
     uint32_t  TransmissionBounces = 12;
+    bool      Caustics            = false;   // the sun off a reflection or through glass onto a diffuse surface: fireflies
 };
 
 // The GPU-side structs (RayTracerParams: the camera uniform; SphereData, MaterialData: the storage
@@ -80,6 +81,7 @@ public:
     };
     const ToneMappingControls& GetToneMapping() const { return m_ToneMapping; }
     float GetSharpening() const { return m_Quality.Sharpening; }
+    uint32_t GetSamplesPerFrame() const { return m_Quality.Samples; }   // what one frame adds to the accumulation
 
     bool ConsumeSceneChanged() { return std::exchange(m_SceneChanged, false); }
 

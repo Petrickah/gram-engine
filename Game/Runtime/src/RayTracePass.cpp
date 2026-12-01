@@ -404,6 +404,7 @@ void RayTracePass::Fill(RayTracerParams& params, Gram::VulkanPass::Context ctx)
         .DiffuseBounces      = m_CameraControls.DiffuseBounces,
         .GlossyBounces       = m_CameraControls.GlossyBounces,
         .TransmissionBounces = m_CameraControls.TransmissionBounces,
+        .Caustics            = m_CameraControls.Caustics ? 1u : 0u,
     };
 }
 
@@ -436,6 +437,7 @@ void RayTracePass::AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings& se
     add("tone_mapping",          std::format("{}, exposure {:+.1f} EV, contrast {:.2f}, saturation {:.2f}", curves[static_cast<uint32_t>(m_ToneMapping.Curve)], m_ToneMapping.Exposure, m_ToneMapping.Contrast, m_ToneMapping.Saturation));
     add("samples_per_frame",     std::to_string(m_Quality.Samples));
     add("max_bounces",           std::format("{} (diffuse {}, glossy {}, transmission {})", m_CameraControls.MaxBounces, m_CameraControls.DiffuseBounces, m_CameraControls.GlossyBounces, m_CameraControls.TransmissionBounces));
+    add("caustics",              m_CameraControls.Caustics ? "on" : "off");
     add("depth_of_field",        m_CameraControls.PostProcessDoF ? "post-process" : "lens");
     add("spheres",               std::to_string(m_Spheres.size()));
     add("triangles",             std::to_string(m_Triangles.size()));
@@ -557,6 +559,7 @@ void RayTracePass::DrawRayTracerUI()
         changed |= ImGui::SliderScalar("Diffuse bounces",      ImGuiDataType_U32, &m_CameraControls.DiffuseBounces,      &minBounces, &maxBounces);
         changed |= ImGui::SliderScalar("Glossy bounces",       ImGuiDataType_U32, &m_CameraControls.GlossyBounces,       &minBounces, &maxBounces);
         changed |= ImGui::SliderScalar("Transmission bounces", ImGuiDataType_U32, &m_CameraControls.TransmissionBounces, &noBounces, &maxBounces);
+        changed |= ImGui::Checkbox("Caustics", &m_CameraControls.Caustics);   // off, as the fireflies they make never settle without MIS
     }
 
     // The lights are entities (DirectionalLight, edited in the Inspector); here, what isn't one: the sky's share.

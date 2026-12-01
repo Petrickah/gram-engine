@@ -29,6 +29,7 @@ Pass(
         Field(name: "diffuse_bounces",      ty: U32),    // per kind of bounce, as Cycles' Light Paths: a path ends past any of them,
         Field(name: "glossy_bounces",       ty: U32),    // or past max_bounces in all
         Field(name: "transmission_bounces", ty: U32),
+        Field(name: "caustics",             ty: U32),    // 1: a path that went through a diffuse hit may still see a sun's disc (fireflies)
     ],
     buffers: [
         Buffer(name: "spheres", element: "SphereData", fields: [

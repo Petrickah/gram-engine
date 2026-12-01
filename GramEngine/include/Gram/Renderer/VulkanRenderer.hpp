@@ -73,14 +73,31 @@ public:
     // configuration, resolution, V-Sync, disabled passes) plus the game's, from the function it set here.
     using BenchmarkSettingsFunction = std::function<void(BenchmarkRecorder::Settings&)>;
     void SetBenchmarkSettings(BenchmarkSettingsFunction settings) { m_BenchmarkSettings = std::move(settings); }
+    // A game that accumulates its image over frames (a path tracer) tells the benchmark how: `Restart` starts the
+    // accumulation over (a recording starts from a clean image), `Samples` is how many per pixel it has so far,
+    // which a recording can run until. Without it, recordings only run for a duration.
+    struct Accumulation
+    {
+        std::function<void()>     Restart;
+        std::function<uint64_t()> Samples;
+    };
+    void SetAccumulation(Accumulation accumulation) { m_Accumulation = std::move(accumulation); }
+    bool HasAccumulation() const { return m_Accumulation.Restart && m_Accumulation.Samples; }
+    uint64_t GetAccumulatedSamples() const { return HasAccumulation() ? m_Accumulation.Samples() : 0; }
+
     // `note`: what the settings can't tell (a code change, a panel moved), written first in the .json; empty = none.
-    bool StartRecording(const std::filesystem::path& folder, float intervalSeconds, float durationSeconds, std::string_view note = {});
-    void StopRecording() { m_Recorder.Stop(); }
+    // `samples` > 0: the recording runs until the accumulation has that many per pixel, however long it takes
+    // (`durationSeconds` ignored); 0: for `durationSeconds`, however many it gathers. Either way it ends with a
+    // capture of what it rendered, <name>_capture.png next to its .csv.
+    bool StartRecording(const std::filesystem::path& folder, float intervalSeconds, float durationSeconds, std::string_view note = {}, uint64_t samples = 0);
+    void StopRecording() { m_Recorder.Stop(); RequestBenchmarkCapture(); }   // stopped early: still the capture of what it measured
     const BenchmarkRecorder& GetRecorder() const { return m_Recorder; }
+    uint64_t GetRecordingSamples() const { return m_RecordingSamples; }   // the running recording's target, 0 = a duration
 
 private:
     bool RecreateSwapchain();
     BenchmarkRecorder::Settings EngineBenchmarkSettings() const;
+    void RequestBenchmarkCapture();
     bool SaveScreenshot(const std::filesystem::path& path);
 
 private:
@@ -95,6 +112,8 @@ private:
     std::shared_ptr<VulkanRenderTarget> m_SceneTarget;
     BenchmarkRecorder                   m_Recorder;
     BenchmarkSettingsFunction           m_BenchmarkSettings;
+    Accumulation                        m_Accumulation;
+    uint64_t                            m_RecordingSamples = 0;
     std::optional<std::chrono::steady_clock::time_point> m_LastFrameStart;   // a frame's time = from one OnDrawFrame to the next
     GramImGuiOnly(VulkanImGui m_VulkanImGui);
 

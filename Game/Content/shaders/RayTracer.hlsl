@@ -437,6 +437,7 @@ float3 RayColor(in Ray ray)
     float3 radiance     = 0.0f;
     float3 attenuation  = 1.0f;
     bool   lastDiffuse  = false;   // the ray left a diffuse hit: the suns were already asked there (no counting them twice)
+    bool   anyDiffuse   = false;   // the path went through a diffuse hit: what reaches a sun from here on is a caustic
     uint3  bounces      = 0;       // per lobe (diffuse, glossy, transmission), against Params' limits; MaxBounces caps them all
 
     for (uint bounce = 0; bounce < Params.MaxBounces; bounce++)
@@ -449,7 +450,10 @@ float3 RayColor(in Ray ray)
             // A sun is a light, not pixels of the sky (the sky's own was painted over): a ray that reaches its disc
             // straight from the camera, a reflection or a refraction sees it, its irradiance spread over the disc's
             // solid angle 2pi(1 - cos). After a diffuse hit it was already added by the shadow ray: not again.
-            if (!lastDiffuse)
+            // A path that went through a diffuse hit and then a reflection or a refraction to the disc is a caustic
+            // (the sun off the gold onto the floor): found by chance, ~46 000 times the sky, it's white fireflies
+            // that take forever to settle, so only with Caustics on (Cycles has the same switch).
+            if (!lastDiffuse && (!anyDiffuse || Params.Caustics != 0))
             {
                 for (uint i = 0; i < Params.LightCount; i++)
                 {
@@ -522,6 +526,7 @@ float3 RayColor(in Ray ray)
 
         attenuation *= materialAttenuation;
         lastDiffuse  = diffuse;
+        if (diffuse) anyDiffuse = true;
     }
 
     return radiance;

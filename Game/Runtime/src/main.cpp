@@ -95,30 +95,26 @@ private:
         const Gram::VulkanShader accumulate = Gram::VulkanShader::Graphics(spec.m_Workspace, AccumulateParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
         auto& accumulatePass = m_VulkanRenderer->AddPass<PostProcessPass<AccumulateParams>>(device, accumulate, std::vector { rayTracePass.GetOutput() }, vk::Format::eR32G32B32A32Sfloat, [this, &state = m_Accumulation, &rayTracePass](const PostProcessPass<AccumulateParams>::Context& ctx)
         {
-            if (state.Reset || ctx.OutputRecreated || rayTracePass.ConsumeSceneChanged()) { state.FrameCount = 0; state.Reset = false; }
-            if (m_AutoCapture)
-            {
-                if (!m_AutoCapture->Requested && state.FrameCount == m_AutoCapture->Frames)
-                {
-                    m_VulkanRenderer->RequestScreenshot(m_AutoCapture->Path);
-                    m_AutoCapture->Requested = true;
-                }
-                else if (m_AutoCapture->Requested && state.FrameCount >= m_AutoCapture->Frames + 2) glfwSetWindowShouldClose(GetWindow(), GLFW_TRUE);
-            }
+            if (state.Reset || ctx.OutputRecreated || rayTracePass.ConsumeSceneChanged()) { state.FrameCount = 0; state.Reset = false; m_AccumulatedSamples = 0; }
+            m_AccumulatedSamples += rayTracePass.GetSamplesPerFrame();   // this frame's, averaged in by this pass
+            UpdateCapture();
             return AccumulateParams { .FrameCount = state.FrameCount++ };
         });
+        // For the benchmark: a recording restarts the accumulation and can run until a sample count.
+        m_VulkanRenderer->SetAccumulation({ .Restart = [this] { RestartAccumulation(); }, .Samples = [this] { return m_AccumulatedSamples; } });
 
-        // GRAM_CAPTURE="<frames>:<file.png>": a render without the editor's hands, for comparisons. The scene at a
-        // fixed 1920x1080 (the Blender render's size), saved once <frames> frames are accumulated, then the window closes.
+        // GRAM_CAPTURE="<samples>:<file.png>": a render without the editor's hands, for comparisons. The scene at a
+        // fixed 1920x1080 (the Blender render's size), saved once <samples> samples per pixel are accumulated, then
+        // the window closes.
         if (const char* capture = std::getenv("GRAM_CAPTURE"))
         {
             const std::string value = capture;
             const size_t      colon = value.find(':');
             if (colon != std::string::npos)
             {
-                m_AutoCapture = AutoCapture { .Frames = static_cast<uint32_t>(std::stoul(value.substr(0, colon))), .Path = value.substr(colon + 1) };
+                m_Capture = Capture { .Samples = std::stoull(value.substr(0, colon)), .Path = value.substr(colon + 1), .Quit = true };
                 m_VulkanRenderer->GetSceneTarget()->SetFixedExtent(vk::Extent2D { 1920, 1080 });
-                GramInfo("GRAM_CAPTURE: {} after {} frames", m_AutoCapture->Path.string(), m_AutoCapture->Frames);
+                GramInfo("GRAM_CAPTURE: {} after {} samples", m_Capture->Path.string(), m_Capture->Samples);
             }
         }
 
@@ -206,9 +202,44 @@ private:
     Gram::ObjectID m_GreetingEntity = {};
     AccumulateParams m_Accumulation = {};
 
-    // GRAM_CAPTURE: the screenshot is taken at the start of the frame after the request, so the window closes a frame later.
-    struct AutoCapture { uint32_t Frames = 0; std::filesystem::path Path; bool Requested = false; };
-    std::optional<AutoCapture> m_AutoCapture;
+    // A capture waiting for the accumulation to reach its samples per pixel: Take Picture with a sample count, or
+    // GRAM_CAPTURE (which quits after). The renderer saves at the start of the frame after the request, so the
+    // capture is forgotten (or the window closed) a frame later. A scene change resets the accumulation, and the wait.
+    struct Capture
+    {
+        uint64_t              Samples   = 0;
+        std::filesystem::path Path;
+        bool                  Quit      = false;
+        bool                  Requested = false;
+    };
+    std::optional<Capture> m_Capture;
+    uint64_t               m_AccumulatedSamples = 0;   // per pixel, since the accumulation last restarted
+    uint32_t               m_CaptureSamples     = 1024;   // the Display panel's field: 0 = right away
+
+    // Starts the accumulation over: the next frame is its first. The count drops to 0 now, not at that frame, so
+    // nothing reading it in between (a benchmark run until a sample count) sees the old image's.
+    void RestartAccumulation()
+    {
+        m_Accumulation.Reset = true;
+        m_AccumulatedSamples = 0;
+    }
+
+    // From the accumulation's callback, once per frame, after this frame's samples are counted.
+    void UpdateCapture()
+    {
+        if (!m_Capture) return;
+        if (m_Capture->Requested)
+        {
+            if (m_Capture->Quit) glfwSetWindowShouldClose(GetWindow(), GLFW_TRUE);
+            m_Capture.reset();   // saved at the start of this frame
+            return;
+        }
+        if (m_AccumulatedSamples >= m_Capture->Samples)
+        {
+            m_VulkanRenderer->RequestScreenshot(m_Capture->Path);
+            m_Capture->Requested = true;
+        }
+    }
     std::shared_ptr<Gram::GameAPILoader> m_GameAPI;
     std::shared_ptr<Gram::World>         m_World;
     std::shared_ptr<Gram::MeshStore>     m_MeshStore;
@@ -250,10 +281,27 @@ private:
             // The scene as it is, without the editor around it, at its own resolution: a PNG named after the time,
             // in screenshots/ next to the executable.
             ImGui::SameLine();
+            // With a sample count, it waits until the accumulation has that many per pixel (as Cycles' Samples), the
+            // progress below; moving the camera or changing the scene restarts the wait. 0: the image as it is now.
+            ImGui::BeginDisabled(m_Capture.has_value());
             if (ImGui::Button("Take Picture"))
             {
                 const std::string name = std::format("{:%Y-%m-%d_%H-%M-%S}.png", std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()));
-                m_VulkanRenderer->RequestScreenshot(m_Workspace / "screenshots" / name);
+                m_Capture = Capture { .Samples = m_CaptureSamples, .Path = m_Workspace / "screenshots" / name };
+                if (m_CaptureSamples > 0) RestartAccumulation();   // from a clean image: exactly that many samples, none from before
+            }
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6.0f);
+            ImGui::InputScalar("Samples###CaptureSamples", ImGuiDataType_U32, &m_CaptureSamples);
+            ImGui::EndDisabled();
+
+            if (m_Capture && !m_Capture->Quit)
+            {
+                const float done = m_Capture->Samples == 0 ? 1.0f : std::min(1.0f, static_cast<float>(m_AccumulatedSamples) / static_cast<float>(m_Capture->Samples));
+                const std::string progress = std::format("{} / {} samples", std::min(m_AccumulatedSamples, m_Capture->Samples), m_Capture->Samples);
+                ImGui::ProgressBar(done, ImVec2(-ImGui::GetFontSize() * 5.0f, 0.0f), progress.c_str());
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel")) m_Capture.reset();
             }
         }
 
