@@ -33,7 +33,42 @@ static Gram::Material ToMaterialComponent(const Gram::MeshStore::Material& mater
         .Roughness    = material.Roughness,
         .Transmission = material.Transmission.x,
         .Ior          = material.Ior,
+        .Transparency = 1.0f - material.Dissolve,   // the Cornell box's pane: Alpha 0.25, three rays in four pass straight through
     };
+}
+
+// The scenes exported from Blender (Content/scenes/<name>/), with what the .obj doesn't carry: the camera (Blender's,
+// converted as above CameraControls) and the World. Picked at startup with GRAM_SCENE=<name>, random-objects by default.
+struct SceneSetup
+{
+    std::string_view Name;
+    CameraControls   Camera;
+    SkySetup         Sky;
+};
+
+static const std::array<SceneSetup, 3> s_Scenes
+{
+    // Lit by its HDR sky alone (its three point lights are disabled for rendering in the .blend); its sun becomes a light.
+    SceneSetup { .Name = "random-objects", .Camera = {}, .Sky = { .Hdr = "textures/autumn_field_puresky_4k.hdr" } },
+    SceneSetup { .Name = "cubes",          .Camera = {}, .Sky = { .Hdr = "textures/autumn_field_puresky_4k.hdr" } },
+    // A closed box lit by the emissive rectangle in its ceiling (an area light), behind a pane of frosted glass at
+    // Alpha 0.25; the World a flat 0.05 grey. Blender's camera: (15, 0, 0.5), rotation (90, 0, 90), 50 mm, no depth
+    // of field (f/22 here). Caustics on: the light off the metal monkey onto the floor (a fifth of its light), clean
+    // here, where the light is a big rectangle and not the sun's half-degree disc.
+    SceneSetup { .Name = "cornell-box",
+                 .Camera = { .Position = { 15.0f, 0.5f, 0.0f }, .Yaw = -90.0f, .Pitch = 0.0f, .FovY = 22.9f, .FStop = 22.0f, .FocusDistance = 15.0f, .Caustics = true },
+                 .Sky = { .Color = glm::vec3(0.05087609f) } },
+};
+
+static const SceneSetup& ChooseScene()
+{
+    const char* name = std::getenv("GRAM_SCENE");
+    if (name)
+    {
+        for (const SceneSetup& scene : s_Scenes) if (scene.Name == name) return scene;
+        GramWarning("GRAM_SCENE: no scene named {}, loading {}", name, s_Scenes[0].Name);
+    }
+    return s_Scenes[0];
 }
 
 class RuntimeApplication : public Gram::GLFWApplication
@@ -47,7 +82,8 @@ public:
 
         const Gram::Greeting greeting = { .Text = "Hello world!" };
 
-        if (m_MeshStore->LoadScene(spec.m_Workspace / "scenes", "random-objects.obj"))
+        GramInfo("scene: {}", m_Scene.Name);
+        if (m_MeshStore->LoadScene(spec.m_Workspace / "scenes", std::string(m_Scene.Name) + ".obj"))
         {
             const auto& objects     = m_MeshStore->GetObjects();
             const auto& materials = m_MeshStore->GetMaterials();
@@ -60,8 +96,8 @@ public:
             }
         }
         
-        // No lights of our own: random-objects.blend lights the scene with its HDR sky only (its three point lights
-        // are disabled for rendering), and the sky's sun becomes a light by itself (RayTracePass, SkySun.hpp).
+        // No lights of our own: the scenes are lit by their sky (an HDR's sun becomes a light by itself, RayTracePass,
+        // SkySun.hpp) and their emissive meshes (area lights, packed by RayTracePass).
 
         m_GreetingEntity = m_World->CreateEntity();
         GramInfo("Greeting Entity: Index {}, Generation {}", m_GreetingEntity.Index, m_GreetingEntity.Generation);
@@ -83,7 +119,10 @@ private:
         Gram::VulkanDevice& device = m_VulkanRenderer->GetDevice();
 
         const Gram::VulkanShader shader = Gram::VulkanShader::Compute(spec.m_Workspace, RayTracerParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
-        RayTracePass& rayTracePass = m_VulkanRenderer->AddPass<RayTracePass>(spec.m_Workspace / "textures" / "autumn_field_puresky_4k.hdr", device, shader, *m_World, *m_MeshStore, m_VulkanRenderer->GetSceneTarget());
+        SkySetup sky = m_Scene.Sky;
+        if (!sky.Hdr.empty()) sky.Hdr = spec.m_Workspace / sky.Hdr;   // next to the executable
+        RayTracePass& rayTracePass = m_VulkanRenderer->AddPass<RayTracePass>(sky, device, shader, *m_World, *m_MeshStore, m_VulkanRenderer->GetSceneTarget());
+        rayTracePass.SetCameraControls(m_Scene.Camera);
 
 #ifdef GRAM_IMGUI_ENABLED
         rayTracePass.RegisterPanels(m_Editor);
@@ -199,6 +238,7 @@ private:
 #endif // #ifdef GRAM_VULKAN_RENDERER
 
     std::filesystem::path m_Workspace;   // the executable's folder: screenshots go in screenshots/ there
+    const SceneSetup&     m_Scene = ChooseScene();
     Gram::ObjectID m_GreetingEntity = {};
     AccumulateParams m_Accumulation = {};
 

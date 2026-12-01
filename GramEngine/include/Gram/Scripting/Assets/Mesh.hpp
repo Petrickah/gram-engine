@@ -42,6 +42,7 @@ public:
         float       Roughness    = 0.5f;    // Pr
         glm::vec3   Transmission = glm::vec3(0.0f);    // Tf: only glass materials have it; none = opaque
         float       Ior          = 1.5f;    // Ni
+        float       Dissolve     = 1.0f;    // d: Blender's Alpha, how much of the surface is there (1 = all of it)
     };
 
 public:

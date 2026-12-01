@@ -36,6 +36,14 @@ struct CameraControls
     bool      Caustics            = false;   // the sun off a reflection or through glass onto a diffuse surface: fireflies
 };
 
+// What lights the scene from outside: an HDR environment map (its sun taken out as a light), or, when there's
+// none, one color in every direction (Blender's World without a texture: the Cornell box's dim grey).
+struct SkySetup
+{
+    std::filesystem::path Hdr;
+    glm::vec3             Color = glm::vec3(0.0f);
+};
+
 // The GPU-side structs (RayTracerParams: the camera uniform; SphereData, MaterialData: the storage
 // buffers' elements) and every binding number are generated from Content/shaders/RayTracer.pass.ron into
 // Passes.generated.hpp, the same layout as RayTracer.generated.hlsli.
@@ -48,7 +56,7 @@ struct CameraControls
 class RayTracePass : public Gram::VulkanShaderPass<RayTracerParams>
 {
 public:
-    RayTracePass(std::filesystem::path skybox, Gram::VulkanDevice& device, const Gram::VulkanShader& shader, Gram::World& world, Gram::MeshStore& store, const std::shared_ptr<Gram::VulkanRenderTarget>& target);
+    RayTracePass(const SkySetup& sky, Gram::VulkanDevice& device, const Gram::VulkanShader& shader, Gram::World& world, Gram::MeshStore& store, const std::shared_ptr<Gram::VulkanRenderTarget>& target);
     
     void GenerateBookScene();
 
@@ -67,6 +75,7 @@ public:
     std::shared_ptr<Gram::VulkanRenderTarget>& GetOutputDepth() { return m_OutputDepth; }
     // The lens's settings, for the depth of field post-process (the same camera, simulated afterwards).
     const CameraControls& GetCameraControls() const { return m_CameraControls; }
+    void SetCameraControls(const CameraControls& camera) { m_CameraControls = camera; m_SceneChanged = true; }   // a scene's own camera
     // The upscaling settings, for the Resample and Sharpen passes after it.
     bool  UsesFsr()       const { return m_Quality.Fsr && m_Quality.RenderScale < 1.0f; }
 
@@ -147,7 +156,9 @@ private:
     static constexpr uint32_t m_TriangleCount = 4096;
     static constexpr uint32_t m_SphereCount   = 512;
     static constexpr uint32_t m_MaterialCount = 512;
-    static constexpr uint32_t m_LightCount    = 64;
+    static constexpr uint32_t m_LightCount    = 4096;   // suns and points, then every emissive triangle
+    uint32_t                  m_AreaLightFirst = 0;     // m_Lights[first, + count): the emissive triangles
+    uint32_t                  m_AreaLightCount = 0;
 
 };
 

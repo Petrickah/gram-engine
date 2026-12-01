@@ -29,7 +29,9 @@ Pass(
         Field(name: "diffuse_bounces",      ty: U32),    // per kind of bounce, as Cycles' Light Paths: a path ends past any of them,
         Field(name: "glossy_bounces",       ty: U32),    // or past max_bounces in all
         Field(name: "transmission_bounces", ty: U32),
-        Field(name: "caustics",             ty: U32),    // 1: a path that went through a diffuse hit may still see a sun's disc (fireflies)
+        Field(name: "caustics",             ty: U32),
+        Field(name: "area_light_first",     ty: U32),    // Lights[area_light_first, + area_light_count): the emissive meshes' triangles,
+        Field(name: "area_light_count",     ty: U32),    // after the suns and points; one of them, picked by power, at each diffuse hit    // 1: a path that went through a diffuse hit may still see a sun's disc (fireflies)
     ],
     buffers: [
         Buffer(name: "spheres", element: "SphereData", fields: [
@@ -51,6 +53,8 @@ Pass(
             Field(name: "roughness",    ty: F32),
             Field(name: "transmission", ty: F32),
             Field(name: "ior",          ty: F32),
+            Field(name: "sampled",      ty: U32),
+            Field(name: "transparency", ty: F32),   // 1 - alpha: the share of rays that go straight through, untouched   // 1: an emissive mesh whose triangles are area lights, asked at each diffuse hit
         ]),
         Buffer(name: "lights", element: "LightData", fields: [
             Field(name: "direction", ty: Vec3),   // kind 0, a sun: where its light travels, normalized (towards the light = -direction)
@@ -59,6 +63,10 @@ Pass(
             Field(name: "cos_angle", ty: F32),    // a sun: cos of half its angular diameter, its directions fill the cone dot(L, -direction) >= cos_angle
             Field(name: "position",  ty: Vec3),   // a point: its centre
             Field(name: "radius",    ty: F32),    // a point: its sphere's radius (Blender's Radius), 0 = a true point, hard shadows
+            Field(name: "edge1",     ty: Vec3),   // kind 2, an emissive triangle: position + a edge1 + b edge2 (radiance = its emission)
+            Field(name: "cdf",       ty: F32),    // the area lights' cumulative power up to this one, over all of them (the last is 1)
+            Field(name: "edge2",     ty: Vec3),
+            Field(name: "weight",    ty: F32),    // its area over the probability of picking it: what one sample of it is multiplied by
         ]),
         Buffer(name: "nodes", element: "BVHNode", fields: [
             Field(name: "min",   ty: Vec3),

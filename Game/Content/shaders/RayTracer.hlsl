@@ -73,6 +73,23 @@ float3 RandomCone(float3 axis, float cosMax, inout uint state)
     return normalize(t * (cos(phi) * sinTheta) + b * (sin(phi) * sinTheta) + axis * cosTheta);
 }
 
+// A microfacet normal around n, distributed as GGX's D(m) cos(m) for alpha (Blender's roughness squared): most
+// facets nearly flat, a long tail of steep ones, so what's seen through or in the surface stays sharp with a halo
+// around bright things, rather than evenly blurred. tan(theta) = alpha sqrt(u / (1 - u)).
+float3 SampleGgxNormal(float3 n, float alpha, inout uint state)
+{
+    const float u        = RandomFloat(state);
+    const float phi      = 2.0f * g_PI * RandomFloat(state);
+    const float tanTheta = alpha * sqrt(u / max(1.0f - u, 1e-6f));
+    const float cosTheta = 1.0f / sqrt(1.0f + tanTheta * tanTheta);
+    const float sinTheta = tanTheta * cosTheta;
+
+    const float3 helper = abs(n.y) < 0.999f ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);   // ?: on constants: fine
+    const float3 t      = normalize(cross(helper, n));
+    const float3 b      = cross(n, t);
+    return normalize(t * (cos(phi) * sinTheta) + b * (sin(phi) * sinTheta) + n * cosTheta);
+}
+
 uint InitRandom(uint2 pixel, uint width, uint frame)
 {
     return PcgHash(pixel.y * width + pixel.x) ^ PcgHash(frame);
@@ -380,30 +397,65 @@ bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 at
     attenuation = mat.Albedo;
     ray.Origin  = hit.Position;
 
+    // Blender's Alpha: part of the surface isn't there, the ray goes on as it came, untouched (a transmission
+    // bounce: through, not diffuse, so the lights weren't asked here).
+    if (RandomFloat(g_Seed) < mat.Transparency)
+    {
+        attenuation = 1.0f;
+        lobe        = g_LobeTransmission;
+        return true;
+    }
+
     if (RandomFloat(g_Seed) < mat.Transmission)
     {
+        // Frosted glass tilts the surface, not the ray: a GGX microfacet normal m around the smooth one, then Fresnel,
+        // reflection and refraction about m. A refraction bends by about (1 - 1/ior) of m's tilt, a third for glass,
+        // so a pane of roughness 0.5 keeps what's behind it sharp with a glow, as in Blender; tilting the ray itself
+        // by the roughness at each of its two surfaces had turned the Cornell box's pane into fog. (No masking or
+        // weight yet: the facets are sampled as they're distributed, the rest is 3.4i.)
+        float3 m = hit.Normal;
+        if (mat.Roughness > 0.0f)
+        {
+            const float3 tilted = SampleGgxNormal(hit.Normal, mat.Roughness * mat.Roughness, g_Seed);
+            if (dot(-ray.Direction, tilted) > 0.0f) m = tilted;   // a facet facing away from the ray can't be hit: keep the smooth one
+        }
+
         float ri       = hit.FrontFace ? (1.0f / mat.Ior) : mat.Ior;
-        float cosTheta = min(dot(-ray.Direction, hit.Normal), 1.0f);
-        float sinTheta = sqrt(1.0f - cosTheta * cosTheta);
+        float cosTheta = min(dot(-ray.Direction, m), 1.0f);
+        float sinTheta = sqrt(max(0.0f, 1.0f - cosTheta * cosTheta));
 
         float3 direction;
         if (ri * sinTheta > 1.0f || reflectance(cosTheta, ri) > RandomFloat(g_Seed))   // both sides run: harmless, they only compute
         {
-            direction   = reflect(ray.Direction, hit.Normal);
+            direction   = reflect(ray.Direction, m);
             attenuation = 1.0f;                                   // a reflection off glass has the colors around it, not the glass's
             lobe        = g_LobeGlossy;
         }
         else
         {
-            direction = refract(ray.Direction, hit.Normal, ri);   // attenuation stays the albedo: the light that went through
+            direction = refract(ray.Direction, m, ri);            // attenuation stays the albedo: the light that went through
             lobe      = g_LobeTransmission;
         }
 
-        // Roughness on both: frosted glass. hit.Normal faces the ray, so a reflection leaves on its side (dot > 0) and
-        // a refraction goes through (dot < 0); a perturbation that crossed to the wrong side keeps the smooth direction.
-        const float3 rough  = normalize(direction + mat.Roughness * mat.Roughness * RandomUnitVector(g_Seed));
-        const bool   intact = (dot(rough, hit.Normal) > 0.0f) == (dot(direction, hit.Normal) > 0.0f);
-        ray.Direction = intact ? rough : normalize(direction);   // ?: on values already computed: fine
+        // hit.Normal faces the ray, so a reflection must leave on its side (dot > 0) and a refraction go through
+        // (dot < 0). At grazing angles a tilted facet can send it to the wrong one: then the smooth surface decides
+        // (ending the path there drew a dark rim around the cone).
+        const bool wanted = lobe == g_LobeGlossy;
+        if ((dot(direction, hit.Normal) > 0.0f) != wanted)
+        {
+            const float3 refracted = refract(ray.Direction, hit.Normal, ri);   // (0, 0, 0) past the critical angle
+            if (lobe == g_LobeGlossy || dot(refracted, refracted) < 1e-8f)
+            {
+                direction   = reflect(ray.Direction, hit.Normal);
+                attenuation = 1.0f;
+                lobe        = g_LobeGlossy;
+            }
+            else
+            {
+                direction = refracted;
+            }
+        }
+        ray.Direction = normalize(direction);
         return true;
     }
     if (RandomFloat(g_Seed) < mat.Metallic)
@@ -455,7 +507,7 @@ float3 RayColor(in Ray ray)
             // that take forever to settle, so only with Caustics on (Cycles has the same switch).
             if (!lastDiffuse && (!anyDiffuse || Params.Caustics != 0))
             {
-                for (uint i = 0; i < Params.LightCount; i++)
+                for (uint i = 0; i < Params.AreaLightFirst; i++)
                 {
                     const LightData light = Lights[i];
                     if (light.Kind != 0) continue;
@@ -467,7 +519,12 @@ float3 RayColor(in Ray ray)
         }
 
         const MaterialData mat = Materials[hitRecord.MaterialIndex];
-        radiance += attenuation * mat.Emission;
+
+        // An emissive mesh's triangles are area lights: after a diffuse hit, one of them was already asked through a
+        // shadow ray, so finding it again here would count it twice; after diffuse, then glass or a reflection, it's
+        // a caustic (Caustics off). Anything else that glows (a sphere) is only ever found this way.
+        const bool counted = mat.Sampled != 0 && (lastDiffuse || (anyDiffuse && Params.Caustics == 0));
+        if (!counted) radiance += attenuation * mat.Emission;
 
         uint   lobe;
         float3 materialAttenuation;
@@ -476,7 +533,7 @@ float3 RayColor(in Ray ray)
 
         if (diffuse)
         {
-            for (uint i = 0; i < Params.LightCount; i++)
+            for (uint i = 0; i < Params.AreaLightFirst; i++)   // the suns and the points, each one
             {
                 const LightData light = Lights[i];
                 float3 L, E;
@@ -514,6 +571,46 @@ float3 RayColor(in Ray ray)
                 if (HitScene(shadowRay, minDistance, maxDistance, blocker)) continue;
 
                 radiance += attenuation * mat.Albedo / g_PI * E * NdotL;
+            }
+
+            // The emissive triangles: one, picked by power, and a point on it, uniform over its area. What it lights:
+            // its emission, seen at the angle cosLight from the triangle (both sides glow, as a hit on either adds it),
+            // spread over d2, times the area over the probability of picking it (Weight).
+            if (Params.AreaLightCount > 0)
+            {
+                const float pickNumber = RandomFloat(g_Seed);
+                uint pick = Params.AreaLightFirst + Params.AreaLightCount - 1;
+                for (uint i = Params.AreaLightFirst; i < Params.AreaLightFirst + Params.AreaLightCount; i++)
+                {
+                    if (pickNumber <= Lights[i].Cdf) { pick = i; break; }
+                }
+                const LightData light = Lights[pick];
+
+                float a = RandomFloat(g_Seed);
+                float b = RandomFloat(g_Seed);
+                if (a + b > 1.0f) { a = 1.0f - a; b = 1.0f - b; }   // the half of the square outside the triangle, folded back in
+                const float3 onLight  = light.Position + a * light.Edge1 + b * light.Edge2;
+                const float3 toLight  = onLight - hitRecord.Position;
+                const float  d2       = dot(toLight, toLight);
+                if (d2 > 1e-6f)
+                {
+                    const float  d          = sqrt(d2);
+                    const float3 L          = toLight / d;
+                    const float  cosSurface = dot(hitRecord.Normal, L);
+                    const float  cosLight   = abs(dot(normalize(cross(light.Edge1, light.Edge2)), L));
+                    if (cosSurface > 0.0f && cosLight > 0.0f)
+                    {
+                        Ray shadowRay;
+                        shadowRay.Origin    = hitRecord.Position;
+                        shadowRay.Direction = L;
+
+                        HitRecord blocker;
+                        if (!HitScene(shadowRay, 0.01f, d - 0.01f, blocker))
+                        {
+                            radiance += attenuation * mat.Albedo / g_PI * light.Radiance * (cosSurface * cosLight * light.Weight / d2);
+                        }
+                    }
+                }
             }
         }
 

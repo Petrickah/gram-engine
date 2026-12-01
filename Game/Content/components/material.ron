@@ -7,5 +7,6 @@ Component(
         Field(name: "roughness",    ty: F32),
         Field(name: "transmission", ty: F32),
         Field(name: "ior",          ty: F32),
+        Field(name: "transparency", ty: F32),   // 1 - Blender's Alpha: the share of rays that pass as if it weren't there (0 = opaque)
     ],
 )

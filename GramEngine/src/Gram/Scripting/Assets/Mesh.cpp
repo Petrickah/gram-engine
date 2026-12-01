@@ -178,6 +178,7 @@ bool MeshStore::LoadMaterials(const std::filesystem::path& mtl)
         else if (kind == "Pr") { words >> material.Roughness;                                                }
         else if (kind == "Tf") { words >> material.Transmission.x >> material.Transmission.y >> material.Transmission.z; }
         else if (kind == "Ni") { words >> material.Ior;                                                      }
+        else if (kind == "d")  { words >> material.Dissolve;                                                 }
         // "#", "Ks", "illum", "Ps", "Pc", "Pcr", "aniso", "anisor": ignored.
     }
     return true;

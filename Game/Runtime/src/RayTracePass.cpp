@@ -32,14 +32,19 @@ static MaterialData ToMaterialData(const Gram::Material& material)
         .Roughness    = material.Roughness,
         .Transmission = material.Transmission,
         .Ior          = material.Ior,
+        .Sampled      = 0,
+        .Transparency = std::clamp(material.Transparency, 0.0f, 1.0f),
     };
 }
 
-// An HDR sky without its sun, which becomes a light (SkySun.hpp); any other image as it is.
-static Gram::VulkanImage LoadSky(Gram::VulkanDevice& device, const std::filesystem::path& path, SkySun& sun)
+// An HDR sky without its sun, which becomes a light (SkySun.hpp); any other image as it is; no image: a 1x1 float
+// image of the sky's color, the same in every direction (the sampler has nothing to blend it with).
+static Gram::VulkanImage LoadSky(Gram::VulkanDevice& device, const SkySetup& sky, SkySun& sun)
 {
-    std::optional<Gram::VulkanImage::FloatPixels> hdr = Gram::VulkanImage::ReadHdr(path);
-    if (!hdr) return Gram::VulkanImage::Load(device, path);
+    if (sky.Hdr.empty()) return Gram::VulkanImage::Upload(device, Gram::VulkanImage::FloatPixels { .Width = 1, .Height = 1, .Pixels = { glm::vec4(sky.Color, 1.0f) } });
+
+    std::optional<Gram::VulkanImage::FloatPixels> hdr = Gram::VulkanImage::ReadHdr(sky.Hdr);
+    if (!hdr) return Gram::VulkanImage::Load(device, sky.Hdr);
 
     sun = ExtractSun(*hdr);
     if (sun.Found) GramInfo("RayTracePass: the sky's sun, {} pixels: direction ({:.3f}, {:.3f}, {:.3f}), irradiance ({:.2f}, {:.2f}, {:.2f}) W/m2, {:.2f} degrees wide",
@@ -47,12 +52,12 @@ static Gram::VulkanImage LoadSky(Gram::VulkanDevice& device, const std::filesyst
     return Gram::VulkanImage::Upload(device, *hdr);
 }
 
-RayTracePass::RayTracePass(std::filesystem::path skybox, Gram::VulkanDevice& device, const Gram::VulkanShader& shader, Gram::World& world, Gram::MeshStore& store, const std::shared_ptr<Gram::VulkanRenderTarget>& target)
+RayTracePass::RayTracePass(const SkySetup& sky, Gram::VulkanDevice& device, const Gram::VulkanShader& shader, Gram::World& world, Gram::MeshStore& store, const std::shared_ptr<Gram::VulkanRenderTarget>& target)
     : VulkanShaderPass(device, shader)
     , m_World(world)
     , m_MeshStore(store)
     , m_Target(target)
-    , m_Skybox(LoadSky(device, skybox, m_SkySun))
+    , m_Skybox(LoadSky(device, sky, m_SkySun))
 {
     m_Output      = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32G32B32A32Sfloat, vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc) : nullptr;
     m_OutputDepth = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32Sfloat,          vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled) : nullptr;
@@ -153,6 +158,7 @@ bool RayTracePass::PackScene()
     const std::vector<glm::vec3>&               positions = m_MeshStore.GetPositions();
     const std::vector<glm::vec3>&               normals   = m_MeshStore.GetNormals();
     bool full = false;   // a buffer ran out: what's left of the scene isn't drawn
+    std::vector<LightData> areaLights;   // the emissive meshes' triangles (kind 2), appended after the other lights
     m_World.Each<Gram::Mesh>([&](Gram::ObjectID entity, Gram::Mesh& m)
     {
         const Gram::Material* material = m_World.Get<Gram::Material>(entity);
@@ -166,7 +172,11 @@ bool RayTracePass::PackScene()
             return;
         }
 
+        // An emissive mesh is also a light: each of its triangles, sampled at every diffuse hit (the material says so,
+        // so a ray that then hits it by chance doesn't add its emission a second time).
+        const bool emissive = glm::any(glm::greaterThan(material->Emission, glm::vec3(0.0f)));
         materials.push_back(ToMaterialData(*material));
+        materials.back().Sampled = emissive ? 1u : 0u;
 
         const uint32_t materialIndex = static_cast<uint32_t>(materials.size() - 1);
 
@@ -192,6 +202,7 @@ bool RayTracePass::PackScene()
                 .Vertex3  = v3, .Normal3  = n3,
                 .Material = materialIndex,
             });
+            if (emissive) areaLights.push_back(LightData { .Kind = 2, .Radiance = material->Emission, .Position = v1, .Edge1 = v2 - v1, .Edge2 = v3 - v1 });
         }
     });
     if (full) GramWarning("RayTracePass: the scene has more than {} triangles or {} materials, the rest isn't drawn", m_TriangleCount, m_MaterialCount);
@@ -230,6 +241,38 @@ bool RayTracePass::PackScene()
             .Radius    = std::max(light.Radius, 0.0f),
         });
     });
+
+    // The area lights after the others, each with its share of their power (emission's luminance times area): the
+    // shader picks one with a random number against the running sum (Cdf), and multiplies what it brings by its
+    // area over that probability (Weight), so a brighter or bigger triangle is asked more often, not counted more.
+    const uint32_t areaFirst = static_cast<uint32_t>(lights.size());
+    {
+        const auto power = [](const LightData& l)
+        {
+            const float area = 0.5f * glm::length(glm::cross(l.Edge1, l.Edge2));
+            return glm::dot(l.Radiance, glm::vec3(0.2126f, 0.7152f, 0.0722f)) * area;
+        };
+        std::erase_if(areaLights, [&](const LightData& l) { return !(power(l) > 0.0f); });   // degenerate triangles
+        if (areaLights.size() > m_LightCount - lights.size())
+        {
+            GramWarning("RayTracePass: {} emissive triangles, only {} fit as lights", areaLights.size(), m_LightCount - lights.size());
+            areaLights.resize(m_LightCount - lights.size());
+        }
+        double total = 0.0;
+        for (const LightData& l : areaLights) total += power(l);
+        double running = 0.0;
+        for (LightData& l : areaLights)
+        {
+            const double p = power(l) / total;
+            running  += p;
+            l.Cdf     = static_cast<float>(running);
+            l.Weight  = static_cast<float>(0.5 * glm::length(glm::cross(l.Edge1, l.Edge2)) / p);
+        }
+        if (!areaLights.empty()) areaLights.back().Cdf = 1.0f;   // whatever the rounding: the last one catches every number
+        lights.insert(lights.end(), areaLights.begin(), areaLights.end());
+    }
+    m_AreaLightFirst = areaFirst;
+    m_AreaLightCount = static_cast<uint32_t>(lights.size()) - areaFirst;
 
     auto differs = [](const auto& a, const auto& b)
     {
@@ -405,6 +448,8 @@ void RayTracePass::Fill(RayTracerParams& params, Gram::VulkanPass::Context ctx)
         .GlossyBounces       = m_CameraControls.GlossyBounces,
         .TransmissionBounces = m_CameraControls.TransmissionBounces,
         .Caustics            = m_CameraControls.Caustics ? 1u : 0u,
+        .AreaLightFirst      = m_AreaLightFirst,
+        .AreaLightCount      = m_AreaLightCount,
     };
 }
 
