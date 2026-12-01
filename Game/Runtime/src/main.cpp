@@ -44,9 +44,32 @@ struct SceneSetup
     std::string_view Name;
     CameraControls   Camera;
     SkySetup         Sky;
+    bool             FromFile = true;                // Content/scenes/<Name>/<Name>.obj; false: Populate makes it
+    void           (*Populate)(Gram::World&) = nullptr;
 };
 
-static const std::array<SceneSetup, 3> s_Scenes
+// The furnace test (3.4i, docs/wave-3-ggx-mis.md): white spheres in a uniform white sky, nothing else. A surface that
+// reflects all the light it gets, lit the same from every direction, sends back exactly that light whatever its
+// roughness: each sphere should vanish into the sky. Brighter than the sky, darker in its middle, spots or rings:
+// a mistake in the BSDF's math. The usual exception, expected: rough metal's rim slightly darker (single-scattering
+// GGX loses the light that bounces between microfacets). Left to right: diffuse, then metal at roughness 0 to 1.
+static void PopulateFurnace(Gram::World& world)
+{
+    const auto add = [&](float x, Gram::Material material)
+    {
+        const Gram::ObjectID entity = world.CreateEntity();
+        world.Add<Gram::Sphere>(entity, { .Center = { x, 0.0f, 0.0f }, .Radius = 0.8f });
+        world.Add<Gram::Material>(entity, material);
+    };
+    add(-5.0f, Gram::Material { .Albedo = glm::vec3(1.0f) });
+    constexpr std::array roughness { 0.0f, 0.25f, 0.5f, 0.75f, 1.0f };
+    for (size_t i = 0; i < roughness.size(); i++)
+    {
+        add(-3.0f + 2.0f * static_cast<float>(i), Gram::Material { .Albedo = glm::vec3(1.0f), .Metallic = 1.0f, .Roughness = roughness[i] });
+    }
+}
+
+static const std::array<SceneSetup, 4> s_Scenes
 {
     // Lit by its HDR sky alone (its three point lights are disabled for rendering in the .blend); its sun becomes a light.
     SceneSetup { .Name = "random-objects", .Camera = {}, .Sky = { .Hdr = "textures/autumn_field_puresky_4k.hdr" } },
@@ -58,15 +81,29 @@ static const std::array<SceneSetup, 3> s_Scenes
     SceneSetup { .Name = "cornell-box",
                  .Camera = { .Position = { 15.0f, 0.5f, 0.0f }, .Yaw = -90.0f, .Pitch = 0.0f, .FovY = 22.9f, .FStop = 22.0f, .FocusDistance = 15.0f, .Caustics = true },
                  .Sky = { .Color = glm::vec3(0.05087609f) } },
+    SceneSetup { .Name = "furnace",
+                 .Camera = { .Position = { 0.0f, 0.0f, 12.0f }, .Yaw = 0.0f, .Pitch = 0.0f, .FovY = 35.0f, .FStop = 22.0f, .FocusDistance = 12.0f },
+                 .Sky = { .Color = glm::vec3(1.0f) }, .FromFile = false, .Populate = PopulateFurnace },
 };
+
+// The scene's name from the command line (`gram run -- --scene furnace`), set by CreateApplication before the
+// application exists; else GRAM_SCENE; else the first scene.
+static std::string s_SceneArgument;
 
 static const SceneSetup& ChooseScene()
 {
-    const char* name = std::getenv("GRAM_SCENE");
-    if (name)
+    std::string name = s_SceneArgument;
+    if (name.empty())
+    {
+        if (const char* variable = std::getenv("GRAM_SCENE")) name = variable;
+    }
+    if (!name.empty())
     {
         for (const SceneSetup& scene : s_Scenes) if (scene.Name == name) return scene;
-        GramWarning("GRAM_SCENE: no scene named {}, loading {}", name, s_Scenes[0].Name);
+
+        std::string known;
+        for (const SceneSetup& scene : s_Scenes) known += std::format("{}{}", known.empty() ? "" : ", ", scene.Name);
+        GramWarning("no scene named {} (there are {}), loading {}", name, known, s_Scenes[0].Name);
     }
     return s_Scenes[0];
 }
@@ -83,7 +120,8 @@ public:
         const Gram::Greeting greeting = { .Text = "Hello world!" };
 
         GramInfo("scene: {}", m_Scene.Name);
-        if (m_MeshStore->LoadScene(spec.m_Workspace / "scenes", std::string(m_Scene.Name) + ".obj"))
+        if (m_Scene.Populate) m_Scene.Populate(*m_World);
+        if (m_Scene.FromFile && m_MeshStore->LoadScene(spec.m_Workspace / "scenes", std::string(m_Scene.Name) + ".obj"))
         {
             const auto& objects     = m_MeshStore->GetObjects();
             const auto& materials = m_MeshStore->GetMaterials();
@@ -154,6 +192,7 @@ private:
                 m_Capture = Capture { .Samples = std::stoull(value.substr(0, colon)), .Path = value.substr(colon + 1), .Quit = true };
                 m_VulkanRenderer->GetSceneTarget()->SetFixedExtent(vk::Extent2D { 1920, 1080 });
                 GramInfo("GRAM_CAPTURE: {} after {} samples", m_Capture->Path.string(), m_Capture->Samples);
+                if (m_GameAPI) m_GameAPI->Pause();   // the World as loaded: Release plays from the start, and bob moves small spheres
             }
         }
 
@@ -402,6 +441,14 @@ std::shared_ptr<Gram::Application> Gram::CreateApplication(int argc, char** argv
 {
     const bool  enableLogging  = true;
     const char* executableFile = argc > 0 ? argv[0] : nullptr;
+
+    // --scene <name> (or --scene=<name>): which of s_Scenes to load.
+    for (int i = 1; i < argc; i++)
+    {
+        const std::string_view argument = argv[i];
+        if (argument == "--scene" && i + 1 < argc) s_SceneArgument = argv[++i];
+        else if (argument.starts_with("--scene="))  s_SceneArgument = argument.substr(8);
+    }
     
     // Call into the logger entry point before handing off the application
     GramLoggerOnly(Gram::LoggerEntryPoint(enableLogging));
