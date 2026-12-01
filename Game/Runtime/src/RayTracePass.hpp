@@ -28,7 +28,11 @@ struct CameraControls
     float     FocusDistance  =  12.5f; // metres to the sharp plane: the middle of the objects
     float     BokehScale     =  01.0f; // artistic: multiplies the physical lens radius (1 = a real camera)
     bool      PostProcessDoF = false; // false: the lens blurs in the ray tracer; true: a pinhole here, DepthOfField.hlsl blurs from the depth output
-    uint32_t  MaxBounces     = 6;
+    // Cycles' Light Paths defaults: 12 in all, of which at most 4 diffuse, 4 glossy and 12 through glass.
+    uint32_t  MaxBounces          = 12;
+    uint32_t  DiffuseBounces      = 4;
+    uint32_t  GlossyBounces       = 4;
+    uint32_t  TransmissionBounces = 12;
 };
 
 // The GPU-side structs (RayTracerParams: the camera uniform; SphereData, MaterialData: the storage

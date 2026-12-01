@@ -401,6 +401,9 @@ void RayTracePass::Fill(RayTracerParams& params, Gram::VulkanPass::Context ctx)
         .TriangleRoot    = m_TriangleRoot,
         .LightCount      = static_cast<uint32_t>(m_Lights.size()),
         .SkyStrength     = m_SkyStrength,
+        .DiffuseBounces      = m_CameraControls.DiffuseBounces,
+        .GlossyBounces       = m_CameraControls.GlossyBounces,
+        .TransmissionBounces = m_CameraControls.TransmissionBounces,
     };
 }
 
@@ -432,7 +435,7 @@ void RayTracePass::AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings& se
     constexpr std::array curves { "none", "Reinhard", "ACES", "AgX" };
     add("tone_mapping",          std::format("{}, exposure {:+.1f} EV, contrast {:.2f}, saturation {:.2f}", curves[static_cast<uint32_t>(m_ToneMapping.Curve)], m_ToneMapping.Exposure, m_ToneMapping.Contrast, m_ToneMapping.Saturation));
     add("samples_per_frame",     std::to_string(m_Quality.Samples));
-    add("max_bounces",           std::to_string(m_CameraControls.MaxBounces));
+    add("max_bounces",           std::format("{} (diffuse {}, glossy {}, transmission {})", m_CameraControls.MaxBounces, m_CameraControls.DiffuseBounces, m_CameraControls.GlossyBounces, m_CameraControls.TransmissionBounces));
     add("depth_of_field",        m_CameraControls.PostProcessDoF ? "post-process" : "lens");
     add("spheres",               std::to_string(m_Spheres.size()));
     add("triangles",             std::to_string(m_Triangles.size()));
@@ -547,9 +550,13 @@ void RayTracePass::DrawRayTracerUI()
         ImGui::EndDisabled();
         ImGui::EndDisabled();
 
-        const uint32_t minSamples = 1, maxSamples = 16, minBounces = 1, maxBounces = 100;
+        const uint32_t minSamples = 1, maxSamples = 16, minBounces = 1, maxBounces = 100, noBounces = 0;
         changed |= ImGui::SliderScalar("Samples per frame", ImGuiDataType_U32, &m_Quality.Samples, &minSamples, &maxSamples);
         changed |= ImGui::SliderScalar("Max bounces", ImGuiDataType_U32, &m_CameraControls.MaxBounces, &minBounces, &maxBounces);
+        // Per kind, as Blender's Light Paths: a path ends past any of them (or past Max bounces in all).
+        changed |= ImGui::SliderScalar("Diffuse bounces",      ImGuiDataType_U32, &m_CameraControls.DiffuseBounces,      &minBounces, &maxBounces);
+        changed |= ImGui::SliderScalar("Glossy bounces",       ImGuiDataType_U32, &m_CameraControls.GlossyBounces,       &minBounces, &maxBounces);
+        changed |= ImGui::SliderScalar("Transmission bounces", ImGuiDataType_U32, &m_CameraControls.TransmissionBounces, &noBounces, &maxBounces);
     }
 
     // The lights are entities (DirectionalLight, edited in the Inspector); here, what isn't one: the sky's share.

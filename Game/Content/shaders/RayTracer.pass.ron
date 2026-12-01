@@ -12,7 +12,7 @@ Pass(
         Field(name: "frame_index",    ty: U32),
         Field(name: "samples",        ty: U32),
         Field(name: "sample_scale",   ty: F32),
-        Field(name: "max_bounces",    ty: U32),
+        Field(name: "max_bounces",    ty: U32),          // every kind together
         Field(name: "lens_radius",    ty: F32),          // 0 = pinhole, everything sharp
         Field(name: "focus_distance", ty: F32),          // distance to the sharp plane, along forward
         Field(name: "node_count",     ty: U32),
@@ -26,6 +26,9 @@ Pass(
         Field(name: "triangle_root",    ty: U32),
         Field(name: "light_count",      ty: U32),        // Lights[0, light_count): every light, asked directly at each diffuse hit
         Field(name: "sky_strength",     ty: F32),        // the skybox times this (Blender's World Strength): its own sun counts twice next to ours
+        Field(name: "diffuse_bounces",      ty: U32),    // per kind of bounce, as Cycles' Light Paths: a path ends past any of them,
+        Field(name: "glossy_bounces",       ty: U32),    // or past max_bounces in all
+        Field(name: "transmission_bounces", ty: U32),
     ],
     buffers: [
         Buffer(name: "spheres", element: "SphereData", fields: [

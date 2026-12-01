@@ -370,7 +370,12 @@ bool HitScene(in Ray ray, float tmin, float tmax, out HitRecord hitRecord)
     return hit;
 }
 
-bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 attenuation, out bool diffuse)
+// What Scatter chose, for RayColor's bounce limits (Cycles': diffuse 4, glossy 4, transmission 12) and its lights.
+static const uint g_LobeDiffuse      = 0;
+static const uint g_LobeGlossy       = 1;   // a metal's reflection, or glass's
+static const uint g_LobeTransmission = 2;   // through glass
+
+bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 attenuation, out uint lobe)
 {
     attenuation = mat.Albedo;
     ray.Origin  = hit.Position;
@@ -386,10 +391,12 @@ bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 at
         {
             direction   = reflect(ray.Direction, hit.Normal);
             attenuation = 1.0f;                                   // a reflection off glass has the colors around it, not the glass's
+            lobe        = g_LobeGlossy;
         }
         else
         {
             direction = refract(ray.Direction, hit.Normal, ri);   // attenuation stays the albedo: the light that went through
+            lobe      = g_LobeTransmission;
         }
 
         // Roughness on both: frosted glass. hit.Normal faces the ray, so a reflection leaves on its side (dot > 0) and
@@ -397,15 +404,13 @@ bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 at
         const float3 rough  = normalize(direction + mat.Roughness * mat.Roughness * RandomUnitVector(g_Seed));
         const bool   intact = (dot(rough, hit.Normal) > 0.0f) == (dot(direction, hit.Normal) > 0.0f);
         ray.Direction = intact ? rough : normalize(direction);   // ?: on values already computed: fine
-
-        diffuse = false;
         return true;
     }
     if (RandomFloat(g_Seed) < mat.Metallic)
     {
         ray.Direction = normalize(reflect(ray.Direction, hit.Normal) + (mat.Roughness * mat.Roughness * RandomUnitVector(g_Seed)));
 
-        diffuse = false;
+        lobe = g_LobeGlossy;
         return dot(ray.Direction, hit.Normal) > 0;
     }
 
@@ -413,7 +418,7 @@ bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 at
     if (dot(direction, direction) < 1e-8f) direction = hit.Normal;
     ray.Direction = normalize(direction);
 
-    diffuse = true;
+    lobe = g_LobeDiffuse;
     return true;
 }
 
@@ -432,6 +437,7 @@ float3 RayColor(in Ray ray)
     float3 radiance     = 0.0f;
     float3 attenuation  = 1.0f;
     bool   lastDiffuse  = false;   // the ray left a diffuse hit: the suns were already asked there (no counting them twice)
+    uint3  bounces      = 0;       // per lobe (diffuse, glossy, transmission), against Params' limits; MaxBounces caps them all
 
     for (uint bounce = 0; bounce < Params.MaxBounces; bounce++)
     {
@@ -459,9 +465,10 @@ float3 RayColor(in Ray ray)
         const MaterialData mat = Materials[hitRecord.MaterialIndex];
         radiance += attenuation * mat.Emission;
 
-        bool diffuse;
+        uint   lobe;
         float3 materialAttenuation;
-        if (!Scatter(mat, ray, hitRecord, materialAttenuation, diffuse)) return radiance;
+        if (!Scatter(mat, ray, hitRecord, materialAttenuation, lobe)) return radiance;
+        const bool diffuse = lobe == g_LobeDiffuse;
 
         if (diffuse)
         {
@@ -505,6 +512,13 @@ float3 RayColor(in Ray ray)
                 radiance += attenuation * mat.Albedo / g_PI * E * NdotL;
             }
         }
+
+        // The lights were asked at this hit whatever happens next; what's limited is the ray going on from it.
+        // Glass needs many (in and out of each surface, more inside a thick cone), a diffuse path few (each one darker).
+        bounces[lobe]++;
+        if (lobe == g_LobeDiffuse      && bounces.x > Params.DiffuseBounces)      return radiance;
+        if (lobe == g_LobeGlossy       && bounces.y > Params.GlossyBounces)       return radiance;
+        if (lobe == g_LobeTransmission && bounces.z > Params.TransmissionBounces) return radiance;
 
         attenuation *= materialAttenuation;
         lastDiffuse  = diffuse;
