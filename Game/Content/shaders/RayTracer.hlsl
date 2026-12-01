@@ -61,6 +61,18 @@ float2 RandomInUnitDisk(inout uint state)
     return r * float2(cos(phi), sin(phi));
 }
 
+float3 RandomCone(float3 axis, float cosMax, inout uint state)
+{
+    const float  cosTheta = 1.0f - RandomFloat(state) * (1.0f - cosMax);
+    const float  sinTheta = sqrt(max(0.0f, 1.0f - cosTheta * cosTheta));
+    const float  phi      = 2.0f * g_PI * RandomFloat(state);
+    const float3 helper   = abs(axis.y) < 0.999f ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);   // ?: on constants: fine
+    const float3 t        = normalize(cross(helper, axis));
+    const float3 b        = cross(axis, t);
+
+    return normalize(t * (cos(phi) * sinTheta) + b * (sin(phi) * sinTheta) + axis * cosTheta);
+}
+
 uint InitRandom(uint2 pixel, uint width, uint frame)
 {
     return PcgHash(pixel.y * width + pixel.x) ^ PcgHash(frame);
@@ -358,7 +370,7 @@ bool HitScene(in Ray ray, float tmin, float tmax, out HitRecord hitRecord)
     return hit;
 }
 
-bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 attenuation)
+bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 attenuation, out bool diffuse)
 {
     attenuation = mat.Albedo;
     ray.Origin  = hit.Position;
@@ -385,18 +397,23 @@ bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 at
         const float3 rough  = normalize(direction + mat.Roughness * mat.Roughness * RandomUnitVector(g_Seed));
         const bool   intact = (dot(rough, hit.Normal) > 0.0f) == (dot(direction, hit.Normal) > 0.0f);
         ray.Direction = intact ? rough : normalize(direction);   // ?: on values already computed: fine
+
+        diffuse = false;
         return true;
     }
     if (RandomFloat(g_Seed) < mat.Metallic)
     {
         ray.Direction = normalize(reflect(ray.Direction, hit.Normal) + (mat.Roughness * mat.Roughness * RandomUnitVector(g_Seed)));
+
+        diffuse = false;
         return dot(ray.Direction, hit.Normal) > 0;
     }
 
     float3 direction = hit.Normal + RandomUnitVector(g_Seed);
     if (dot(direction, direction) < 1e-8f) direction = hit.Normal;
-
     ray.Direction = normalize(direction);
+
+    diffuse = true;
     return true;
 }
 
@@ -404,7 +421,7 @@ float2 DirToSphericalUV(float3 dir)
 {
     float3 d = normalize(dir);
     // Azimuthal angle around Y: [-PI, PI] -> [0, 1]
-    float u = atan2(d.x, d.z) / (2.0 * g_PI) + 0.5;
+    float u = atan2(d.z, d.x) / (2.0 * g_PI) + 0.5;
     // Polar angle from +Y pole: [0, PI] -> [0, 1]
     float v = acos(clamp(d.y, -1.0, 1.0)) / g_PI;
     return float2(u, v);
@@ -412,23 +429,85 @@ float2 DirToSphericalUV(float3 dir)
 
 float3 RayColor(in Ray ray)
 {
-    float3 radiance    = 0.0f;
-    float3 attenuation = 1.0f;
+    float3 radiance     = 0.0f;
+    float3 attenuation  = 1.0f;
+    bool   lastDiffuse  = false;   // the ray left a diffuse hit: the suns were already asked there (no counting them twice)
 
     for (uint bounce = 0; bounce < Params.MaxBounces; bounce++)
     {
         HitRecord hitRecord;
         if (!HitScene(ray, 0.01f, 3.402823466e+38f, hitRecord))
         {
-            return radiance + attenuation * Skybox.SampleLevel(SkyboxSampler, DirToSphericalUV(ray.Direction), 0).rgb;
+            float3 sky = Params.SkyStrength * Skybox.SampleLevel(SkyboxSampler, DirToSphericalUV(ray.Direction), 0).rgb;
+
+            // A sun is a light, not pixels of the sky (the sky's own was painted over): a ray that reaches its disc
+            // straight from the camera, a reflection or a refraction sees it, its irradiance spread over the disc's
+            // solid angle 2pi(1 - cos). After a diffuse hit it was already added by the shadow ray: not again.
+            if (!lastDiffuse)
+            {
+                for (uint i = 0; i < Params.LightCount; i++)
+                {
+                    const LightData light = Lights[i];
+                    if (light.Kind != 0) continue;
+                    if (dot(ray.Direction, -light.Direction) < light.CosAngle) continue;
+                    sky += light.Radiance / (2.0f * g_PI * max(1.0f - light.CosAngle, 1e-7f));
+                }
+            }
+            return radiance + attenuation * sky;
         }
 
         const MaterialData mat = Materials[hitRecord.MaterialIndex];
         radiance += attenuation * mat.Emission;
 
+        bool diffuse;
         float3 materialAttenuation;
-        if (!Scatter(mat, ray, hitRecord, materialAttenuation)) return radiance;
+        if (!Scatter(mat, ray, hitRecord, materialAttenuation, diffuse)) return radiance;
+
+        if (diffuse)
+        {
+            for (uint i = 0; i < Params.LightCount; i++)
+            {
+                const LightData light = Lights[i];
+                float3 L, E;
+                float  minDistance = 0.01f;
+                float  maxDistance = 0.01f;
+
+                if (light.Kind == 0)
+                {
+                    L = RandomCone(-light.Direction, light.CosAngle, g_Seed);
+                    E = light.Radiance;
+                    maxDistance = 3.402823466e+38f;   // infinity: the sun is „at infinitum”
+                }
+                else if (light.Kind == 1)
+                {
+                    float3 pointLight = light.Position + light.Radius * RandomUnitVector(g_Seed);
+                    float3 direction  = pointLight - hitRecord.Position;
+                    float  sqrLength  = dot(direction, direction);
+                    float  lenght     = sqrt(sqrLength);
+                    if (sqrLength < 1e-4f) continue;
+                    L = direction / lenght;
+                    E = light.Radiance / sqrLength;
+                    maxDistance = lenght - 0.01f;   // up to the light, not past it: what's behind it casts no shadow
+                }
+                else continue;
+
+                const float3 N = hitRecord.Normal;
+                const float  NdotL = max(dot(N, L), 0.0f);
+                if (NdotL <= 0) continue;
+
+                Ray shadowRay;
+                shadowRay.Origin    = hitRecord.Position;
+                shadowRay.Direction = L;
+
+                HitRecord blocker;
+                if (HitScene(shadowRay, minDistance, maxDistance, blocker)) continue;
+
+                radiance += attenuation * mat.Albedo / g_PI * E * NdotL;
+            }
+        }
+
         attenuation *= materialAttenuation;
+        lastDiffuse  = diffuse;
     }
 
     return radiance;

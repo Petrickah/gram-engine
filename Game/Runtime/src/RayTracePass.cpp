@@ -15,6 +15,7 @@
 #include <chrono>
 #include <filesystem>
 #include <imgui.h>
+#include <numbers>
 #include <random>
 #include <utility>
 #include <vector>
@@ -34,12 +35,24 @@ static MaterialData ToMaterialData(const Gram::Material& material)
     };
 }
 
+// An HDR sky without its sun, which becomes a light (SkySun.hpp); any other image as it is.
+static Gram::VulkanImage LoadSky(Gram::VulkanDevice& device, const std::filesystem::path& path, SkySun& sun)
+{
+    std::optional<Gram::VulkanImage::FloatPixels> hdr = Gram::VulkanImage::ReadHdr(path);
+    if (!hdr) return Gram::VulkanImage::Load(device, path);
+
+    sun = ExtractSun(*hdr);
+    if (sun.Found) GramInfo("RayTracePass: the sky's sun, {} pixels: direction ({:.3f}, {:.3f}, {:.3f}), irradiance ({:.2f}, {:.2f}, {:.2f}) W/m2, {:.2f} degrees wide",
+                            sun.Pixels, sun.Direction.x, sun.Direction.y, sun.Direction.z, sun.Irradiance.r, sun.Irradiance.g, sun.Irradiance.b, sun.Angle);
+    return Gram::VulkanImage::Upload(device, *hdr);
+}
+
 RayTracePass::RayTracePass(std::filesystem::path skybox, Gram::VulkanDevice& device, const Gram::VulkanShader& shader, Gram::World& world, Gram::MeshStore& store, const std::shared_ptr<Gram::VulkanRenderTarget>& target)
     : VulkanShaderPass(device, shader)
     , m_World(world)
     , m_MeshStore(store)
     , m_Target(target)
-    , m_Skybox(Gram::VulkanImage::Load(device, skybox))
+    , m_Skybox(LoadSky(device, skybox, m_SkySun))
 {
     m_Output      = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32G32B32A32Sfloat, vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc) : nullptr;
     m_OutputDepth = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32Sfloat,          vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled) : nullptr;
@@ -53,6 +66,7 @@ RayTracePass::RayTracePass(std::filesystem::path skybox, Gram::VulkanDevice& dev
     // Set 0's storage buffers are still this pass's own (the uniform is the base's).
     CreateBuffer<SphereData>  (device, RayTracerParams::SpheresBinding,   m_SphereCount);
     CreateBuffer<MaterialData>(device, RayTracerParams::MaterialsBinding, m_MaterialCount);
+    CreateBuffer<LightData>   (device, RayTracerParams::LightsBinding,    m_LightCount);
     CreateBuffer<TriangleData>(device, RayTracerParams::TrianglesBinding, m_TriangleCount);
 
     // A binary tree over N spheres has at most 2N - 1 nodes.
@@ -182,6 +196,41 @@ bool RayTracePass::PackScene()
     });
     if (full) GramWarning("RayTracePass: the scene has more than {} triangles or {} materials, the rest isn't drawn", m_TriangleCount, m_MaterialCount);
 
+    // Each DirectionalLight: kind 0 in the Lights buffer, everything the shader needs already worked out.
+    std::vector<LightData> lights;
+    m_World.Each<Gram::DirectionalLight>([&](Gram::ObjectID, Gram::DirectionalLight& light)
+    {
+        if (lights.size() >= m_LightCount || glm::dot(light.Direction, light.Direction) < 1e-12f) return;   // full; no direction to light along
+        lights.push_back(LightData {
+            .Direction = glm::normalize(light.Direction),
+            .Kind      = 0,
+            .Radiance  = light.Color * light.Intensity,
+            .CosAngle  = std::cos(glm::radians(std::clamp(light.Angle, 0.0f, 180.0f)) * 0.5f),   // the angle is the whole disc's: half of it from the centre
+        });
+    });
+    // The sky's own sun, as strong as the sky it came from.
+    if (m_UseSkySun && m_SkySun.Found && lights.size() < m_LightCount)
+    {
+        lights.push_back(LightData {
+            .Direction = m_SkySun.Direction,
+            .Kind      = 0,
+            .Radiance  = m_SkySun.Irradiance * m_SkyStrength,
+            .CosAngle  = std::cos(glm::radians(m_SkySun.Angle) * 0.5f),
+        });
+    }
+
+    // Each PointLight: kind 1. Blender's power (W) spreads over the whole sphere of directions: P / 4pi per steradian.
+    m_World.Each<Gram::PointLight>([&](Gram::ObjectID, Gram::PointLight& light)
+    {
+        if (lights.size() >= m_LightCount) return;
+        lights.push_back(LightData {
+            .Kind      = 1,
+            .Radiance  = light.Color * light.Power / (4.0f * std::numbers::pi_v<float>),
+            .Position  = light.Position,
+            .Radius    = std::max(light.Radius, 0.0f),
+        });
+    });
+
     auto differs = [](const auto& a, const auto& b)
     {
         return a.size() != b.size() || std::memcmp(a.data(), b.data(), a.size() * sizeof(a[0])) != 0;
@@ -191,6 +240,7 @@ bool RayTracePass::PackScene()
     const bool spheresChanged   = differs(spheres,   m_PackedSpheres);
     const bool trianglesChanged = differs(triangles, m_PackedTriangles);
     const bool materialsChanged = differs(materials, m_Materials);
+    const bool lightsChanged    = differs(lights,    m_Lights);
     const bool rebuild          = std::exchange(m_RebuildTree, false);   // the Build combo: both trees, read once
     m_PackedTriangles  = triangles;
     m_PackedSpheres    = spheres;
@@ -273,6 +323,8 @@ bool RayTracePass::PackScene()
         m_Triangles = std::move(triangles);
     }
 
+    if (lightsChanged) m_Lights = std::move(lights);
+
     if (materialsChanged)   // never reordered: each sphere and triangle carries its material's index
     {
         m_Materials = std::move(materials);
@@ -291,7 +343,7 @@ bool RayTracePass::PackScene()
         }
     }
 
-    return spheresChanged || trianglesChanged || materialsChanged;
+    return spheresChanged || trianglesChanged || materialsChanged || lightsChanged;
 }
 
 // Before the base binds the images: the outputs follow the scene's size (a resize recreates them, which the
@@ -347,6 +399,8 @@ void RayTracePass::Fill(RayTracerParams& params, Gram::VulkanPass::Context ctx)
         .SphereThreshold = m_SphereThreshold,
         .TriangleCount   = static_cast<uint32_t>(m_Triangles.size()),
         .TriangleRoot    = m_TriangleRoot,
+        .LightCount      = static_cast<uint32_t>(m_Lights.size()),
+        .SkyStrength     = m_SkyStrength,
     };
 }
 
@@ -355,6 +409,7 @@ bool RayTracePass::OnRecord(vk::CommandBuffer cmd, Gram::VulkanPass::Context ctx
 {
     if(!Upload<SphereData>  (ctx, RayTracerParams::SpheresBinding,   m_Spheres))         return false;
     if(!Upload<MaterialData>(ctx, RayTracerParams::MaterialsBinding, m_Materials))       return false;
+    if(!Upload<LightData>   (ctx, RayTracerParams::LightsBinding,    m_Lights))          return false;
     if(!Upload<BVHNode>     (ctx, RayTracerParams::NodesBinding,     m_Nodes))           return false;
     if(!Upload<TriangleData>(ctx, RayTracerParams::TrianglesBinding, m_Triangles))       return false;
 
@@ -381,6 +436,9 @@ void RayTracePass::AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings& se
     add("depth_of_field",        m_CameraControls.PostProcessDoF ? "post-process" : "lens");
     add("spheres",               std::to_string(m_Spheres.size()));
     add("triangles",             std::to_string(m_Triangles.size()));
+    add("lights",                std::to_string(m_Lights.size()));
+    add("sky_strength",          std::format("{:.2f}", m_SkyStrength));
+    add("sky_sun",               m_SkySun.Found ? (m_UseSkySun ? "on" : "off") : "none");
     add("bvh",                   !m_UseBvh ? "off" : m_TreeStrategy == BVHTree::Strategy::Sah ? "SAH" : "Midpoint");
     add("bvh_triangle_tree",      std::format("{} nodes, depth {}, fullest leaf {}, {}", m_TriangleTreeStats.Nodes, m_TriangleTreeStats.MaxDepth, m_TriangleTreeStats.MaxLeafSize, m_TriangleTreeStats.Error.empty() ? "valid" : "invalid"));
     add("bvh_sphere_tree",       std::format("{} nodes, depth {}, fullest leaf {}, {}", m_SphereTreeStats.Nodes, m_SphereTreeStats.MaxDepth, m_SphereTreeStats.MaxLeafSize, m_SphereTreeStats.Error.empty() ? "valid" : "invalid"));
@@ -492,6 +550,18 @@ void RayTracePass::DrawRayTracerUI()
         const uint32_t minSamples = 1, maxSamples = 16, minBounces = 1, maxBounces = 100;
         changed |= ImGui::SliderScalar("Samples per frame", ImGuiDataType_U32, &m_Quality.Samples, &minSamples, &maxSamples);
         changed |= ImGui::SliderScalar("Max bounces", ImGuiDataType_U32, &m_CameraControls.MaxBounces, &minBounces, &maxBounces);
+    }
+
+    // The lights are entities (DirectionalLight, edited in the Inspector); here, what isn't one: the sky's share.
+    if (ImGui::CollapsingHeader("Lights", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        ImGui::TextDisabled("%zu of %u lights", m_Lights.size(), m_LightCount);
+        changed |= ImGui::SliderFloat("Sky strength", &m_SkyStrength, 0.0f, 2.0f, "%.2f");   // 0: the sky lights nothing, only our lights do
+        ImGui::BeginDisabled(!m_SkySun.Found);
+        changed |= ImGui::Checkbox("Sun from the sky", &m_UseSkySun);   // off: the sky without its sun (its pixels stay painted over)
+        ImGui::EndDisabled();
+        if (m_SkySun.Found) ImGui::TextDisabled("%.1f W/m2, %.2f degrees wide, %.0f degrees high", (m_SkySun.Irradiance.r + m_SkySun.Irradiance.g + m_SkySun.Irradiance.b) / 3.0f, m_SkySun.Angle, glm::degrees(std::asin(-m_SkySun.Direction.y)));
+        else                ImGui::TextDisabled("no sun found in the sky");
     }
 
     // The ToneMapping pass, after the accumulation: changing it doesn't reset it (no `changed`), the curve is

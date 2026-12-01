@@ -14,7 +14,7 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../GramEngine ${CMAKE_CURRENT_BI
 # gram:dep:GramEngine end
 # --- end gram dependencies ---
 
-add_executable(Runtime src/main.cpp src/TrianglePass.cpp src/RayTracePass.cpp src/BVHTree.cpp)
+add_executable(Runtime src/main.cpp src/TrianglePass.cpp src/RayTracePass.cpp src/BVHTree.cpp src/SkySun.cpp)
 # Content/ holds the game's generated component header (Components.generated.hpp).
 target_include_directories(Runtime PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../Content)
 target_precompile_headers(Runtime PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../GramEngine/include/Gram/Application/Common.hpp)
@@ -29,6 +29,8 @@ gram_add_texture(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/textures/autumn_
 
 gram_add_scene(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/scenes/random-objects/random-objects.obj)
 gram_add_scene(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/scenes/random-objects/random-objects.mtl)
+gram_add_scene(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/scenes/cornell-box/cornell-box.obj)
+gram_add_scene(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/scenes/cornell-box/cornell-box.mtl)
 gram_add_scene(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/scenes/cubes/cubes.obj)
 gram_add_scene(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/scenes/cubes/cubes.mtl)
 

@@ -13,6 +13,8 @@
 #endif
 #include <stb_image.h>
 
+#include <cstring>
+
 #ifdef GRAM_VULKAN_RENDERER
 GRAM_NAMESPACE_BEGIN
 
@@ -20,15 +22,49 @@ VulkanImage VulkanImage::Load(VulkanDevice& device, const std::filesystem::path&
 {
     GramCheck_(std::filesystem::exists(path), return VulkanImage(), "VulkanImage::Load: image not found {}", path.string());
 
+    // A Radiance .hdr (an environment map) keeps its float values: its sun is thousands of times brighter than
+    // the sky around it, and read on 8 bits it was cut to 1 like a cloud, the sky lighting the scene without it.
+    if (std::optional<FloatPixels> hdr = ReadHdr(path)) return Upload(device, *hdr);
+
+    // Everything else is an 8-bit image, in the format asked for (sRGB by default).
     int width = 0, height = 0, channels = 0;
     std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(stbi_load(path.string().c_str(), &width, &height, &channels, STBI_rgb_alpha), &stbi_image_free);
     GramCheck_(pixels != nullptr, return VulkanImage {}, "VulkanImage::Load: can't load the image {}: {}", path.string(), stbi_failure_reason());
     const vk::DeviceSize size = static_cast<vk::DeviceSize>(width) * height * 4;   // STBI_rgb_alpha: always 4 bytes per pixel
+    return Upload(device, vk::Extent2D { static_cast<uint32_t>(width), static_cast<uint32_t>(height) }, format, pixels.get(), size);
+}
 
+std::optional<VulkanImage::FloatPixels> VulkanImage::ReadHdr(const std::filesystem::path& path)
+{
+    const std::string file = path.string();
+    if (!std::filesystem::exists(path) || !stbi_is_hdr(file.c_str())) return std::nullopt;
+
+    int width = 0, height = 0, channels = 0;
+    std::unique_ptr<float, decltype(&stbi_image_free)> pixels(stbi_loadf(file.c_str(), &width, &height, &channels, STBI_rgb_alpha), &stbi_image_free);
+    GramCheck_(pixels != nullptr, return std::nullopt, "VulkanImage::ReadHdr: can't load the image {}: {}", file, stbi_failure_reason());
+
+    FloatPixels image { .Width = static_cast<uint32_t>(width), .Height = static_cast<uint32_t>(height) };
+    image.Pixels.resize(static_cast<size_t>(width) * height);
+    std::memcpy(image.Pixels.data(), pixels.get(), image.Pixels.size() * sizeof(glm::vec4));
+    return image;
+}
+
+VulkanImage VulkanImage::Upload(VulkanDevice& device, const FloatPixels& image)
+{
+    // The sampler filters linearly; a 32-bit float format may not support it (optional in Vulkan).
+    constexpr vk::Format format = vk::Format::eR32G32B32A32Sfloat;
+    const vk::FormatProperties properties = vk::PhysicalDevice(device.GetPhysicalDevice()).getFormatProperties(format);
+    if (!(properties.optimalTilingFeatures & vk::FormatFeatureFlagBits::eSampledImageFilterLinear))
+        GramWarning("VulkanImage::Upload: {} can't be filtered linearly on this GPU, the image will look blocky", vk::to_string(format));
+
+    return Upload(device, vk::Extent2D { image.Width, image.Height }, format, image.Pixels.data(), image.Pixels.size() * sizeof(glm::vec4));
+}
+
+VulkanImage VulkanImage::Upload(VulkanDevice& device, vk::Extent2D extent, vk::Format format, const void* pixels, vk::DeviceSize size)
+{
     VulkanBuffer staging = VulkanBuffer::Create(device, size, vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent, vk::BufferUsageFlagBits::eTransferSrc);
-    staging.Map<stbi_uc, VulkanBuffer::Access::Write>().Write(pixels.get(), 0, size);
+    staging.Map<std::byte, VulkanBuffer::Access::Write>().Write(static_cast<const std::byte*>(pixels), 0, size);
 
-    const vk::Extent2D extent { static_cast<uint32_t>(width), static_cast<uint32_t>(height) };
     VulkanImage image = VulkanImage::Create(device, extent, format, vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled);
 
     vk::Result result = device.Submit([&](vk::CommandBuffer cmd)
@@ -46,7 +82,7 @@ VulkanImage VulkanImage::Load(VulkanDevice& device, const std::filesystem::path&
         return vk::Result::eSuccess;
     });
 
-    GramVulkanCheck_(result, "VulkanImage::Load: error uploading the image", return VulkanImage {});
+    GramVulkanCheck_(result, "VulkanImage::Upload: error uploading the image", return VulkanImage {});
     return image;
 }
 

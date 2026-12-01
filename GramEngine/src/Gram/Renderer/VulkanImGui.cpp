@@ -67,7 +67,10 @@ VulkanImGui::VulkanImGui(
     const vk::Queue graphicsQueue = device.getQueue(*queueFamilyIndices.m_GraphicsComputeFamily, 0);
     
     //this initializes imgui for Vulkan
-    const VkFormat vkSwapChainFormat = static_cast<VkFormat>(swapChainFormat.format);
+    // A member, not a local: ImGui copies the main viewport's format list at init, but keeps the secondary viewports'
+    // pointer and reads it only when a panel is first dragged out of the window. A local was gone by then, the
+    // garbage matched no surface format and ImGui fell back to B8G8R8A8_UNORM: no sRGB encoding, a darker image.
+    m_SwapchainFormat = static_cast<VkFormat>(swapChainFormat.format);
     ImGui_ImplVulkan_InitInfo initInfo {
         .Instance            = static_cast<VkInstance>(instance),
         .PhysicalDevice      = static_cast<VkPhysicalDevice>(physicalDevice),
@@ -81,14 +84,14 @@ VulkanImGui::VulkanImGui(
             .PipelineRenderingCreateInfo = {
                 .sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR,
                 .colorAttachmentCount    = 1,
-                .pColorAttachmentFormats = &vkSwapChainFormat
+                .pColorAttachmentFormats = &m_SwapchainFormat
             }
         },
         .PipelineInfoForViewports =  {
             .PipelineRenderingCreateInfo = {
                 .sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR,
                 .colorAttachmentCount    = 1,
-                .pColorAttachmentFormats = &vkSwapChainFormat
+                .pColorAttachmentFormats = &m_SwapchainFormat
             }
         },
         .UseDynamicRendering = true,

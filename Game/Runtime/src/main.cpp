@@ -15,6 +15,9 @@
 #include "RayTracePass.hpp"
 // #include "TrianglePass.hpp"
 
+#include <array>
+#include <cstdlib>
+#include <optional>
 #include <cstddef>
 #include <imgui.h>
 #include <memory>
@@ -57,6 +60,9 @@ public:
             }
         }
         
+        // No lights of our own: random-objects.blend lights the scene with its HDR sky only (its three point lights
+        // are disabled for rendering), and the sky's sun becomes a light by itself (RayTracePass, SkySun.hpp).
+
         m_GreetingEntity = m_World->CreateEntity();
         GramInfo("Greeting Entity: Index {}, Generation {}", m_GreetingEntity.Index, m_GreetingEntity.Generation);
         m_World->AddComponent(m_GreetingEntity, &Gram::GreetingDescriptor, &greeting);
@@ -87,11 +93,34 @@ private:
 #endif // #ifdef GRAM_IMGUI_ENABLED
 
         const Gram::VulkanShader accumulate = Gram::VulkanShader::Graphics(spec.m_Workspace, AccumulateParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
-        auto& accumulatePass = m_VulkanRenderer->AddPass<PostProcessPass<AccumulateParams>>(device, accumulate, std::vector { rayTracePass.GetOutput() }, vk::Format::eR32G32B32A32Sfloat, [&state = m_Accumulation, &rayTracePass](const PostProcessPass<AccumulateParams>::Context& ctx)
+        auto& accumulatePass = m_VulkanRenderer->AddPass<PostProcessPass<AccumulateParams>>(device, accumulate, std::vector { rayTracePass.GetOutput() }, vk::Format::eR32G32B32A32Sfloat, [this, &state = m_Accumulation, &rayTracePass](const PostProcessPass<AccumulateParams>::Context& ctx)
         {
             if (state.Reset || ctx.OutputRecreated || rayTracePass.ConsumeSceneChanged()) { state.FrameCount = 0; state.Reset = false; }
+            if (m_AutoCapture)
+            {
+                if (!m_AutoCapture->Requested && state.FrameCount == m_AutoCapture->Frames)
+                {
+                    m_VulkanRenderer->RequestScreenshot(m_AutoCapture->Path);
+                    m_AutoCapture->Requested = true;
+                }
+                else if (m_AutoCapture->Requested && state.FrameCount >= m_AutoCapture->Frames + 2) glfwSetWindowShouldClose(GetWindow(), GLFW_TRUE);
+            }
             return AccumulateParams { .FrameCount = state.FrameCount++ };
         });
+
+        // GRAM_CAPTURE="<frames>:<file.png>": a render without the editor's hands, for comparisons. The scene at a
+        // fixed 1920x1080 (the Blender render's size), saved once <frames> frames are accumulated, then the window closes.
+        if (const char* capture = std::getenv("GRAM_CAPTURE"))
+        {
+            const std::string value = capture;
+            const size_t      colon = value.find(':');
+            if (colon != std::string::npos)
+            {
+                m_AutoCapture = AutoCapture { .Frames = static_cast<uint32_t>(std::stoul(value.substr(0, colon))), .Path = value.substr(colon + 1) };
+                m_VulkanRenderer->GetSceneTarget()->SetFixedExtent(vk::Extent2D { 1920, 1080 });
+                GramInfo("GRAM_CAPTURE: {} after {} frames", m_AutoCapture->Path.string(), m_AutoCapture->Frames);
+            }
+        }
 
         // After the accumulation (it blurs the clean image), before Resample (at the depth output's resolution).
         // Set 1: binding 0 = the accumulated color, binding 1 = the ray tracer's depth (metres along the camera's axis).
@@ -176,6 +205,10 @@ private:
     std::filesystem::path m_Workspace;   // the executable's folder: screenshots go in screenshots/ there
     Gram::ObjectID m_GreetingEntity = {};
     AccumulateParams m_Accumulation = {};
+
+    // GRAM_CAPTURE: the screenshot is taken at the start of the frame after the request, so the window closes a frame later.
+    struct AutoCapture { uint32_t Frames = 0; std::filesystem::path Path; bool Requested = false; };
+    std::optional<AutoCapture> m_AutoCapture;
     std::shared_ptr<Gram::GameAPILoader> m_GameAPI;
     std::shared_ptr<Gram::World>         m_World;
     std::shared_ptr<Gram::MeshStore>     m_MeshStore;

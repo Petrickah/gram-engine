@@ -24,6 +24,8 @@ Pass(
         Field(name: "sphere_threshold", ty: U32),        // ... this many sphere tests = full blue; past either one, white
         Field(name: "triangle_count",   ty: U32),
         Field(name: "triangle_root",    ty: U32),
+        Field(name: "light_count",      ty: U32),        // Lights[0, light_count): every light, asked directly at each diffuse hit
+        Field(name: "sky_strength",     ty: F32),        // the skybox times this (Blender's World Strength): its own sun counts twice next to ours
     ],
     buffers: [
         Buffer(name: "spheres", element: "SphereData", fields: [
@@ -45,6 +47,14 @@ Pass(
             Field(name: "roughness",    ty: F32),
             Field(name: "transmission", ty: F32),
             Field(name: "ior",          ty: F32),
+        ]),
+        Buffer(name: "lights", element: "LightData", fields: [
+            Field(name: "direction", ty: Vec3),   // kind 0, a sun: where its light travels, normalized (towards the light = -direction)
+            Field(name: "kind",      ty: U32),    // 0 = directional (a sun), 1 = point; area lights later
+            Field(name: "radiance",  ty: Vec3),   // a sun: its irradiance (color * Strength, W/m2); a point: its intensity (color * power / 4pi, W/sr), divided by d2 in the shader
+            Field(name: "cos_angle", ty: F32),    // a sun: cos of half its angular diameter, its directions fill the cone dot(L, -direction) >= cos_angle
+            Field(name: "position",  ty: Vec3),   // a point: its centre
+            Field(name: "radius",    ty: F32),    // a point: its sphere's radius (Blender's Radius), 0 = a true point, hard shadows
         ]),
         Buffer(name: "nodes", element: "BVHNode", fields: [
             Field(name: "min",   ty: Vec3),

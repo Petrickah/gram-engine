@@ -1,6 +1,7 @@
 #pragma once
 
 #include "BVHTree.hpp"
+#include "SkySun.hpp"
 #include "Gram/Editor/Editor.hpp"
 #include "Gram/Renderer/VulkanDevice.hpp"
 #include "Gram/Renderer/VulkanRenderTarget.hpp"
@@ -68,9 +69,9 @@ public:
     enum class ToneCurve : uint32_t { None, Reinhard, Aces, AgX };
     struct ToneMappingControls
     {
-        float     Exposure   = 1.5f;              // EV: the image times 2^Exposure before the curve (+1 = twice the light)
-        float     Contrast   = 1.25f;             // a power around middle grey (0.18), before the curve: over 1 darker shadows and brighter highlights
-        float     Saturation = 1.5f;              // after the curve, around the luminance: 0 = greyscale; much past 1.5 bright colors clip and shift hue
+        float     Exposure   = 0.0f;              // EV: the image times 2^Exposure before the curve (+1 = twice the light)
+        float     Contrast   = 1.0f;              // a power around middle grey (0.18), before the curve: over 1 darker shadows and brighter highlights
+        float     Saturation = 1.0f;              // after the curve, around the luminance: 0 = greyscale; much past 1.5 bright colors clip and shift hue
         ToneCurve Curve      = ToneCurve::AgX;    // Blender's default view transform
     };
     const ToneMappingControls& GetToneMapping() const { return m_ToneMapping; }
@@ -92,6 +93,7 @@ private:
     std::shared_ptr<Gram::VulkanRenderTarget> m_Target;
     std::shared_ptr<Gram::VulkanRenderTarget> m_Output;
     std::shared_ptr<Gram::VulkanRenderTarget> m_OutputDepth;
+    SkySun                                    m_SkySun;   // before m_Skybox: loading the sky fills it
     Gram::VulkanImage                         m_Skybox;
 
     bool           m_SceneChanged  = false;
@@ -116,6 +118,8 @@ private:
     } m_Quality;
 
     ToneMappingControls m_ToneMapping;
+    bool                m_UseSkySun   = true;   // the sun taken out of the sky, as a light; off: the sky without its sun
+    float               m_SkyStrength = 1.0f;   // the skybox times this: 1 = the HDR as it is, 0 = only our lights
 
     bool           m_DebugWholePath = false;     // the heat map counts every bounce, not only the camera's ray
     uint32_t       m_DebugView         = 0;      // the heat map: 0 off, 1 box tests, 2 sphere tests, 3 both
@@ -130,12 +134,14 @@ private:
     std::vector<MaterialData> m_Materials;
     std::vector<SphereData>   m_Spheres;
     std::vector<TriangleData> m_Triangles;
+    std::vector<LightData>    m_Lights;             // the DirectionalLight and PointLight entities, as uploaded
     std::vector<BVHNode>      m_Nodes;              // both trees, as uploaded: the spheres', then the triangles'
     uint32_t                  m_TriangleRoot = 0;   // where the triangle tree starts in m_Nodes
 
     static constexpr uint32_t m_TriangleCount = 4096;
     static constexpr uint32_t m_SphereCount   = 512;
     static constexpr uint32_t m_MaterialCount = 512;
+    static constexpr uint32_t m_LightCount    = 64;
 
 };
 

@@ -1,0 +1,9 @@
+Component(
+    name: "DirectionalLight",
+    fields: [
+        Field(name: "direction", ty: Vec3),   // where the light travels
+        Field(name: "color",     ty: Vec3),
+        Field(name: "intensity", ty: F32),    // Blender's Strength
+        Field(name: "angle",     ty: F32),    // degrees: the disc's whole angular diameter
+    ],
+)

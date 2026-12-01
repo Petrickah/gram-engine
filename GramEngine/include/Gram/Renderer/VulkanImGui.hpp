@@ -36,6 +36,7 @@ private:
 
 private:
     vk::UniqueDescriptorPool  m_ImGuiPool;
+    VkFormat                  m_SwapchainFormat = VK_FORMAT_UNDEFINED;   // read by ImGui after the constructor: a detached panel's window picks its swapchain format from it
     std::string               m_IniPath;
     ImGuiStyle                m_BaseStyle;
     GLFWApplication*          m_Application  = nullptr;

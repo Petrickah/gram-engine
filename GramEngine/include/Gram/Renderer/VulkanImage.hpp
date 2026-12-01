@@ -43,7 +43,22 @@ public:
 
     // A single image file loaded on a device-local image, ready to be read by the shader (eShaderReadOnlyOptimal).
     // eR8G8B8A8Srgb: image pixels are encoded as sRGB, the GPU reads them and converts in linear space.
+    // A Radiance .hdr ignores `format`: its float values are kept as they are, in eR32G32B32A32Sfloat.
     static VulkanImage Load(VulkanDevice& device, const std::filesystem::path& path, vk::Format format = vk::Format::eR8G8B8A8Srgb);
+
+    // A Radiance .hdr's pixels on the CPU, RGBA floats, the top row first: for a caller that changes them before
+    // Upload (the game takes the sun out of its sky). Empty when the file isn't an HDR or can't be read.
+    struct FloatPixels
+    {
+        uint32_t               Width  = 0;
+        uint32_t               Height = 0;
+        std::vector<glm::vec4> Pixels;
+    };
+    static std::optional<FloatPixels> ReadHdr(const std::filesystem::path& path);
+    static VulkanImage Upload(VulkanDevice& device, const FloatPixels& image);   // eR32G32B32A32Sfloat, sampled
+
+    // Pixels already in memory (tightly packed rows of `format`), uploaded as Load does.
+    static VulkanImage Upload(VulkanDevice& device, vk::Extent2D extent, vk::Format format, const void* pixels, vk::DeviceSize size);
 
     // The Barrier from the last usage to the new one. The stage and olt usage are hold by the image,
     // so the pass tells only how the image gets used by it.
