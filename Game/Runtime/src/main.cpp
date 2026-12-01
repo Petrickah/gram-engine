@@ -120,10 +120,26 @@ private:
             };
         });
 
+        // Tone mapping: the HDR image (lights and highlights over 1) brought into [0, 1) along a curve instead of
+        // clipped, after the accumulation and the depth of field (they need the real light) and before Resample
+        // and Sharpen (FSR 1 expects [0, 1]). Its settings are the Ray Tracer panel's; disabled in the Profiler,
+        // it's a copy: the image clipped at 1, as before it existed.
+        const Gram::VulkanShader toneMapping = Gram::VulkanShader::Graphics(spec.m_Workspace, ToneMappingParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
+        auto& toneMap = m_VulkanRenderer->AddPass<PostProcessPass<ToneMappingParams>>(device, toneMapping, std::vector { dofPass.GetOutput() }, vk::Format::eR32G32B32A32Sfloat, [&rayTracePass](const PostProcessPass<ToneMappingParams>::Context&)
+        {
+            const RayTracePass::ToneMappingControls& t = rayTracePass.GetToneMapping();
+            return ToneMappingParams {   // RayTracePass::ToneCurve's numbers
+                .Curve      = static_cast<uint32_t>(t.Curve),
+                .Exposure   = t.Exposure,
+                .Contrast   = t.Contrast,
+                .Saturation = t.Saturation
+            };
+        });
+
         // Resample: from the ray tracer's resolution to the screen's, into an image of the scene's size. Over
         // 100% it averages (SSAA); under, it magnifies, bilinearly or with FSR 1's EASU.
         const Gram::VulkanShader resample = Gram::VulkanShader::Graphics(spec.m_Workspace, ResampleParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
-        auto& resamplePass = m_VulkanRenderer->AddPass<PostProcessPass<ResampleParams>>(device, resample, std::vector { dofPass.GetOutput() }, vk::Format::eR32G32B32A32Sfloat, m_VulkanRenderer->GetSceneTarget(), [&rayTracePass](const PostProcessPass<ResampleParams>::Context& ctx)
+        auto& resamplePass = m_VulkanRenderer->AddPass<PostProcessPass<ResampleParams>>(device, resample, std::vector { toneMap.GetOutput() }, vk::Format::eR32G32B32A32Sfloat, m_VulkanRenderer->GetSceneTarget(), [&rayTracePass](const PostProcessPass<ResampleParams>::Context& ctx)
         {
             const glm::vec2 in  = glm::vec2(ctx.InputExtent.width,  ctx.InputExtent.height);
             const glm::vec2 out = glm::vec2(ctx.OutputExtent.width, ctx.OutputExtent.height);

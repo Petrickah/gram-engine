@@ -63,6 +63,17 @@ public:
     const CameraControls& GetCameraControls() const { return m_CameraControls; }
     // The upscaling settings, for the Resample and Sharpen passes after it.
     bool  UsesFsr()       const { return m_Quality.Fsr && m_Quality.RenderScale < 1.0f; }
+
+    // The ToneMapping pass's settings (after DepthOfField, before Resample): what ToneMapping.hlsl's `curve` means.
+    enum class ToneCurve : uint32_t { None, Reinhard, Aces, AgX };
+    struct ToneMappingControls
+    {
+        float     Exposure   = 1.5f;              // EV: the image times 2^Exposure before the curve (+1 = twice the light)
+        float     Contrast   = 1.25f;             // a power around middle grey (0.18), before the curve: over 1 darker shadows and brighter highlights
+        float     Saturation = 1.5f;              // after the curve, around the luminance: 0 = greyscale; much past 1.5 bright colors clip and shift hue
+        ToneCurve Curve      = ToneCurve::AgX;    // Blender's default view transform
+    };
+    const ToneMappingControls& GetToneMapping() const { return m_ToneMapping; }
     float GetSharpening() const { return m_Quality.Sharpening; }
 
     bool ConsumeSceneChanged() { return std::exchange(m_SceneChanged, false); }
@@ -103,6 +114,8 @@ private:
         bool     Fsr         = true;   // under 100%: FSR 1 (EASU + RCAS) rather than a bilinear magnification
         float    Sharpening  = 0.2f;   // RCAS, in stops below its strongest (0 = the most); AMD's default
     } m_Quality;
+
+    ToneMappingControls m_ToneMapping;
 
     bool           m_DebugWholePath = false;     // the heat map counts every bounce, not only the camera's ray
     uint32_t       m_DebugView         = 0;      // the heat map: 0 off, 1 box tests, 2 sphere tests, 3 both

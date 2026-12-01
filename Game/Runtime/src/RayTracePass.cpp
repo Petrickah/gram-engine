@@ -374,6 +374,8 @@ void RayTracePass::AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings& se
     add("ray_tracer_resolution", std::format("{}x{}", extent.width, extent.height));
     add("render_scale",          std::format("{:.0f}%", m_Quality.RenderScale * 100.0f));
     add("fsr",                   UsesFsr() ? std::format("on, sharpening {:.2f}", m_Quality.Sharpening) : "off");
+    constexpr std::array curves { "none", "Reinhard", "ACES", "AgX" };
+    add("tone_mapping",          std::format("{}, exposure {:+.1f} EV, contrast {:.2f}, saturation {:.2f}", curves[static_cast<uint32_t>(m_ToneMapping.Curve)], m_ToneMapping.Exposure, m_ToneMapping.Contrast, m_ToneMapping.Saturation));
     add("samples_per_frame",     std::to_string(m_Quality.Samples));
     add("max_bounces",           std::to_string(m_CameraControls.MaxBounces));
     add("depth_of_field",        m_CameraControls.PostProcessDoF ? "post-process" : "lens");
@@ -490,6 +492,18 @@ void RayTracePass::DrawRayTracerUI()
         const uint32_t minSamples = 1, maxSamples = 16, minBounces = 1, maxBounces = 100;
         changed |= ImGui::SliderScalar("Samples per frame", ImGuiDataType_U32, &m_Quality.Samples, &minSamples, &maxSamples);
         changed |= ImGui::SliderScalar("Max bounces", ImGuiDataType_U32, &m_CameraControls.MaxBounces, &minBounces, &maxBounces);
+    }
+
+    // The ToneMapping pass, after the accumulation: changing it doesn't reset it (no `changed`), the curve is
+    // applied to the image already gathered. None clips at 1, as without the pass (its Profiler checkbox).
+    if (ImGui::CollapsingHeader("Tone mapping", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        constexpr std::array curves { "None (clip at 1)", "Reinhard", "ACES (Narkowicz)", "AgX (Blender)" };
+        int curve = static_cast<int>(m_ToneMapping.Curve);
+        if (ImGui::Combo("Curve", &curve, curves.data(), static_cast<int>(curves.size()))) m_ToneMapping.Curve = static_cast<ToneCurve>(curve);
+        ImGui::SliderFloat("Exposure (EV)",    &m_ToneMapping.Exposure,   -3.0f, 3.0f, "%+.1f");
+        ImGui::SliderFloat("Contrast (Power)",   &m_ToneMapping.Contrast,    0.5f, 2.0f, "%.2f");
+        ImGui::SliderFloat("Saturation (Sat)", &m_ToneMapping.Saturation,  0.0f, 2.0f, "%.2f");
     }
 
     if (ImGui::CollapsingHeader("Camera", ImGuiTreeNodeFlags_CollapsingHeader | ImGuiTreeNodeFlags_DefaultOpen))

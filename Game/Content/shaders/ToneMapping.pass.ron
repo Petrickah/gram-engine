@@ -1,0 +1,11 @@
+Pass(
+    name: "ToneMapping",
+    stage: Raster,
+    uniform: [
+        Field(name: "curve",      ty: U32),
+        Field(name: "exposure",   ty: F32),
+        Field(name: "contrast",   ty: F32),
+        Field(name: "saturation", ty: F32),
+    ],
+    inputs: [ Sampled(name: "color") ],
+)
