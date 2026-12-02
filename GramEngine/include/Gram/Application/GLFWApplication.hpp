@@ -3,7 +3,7 @@
 GRAM_NAMESPACE_BEGIN
 
 #ifdef GRAM_VULKAN_RENDERER
-struct VulkanRenderer;
+class VulkanRenderer;   // class, as defined: MSVC puts class/struct in the mangled name, so a mismatch fails to link
 struct VulkanRendererSpecification;
 #endif // #ifdef GRAM_VULKAN_RENDERER
 
