@@ -63,6 +63,19 @@ What these say about this compiler (HLSL → SPIR-V by dxc → Metal by MoltenVK
 - **A module-scope array isn't a register array.** It most likely went to memory.
 - **The source doesn't predict the result.** Two copies fewer can be slower; every change has to be measured.
 
+## A later fix: the walk pushed boxes it missed (2026-12-02)
+
+`4ba5cde` (the dark spot, Task 3.3b) had turned the interior node's push guards into `dist != g_Miss || top < g_StackSize`. Under the `top + 2 <= g_StackSize` check above them the second half is always true, so both children were pushed whether the ray hit their boxes or not; a missed one was popped, its node read and its box tested again, then dropped. The image was right, every walk did extra work. `0116a81` keeps only `dist != g_Miss`.
+
+Measured as above (Release, `GRAM_CAPTURE=200`, 1920x1080, the scene picked with `GRAM_SCENE`), the shader before and after the fix on the same day's kernel (3.4i-c's GGX glass and `g_Epsilon` included, so heavier than the 63 / 82 ms of "What fixed it"), two runs each:
+
+| Scene | Before (ms/frame) | After (ms/frame) | Change |
+|---|---|---|---|
+| `random-objects` | 68.3 / 68.4 | 58.4 / 58.3 | −14.6% |
+| `cornell-box` | 84.9 / 84.9 | 71.6 / 71.6 | −15.7% |
+
+Runs varied by 0.1 ms at most; the captures are identical bit for bit, before and after. The 3.3 measurement (3.68 ms at 640x360, 1 bounce) was taken before `4ba5cde`, and the 3.50 ms after it showed nothing: at one bounce the extra box tests hid behind the triangle tests. With 12 bounces and a shadow ray per diffuse hit, every walk paid for them.
+
 ## Next
 
 - **See the registers instead of guessing them.** On the Mac: Xcode's Metal frame capture of the MoltenVK app (`MTL_CAPTURE_ENABLED=1`) shows a pipeline's register use, occupancy and spills. On Windows: Nsight Graphics on the RTX 5060 Ti (`gram deploy` to the Windows device) shows the same for NVIDIA.
