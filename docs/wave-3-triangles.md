@@ -1,6 +1,6 @@
 # Wave 3 — triangles and a Blender scene (plan, 2026-11-26)
 
-A plan, not a record of what exists. Wave 2 left the ray tracer with spheres only; Wave 3 teaches it triangles, so a scene made in Blender can be loaded and rendered. Kanban: Task 3.0 and its steps 3.1–3.5. Episode 3 ("more shapes, more triangles") tells it once it works.
+A plan, not a record of what exists. Wave 2 left the ray tracer with spheres only; Wave 3 teaches it triangles, so a scene made in Blender can be loaded and rendered. Kanban: Task 3.0 and its steps 3.1–3.5. Episode 3 ("more shapes, more triangles") tells it once it works. (Added 2026-12-02: done through 3.4b; the lighting and materials that followed, 3.4c–3.4j, became Wave 4 and Episode 4.)
 
 ## The goal
 
@@ -8,7 +8,7 @@ Load `Game/Content/scenes/random-objects/` (8 objects, 3359 triangles, 4 materia
 
 ## Not in this wave
 
-- Rasterization (Wave 4), a render graph, a G-buffer.
+- Rasterization (Wave 5 since 2026-12-02; Wave 4 when this was written), a render graph, a G-buffer.
 - An asset manager, glTF, per-object transforms, cameras or lights from the file.
 - All of Principled BSDF: only the subset below.
 - The benchmark scene (a rotating model in a lit room, Task 3.x-b, `docs/wave-2-benchmarking.md` §6): it comes after, and doesn't hold Episode 3.
@@ -48,4 +48,4 @@ What Blender's exporter does (checked on Blender 5.3, 2026-11-24): `Pr`/`Pm` onl
 - Analytic quads and boxes (an intersection function each, like the sphere), if the benchmark room needs them.
 - Sebastian Lague's *Coding Adventure* on BVHs as a reference once triangles work: https://github.com/SebLague/Ray-Tracing (MIT, branch `Episode02`: `Assets/Scripts/BVH.cs`, `RayTracer.shader`), its optimisations measured one by one. Compare speed-ups, not his absolute FPS.
 - Hardware ray tracing (`VK_KHR_acceleration_structure` + `VK_KHR_ray_query`): not on the M4 Pro (neither MoltenVK nor KosmicKrisp exposes it, checked 2026-11-10); a PC with an RTX/RDNA2+/Arc GPU (Task 2.z).
-- The loader is also the bridge to Wave 4: the same vertices and indices feed the rasterizer's vertex and index buffers.
+- The loader is also the bridge to the rasterizer (Wave 5): the same vertices and indices feed the rasterizer's vertex and index buffers.

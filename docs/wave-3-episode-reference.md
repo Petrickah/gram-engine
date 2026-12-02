@@ -1,8 +1,8 @@
-# Episode 3 — reference for the article (2026-12-02)
+# Episodes 3 and 4 — reference for the articles (2026-12-02)
 
 What happened in Wave 3, in the order it happened, with the numbers, the bugs and the pictures, so the article can be written without digging through the code. The details behind every line are in `.gram.kanban.md` (the *Done* entries of Tasks 3.1–3.4j, each with who wrote what, the bugs and the numbers), in `docs/wave-3-triangles.md` (the plan), `docs/wave-3-kernel-performance.md` (the performance investigation) and `docs/wave-3-ggx-mis.md` (the materials). This file points at them; it doesn't replace them.
 
-Kanban: Task 3.5 — Episode 3.
+Kanban: Task 3.5 — Episodes 3 and 4. Split decided 2026-12-02: chapters 1–5 are Episode 3 (geometry, Wave 3), chapters 6–11 Episode 4 (light and materials, Wave 4).
 
 ## The arc in one paragraph
 
