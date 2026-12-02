@@ -21,6 +21,7 @@ static const float g_PI          = 3.14159265359;
 static const float g_Miss        = 3.402823466e+38f;
 static const uint  g_StackSize   = 32;
 static const float g_TieDistance = 1e-4f;   // metres: two hits closer than this are a tie (coplanar faces, objects touching)
+static const float g_Epsilon     = 1e-4f;   // a denominator's floor (products of cosines, densities): no unit, unlike g_TieDistance
 
 float Reflectance(float cosine, float refractionIndex)
 {
@@ -139,7 +140,7 @@ float3 EvalGgx(float3 N, float3 V, float3 L, float alpha, float3 F0)
     const float  DH        = GgxD(NdotH, safeAlpha);
     const float3 FVdotH    = SchlickF(F0, VdotH);
     const float  GVL       = SmithG1(NdotV, safeAlpha) * SmithG1(NdotL, safeAlpha);
-    return DH * GVL * FVdotH / max(4 * NdotV * NdotL, 1e-4f);
+    return DH * GVL * FVdotH / max(4 * NdotV * NdotL, g_Epsilon);
 }
 
 float GgxPdf(float3 N, float3 V, float3 L, float alpha)
@@ -153,7 +154,7 @@ float GgxPdf(float3 N, float3 V, float3 L, float alpha)
     const float safeAlpha = max(alpha, 1e-3f);
     const float DH        = GgxD(NdotH, safeAlpha);
 
-    return DH * NdotH / max(4 * VdotH, 1e-4f);
+    return DH * NdotH / max(4 * VdotH, g_Epsilon);
 }
 
 // includeGlossy false: the diffuse part only (Caustics off, after a diffuse hit: light off the metal is a caustic).
@@ -607,7 +608,7 @@ bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 at
         const float  VdotM = dot(V, M);
 
         ray.Direction = L;
-        if (!usedSmooth && NdotV > 0.0f) attenuation *= SmithG1(NdotV, alpha) * SmithG1(abs(NdotL), alpha) * abs(VdotM) / max(abs(NdotV) * abs(NdotM), 1e-4f);
+        if (!usedSmooth && NdotV > 0.0f) attenuation *= SmithG1(NdotV, alpha) * SmithG1(abs(NdotL), alpha) * abs(VdotM) / max(abs(NdotV) * abs(NdotM), g_Epsilon);
         return true;
     }
 
@@ -628,7 +629,7 @@ bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 at
 
         if (NdotL <= 0.0f || NdotV <= 0.0f || NdotH <= 0.0f || VdotH <= 0.0f) return false;
 
-        attenuation   = SchlickF(F0, VdotH) * SmithG1(NdotV, alpha) * SmithG1(NdotL, alpha) * VdotH / max(NdotV * NdotH, 1e-4f);
+        attenuation   = SchlickF(F0, VdotH) * SmithG1(NdotV, alpha) * SmithG1(NdotL, alpha) * VdotH / max(NdotV * NdotH, g_Epsilon);
         ray.Direction = L;    // the reflection about the sampled microfacet
         return true;
     }
@@ -702,7 +703,7 @@ bool SampleLight(in HitRecord hit, out Ray shadowRay, out float shadowDistance, 
         {
             const float3 toLight = light.Position + light.Radius * RandomUnitVector(g_Seed) - hit.Position;
             const float  d2      = dot(toLight, toLight);
-            if (d2 < 1e-4f) return false;
+            if (d2 < g_TieDistance) return false;   // within a centimetre of the light: its inverse square would explode
             const float  d       = sqrt(d2);
             L = toLight / d;
             E = light.Radiance / d2;
