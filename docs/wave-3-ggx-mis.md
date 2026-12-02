@@ -199,6 +199,8 @@ Frosted glass already picks a GGX microfacet (3.4h) and reflects or refracts abo
 - `G1` on both sides of the surface, the dot products in absolute value;
 - glass's lobes get MIS from step b only for the reflection; the refraction keeps `wB = 1` (no light sampling through glass: shadow rays still stop at it, glass casts a black shadow).
 
+Done 2026-12-02: the weight on both, and glass's reflection added to `MaterialEval`/`MaterialPdf` (`EvalGgx` with F0 = r0 ≈ 0.04, its density times Fresnel), so shadow rays find the sun's highlight on the cone. Two traps on the way: a smooth-shaded normal can face away from the ray at grazing angles (`NdotV` < 0 made `SmithG1` explode into NaN pixels: the weight needs `NdotV > 0`), and `pow` of `1 − cos` when `cos` rounds past 1 (`saturate` it).
+
 Checks: the Cornell box's pane and its glow against Blender, the cone's tip (dark as Blender's since 3.4h; it must stay so), the furnace with a white glass sphere added (it should vanish too, apart from total internal reflection's own darkening at roughness 0).
 
 Later, not in 3.4i: visible-normal sampling (Heitz 2018), less noise at grazing angles; multiple-scattering compensation, the furnace's dark rims gone; Blender's dielectric layer on diffuse (the floor ~8% darker in Blender than here, 3.4f).

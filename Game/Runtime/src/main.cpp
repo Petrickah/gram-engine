@@ -52,20 +52,24 @@ struct SceneSetup
 // reflects all the light it gets, lit the same from every direction, sends back exactly that light whatever its
 // roughness: each sphere should vanish into the sky. Brighter than the sky, darker in its middle, spots or rings:
 // a mistake in the BSDF's math. The usual exception, expected: rough metal's rim slightly darker (single-scattering
-// GGX loses the light that bounces between microfacets). Left to right: diffuse, then metal at roughness 0 to 1.
+// GGX loses the light that bounces between microfacets).
 static void PopulateFurnace(Gram::World& world)
 {
-    const auto add = [&](float x, Gram::Material material)
+    const auto add = [&](float x, float y, Gram::Material material)
     {
         const Gram::ObjectID entity = world.CreateEntity();
-        world.Add<Gram::Sphere>(entity, { .Center = { x, 0.0f, 0.0f }, .Radius = 0.8f });
+        world.Add<Gram::Sphere>(entity, { .Center = { x, y, 0.0f }, .Radius = 0.8f });
         world.Add<Gram::Material>(entity, material);
     };
-    add(-5.0f, Gram::Material { .Albedo = glm::vec3(1.0f) });
+    // Top row: diffuse, then metal at roughness 0 to 1. Bottom row: clear glass at roughness 0 to 1 (white, so it
+    // absorbs nothing: it should vanish too, but for the light its bounce limits cut and rough GGX's own loss).
+    add(-5.0f, 1.0f, Gram::Material { .Albedo = glm::vec3(1.0f) });
     constexpr std::array roughness { 0.0f, 0.25f, 0.5f, 0.75f, 1.0f };
     for (size_t i = 0; i < roughness.size(); i++)
     {
-        add(-3.0f + 2.0f * static_cast<float>(i), Gram::Material { .Albedo = glm::vec3(1.0f), .Metallic = 1.0f, .Roughness = roughness[i] });
+        const float x = -3.0f + 2.0f * static_cast<float>(i);
+        add(x,  1.0f, Gram::Material { .Albedo = glm::vec3(1.0f), .Metallic = 1.0f, .Roughness = roughness[i] });
+        add(x, -1.0f, Gram::Material { .Albedo = glm::vec3(1.0f), .Roughness = roughness[i], .Transmission = 1.0f, .Ior = 1.5f });
     }
 }
 

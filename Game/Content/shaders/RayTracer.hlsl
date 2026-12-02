@@ -22,15 +22,16 @@ static const float g_Miss        = 3.402823466e+38f;
 static const uint  g_StackSize   = 32;
 static const float g_TieDistance = 1e-4f;   // metres: two hits closer than this are a tie (coplanar faces, objects touching)
 
-float reflectance(float cosine, float refractionIndex)
+float Reflectance(float cosine, float refractionIndex)
 {
     float r0 = (1.0f - refractionIndex) / (1.0f + refractionIndex);
-    return (r0 * r0) + (1.0f - (r0 * r0)) * pow(1.0f - cosine, 5);
+    return (r0 * r0) + (1.0f - (r0 * r0)) * pow(saturate(1.0f - cosine), 5);
 }
 
-float luminance(float3 Le)
+// One number for a color's brightness: Rec.709's weights, as the tone mapping's.
+float Luminance(float3 c)
 {
-    return dot(Le, float3(0.2126f, 0.7152f, 0.0722f));
+    return dot(c, float3(0.2126f, 0.7152f, 0.0722f));
 }
 
 uint PcgHash(uint input)
@@ -158,20 +159,34 @@ float GgxPdf(float3 N, float3 V, float3 L, float alpha)
 // includeGlossy false: the diffuse part only (Caustics off, after a diffuse hit: light off the metal is a caustic).
 float3 MaterialEval(in MaterialData mat, float3 N, float3 V, float3 L, bool includeGlossy)
 {
+    float3 glossy      = 0.0f;
+    float3 reflection  = 0.0f;
     const float opaque = (1.0f - mat.Transmission) * (1.0f - mat.Transparency);
     const float alpha  = mat.Roughness * mat.Roughness;
+
     if (dot(N, L) <= 0.0f) return 0.0f;
-    float3 glossy = 0.0f;
-    if (includeGlossy) glossy = mat.Metallic * EvalGgx(N, V, L, alpha, mat.Albedo);
-    return opaque * (glossy + (1.0f - mat.Metallic) * mat.Albedo / g_PI);
+    
+    if (includeGlossy)
+    {
+        float r0   = (1.0f - mat.Ior) / (1.0f + mat.Ior);
+        reflection = (1.0f - mat.Transparency) * mat.Transmission * EvalGgx(N, V, L, alpha, r0 * r0);
+        glossy     = mat.Metallic * EvalGgx(N, V, L, alpha, mat.Albedo);
+    }
+
+    return reflection + opaque * (glossy + (1.0f - mat.Metallic) * mat.Albedo / g_PI);
 }
 
 float MaterialPdf(in MaterialData mat, float3 N, float3 V, float3 L)
 {
-    const float opaque = (1.0f - mat.Transmission) * (1.0f - mat.Transparency);
-    const float alpha  = mat.Roughness * mat.Roughness;
+    const float  opaque = (1.0f - mat.Transmission) * (1.0f - mat.Transparency);
+    const float  alpha  = mat.Roughness * mat.Roughness;
+    const float3 H      = normalize(V + L);
+    const float  F      = Reflectance(dot(V, H), mat.Ior);
+
     if (dot(N, L) <= 0.0f) return 0.0f;
-    return opaque * (mat.Metallic * GgxPdf(N, V, L, alpha) + (1.0f - mat.Metallic) * dot(N, L) / g_PI);
+
+    float  reflection = (1.0f - mat.Transparency) * mat.Transmission * F * GgxPdf(N, V, L, alpha);
+    return reflection + opaque * (mat.Metallic * GgxPdf(N, V, L, alpha) + (1.0f - mat.Metallic) * dot(N, L) / g_PI);
 }
 
 float PowerHeuristic(float pA, float pB)
@@ -186,12 +201,6 @@ float SunPdf(in LightData light)
     if (groups == 0.0f) return 0.0f;
 
     return 1.0f / (2.0f * g_PI * max(1.0f - light.CosAngle, 1e-7f)) / groups;
-}
-
-// One number for a color's brightness: Rec.709's weights, as the tone mapping's.
-float Luminance(float3 c)
-{
-    return dot(c, float3(0.2126f, 0.7152f, 0.0722f));
 }
 
 float AreaPdf(float3 Le, float d2, float cosLight)
@@ -540,38 +549,39 @@ bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 at
         // Frosted glass tilts the surface, not the ray: a GGX microfacet normal m around the smooth one, then Fresnel,
         // reflection and refraction about m. A refraction bends by about (1 - 1/ior) of m's tilt, a third for glass,
         // so a pane of roughness 0.5 keeps what's behind it sharp with a glow, as in Blender; tilting the ray itself
-        // by the roughness at each of its two surfaces had turned the Cornell box's pane into fog. (No masking or
-        // weight yet: the facets are sampled as they're distributed, the rest is 3.4i.)
-        float3 m = hit.Normal;
+        // by the roughness at each of its two surfaces had turned the Cornell box's pane into fog.
+        float3 M = hit.Normal;
         if (mat.Roughness > 0.0f)
         {
             const float3 tilted = SampleGgxNormal(hit.Normal, mat.Roughness * mat.Roughness, g_Seed);
-            if (dot(-ray.Direction, tilted) > 0.0f) m = tilted;   // a facet facing away from the ray can't be hit: keep the smooth one
+            if (dot(-ray.Direction, tilted) > 0.0f) M = tilted;   // a facet facing away from the ray can't be hit: keep the smooth one
         }
 
         float ri       = hit.FrontFace ? (1.0f / mat.Ior) : mat.Ior;
-        float cosTheta = min(dot(-ray.Direction, m), 1.0f);
+        float cosTheta = min(dot(-ray.Direction, M), 1.0f);
         float sinTheta = sqrt(max(0.0f, 1.0f - cosTheta * cosTheta));
 
         float3 direction;
-        if (ri * sinTheta > 1.0f || reflectance(cosTheta, ri) > RandomFloat(g_Seed))   // both sides run: harmless, they only compute
+        if (ri * sinTheta > 1.0f || Reflectance(cosTheta, ri) > RandomFloat(g_Seed))   // both sides run: harmless, they only compute
         {
-            direction   = reflect(ray.Direction, m);
+            direction   = reflect(ray.Direction, M);
             attenuation = 1.0f;                                   // a reflection off glass has the colors around it, not the glass's
             lobe        = g_LobeGlossy;
         }
         else
         {
-            direction = refract(ray.Direction, m, ri);            // attenuation stays the albedo: the light that went through
+            direction = refract(ray.Direction, M, ri);            // attenuation stays the albedo: the light that went through
             lobe      = g_LobeTransmission;
         }
 
         // hit.Normal faces the ray, so a reflection must leave on its side (dot > 0) and a refraction go through
         // (dot < 0). At grazing angles a tilted facet can send it to the wrong one: then the smooth surface decides
         // (ending the path there drew a dark rim around the cone).
+        bool usedSmooth   = false;
         const bool wanted = lobe == g_LobeGlossy;
         if ((dot(direction, hit.Normal) > 0.0f) != wanted)
         {
+            usedSmooth = true;
             const float3 refracted = refract(ray.Direction, hit.Normal, ri);   // (0, 0, 0) past the critical angle
             if (lobe == g_LobeGlossy || dot(refracted, refracted) < 1e-8f)
             {
@@ -584,13 +594,27 @@ bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 at
                 direction = refracted;
             }
         }
-        ray.Direction = normalize(direction);
+
+        opaquePart = lobe == g_LobeGlossy;
+        
+        const float  alpha = mat.Roughness * mat.Roughness;
+        const float3 N     = hit.Normal;
+        const float3 V     = -1.0f * ray.Direction;
+        const float3 L     = normalize(direction);
+        const float  NdotL = dot(N, L);
+        const float  NdotV = dot(N, V);
+        const float  NdotM = dot(N, M);
+        const float  VdotM = dot(V, M);
+
+        ray.Direction = L;
+        if (!usedSmooth && NdotV > 0.0f) attenuation *= SmithG1(NdotV, alpha) * SmithG1(abs(NdotL), alpha) * abs(VdotM) / max(abs(NdotV) * abs(NdotM), 1e-4f);
         return true;
     }
 
     if (RandomFloat(g_Seed) < mat.Metallic)
     {
         opaquePart = true;
+        lobe       = g_LobeGlossy;
         const float  alpha = mat.Roughness * mat.Roughness;
         const float3 F0    = mat.Albedo;
         const float3 N     = hit.Normal;
@@ -604,11 +628,8 @@ bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 at
 
         if (NdotL <= 0.0f || NdotV <= 0.0f || NdotH <= 0.0f || VdotH <= 0.0f) return false;
 
-        attenuation = SchlickF(F0, VdotH) * SmithG1(NdotV, alpha) * SmithG1(NdotL, alpha) * VdotH / max(NdotV * NdotH, 1e-4f);
-        
-        ray.Direction = L;
-
-        lobe = g_LobeGlossy;
+        attenuation   = SchlickF(F0, VdotH) * SmithG1(NdotV, alpha) * SmithG1(NdotL, alpha) * VdotH / max(NdotV * NdotH, 1e-4f);
+        ray.Direction = L;    // the reflection about the sampled microfacet
         return true;
     }
 
@@ -786,7 +807,7 @@ float3 RayColor(in Ray ray)
         // Next event estimation, at every hit with something opaque: one light picked, a shadow ray to it, what the
         // whole material (MaterialEval: every reflecting lobe in its share) sends back from it, weighted against the
         // material's own rays (MIS). A point light can't be hit by those: weight 1. Clear glass has nothing to ask.
-        const float opaque = (1.0f - mat.Transmission) * (1.0f - mat.Transparency);
+        const float opaque = 1.0f - mat.Transparency;
         if (opaque > 0.0f)
         {
             Ray    shadowRay;
