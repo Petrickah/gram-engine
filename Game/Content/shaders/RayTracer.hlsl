@@ -310,8 +310,9 @@ bool HitTriangle(in TriangleData t, in Ray ray, float tmin, float tmax, out HitR
 
 // A ray's 1 / direction for HitBox, kept finite: a component near 0 gives a huge number instead of infinity.
 // MoltenVK compiles shaders with Metal's fast math, which assumes no infinity or NaN ever appears; with one in
-// the slab test (0 x inf when the ray starts on a box's plane, min/max of a NaN) a box could be reported missed,
-// and the triangles inside it with it (a dark spot on the red sphere, SAH only, Mac only: RADV was fine).
+// the slab test (0 x inf when the ray starts on a box's plane, min/max of a NaN) a box could be reported missed.
+// Written while hunting the dark spot of Task 3.3b, whose cause turned out to be elsewhere (HLSL 2018's ?:, see
+// HitBVH's leaf); kept as a guard.
 float3 SafeInverse(float3 direction)
 {
     const float  tiny = 1e-20f;
@@ -425,8 +426,11 @@ bool HitBVH(uint root, bool triangles, in Ray ray, float tmin, float tmax, bool 
             const uint  nearNode = leftIsNearer ? node.First : node.First + 1;
             const uint  farNode  = leftIsNearer ? node.First + 1 : node.First;
 
-            if (farDist  != g_Miss || top < g_StackSize) stack[top++] = farNode;
-            if (nearDist != g_Miss || top < g_StackSize) stack[top++] = nearNode;
+            // Only boxes the ray hits: room for both is checked above. (Until 2026-12-02 this read
+            // `farDist != g_Miss || top < g_StackSize`, always true there, so missed children were pushed too,
+            // and each was popped, read and tested again for nothing.)
+            if (farDist  != g_Miss) stack[top++] = farNode;
+            if (nearDist != g_Miss) stack[top++] = nearNode;
         }
     }
 
