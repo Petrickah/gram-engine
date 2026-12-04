@@ -107,10 +107,120 @@ M4 Pro, MoltenVK, Release, `random-objects`, 1920x1080 pinned, 100% render scale
 
 So on the Mac the denoiser works, and the image is what the DoD asked for, but the Mac won't run in real time with it. The 33 ms budget is for the RTX (5.2b, CUDA with Vulkan memory imported, no host copies) with `RayQuery` (5.5).
 
+## On Windows, as it is (Task 5.2b, first step, 2026-12-04)
+
+`DenoisePass` unchanged, MSVC Release build: OIDN picked its CUDA device on the RTX 5060 Ti (driver 610.88) by itself. Four recordings and two Take Picture screenshots, compared with the recordings of 2026-12-02 (`docs/wave-3-windows-rtx-benchmarks.md`, before the denoiser and before the guide outputs).
+
+### The cost
+
+1920x1080, 100% render scale, 1 sample per frame, V-Sync off, SAH BVH. Means over every 0.5 s interval but the first. Files: `build/gram-engine/windows/release/benchmarks/2026-12-04_18-4*` and `wave_3_benchmarks_initial/2026-12-02_*`, not in git.
+
+| Recording | Scene | Accumulate | Denoiser | RayTracer ms | Denoise ms | DoF ms | Frame ms | FPS |
+|---|---|---|---|---|---|---|---|---|
+| `12-02_17-56-36` | random-objects | 4096 samples | none | 24.9 | — | 0.25 (lens) | **26.2** | 38.3 |
+| `18-42-49` | random-objects | off, 3 s | fast, clean aux | 53.4 (44.4–59.6) | 5.0 | 1.06 | **60.6** | 16.6 |
+| `18-43-14` | random-objects | 32 samples | fast, clean aux | 42.8 | 5.0 | 1.06 | **49.8** | 20.1 |
+| `12-02_18-01-46` | cornell-box | 4096, caustics | none | 25.1 | — | 0.25 (lens) | **26.5** | 38.0 |
+| `18-45-42` | cornell-box | off, 3 s | fast, clean aux | 40.7 | 5.8 | 0.31 | **48.0** | 20.9 |
+| `18-46-11` | cornell-box | 32 samples | fast, clean aux | 41.1 | 5.9 | 0.37 | **48.5** | 20.6 |
+
+- **The denoiser adds 22–34 ms a frame: 26 → 48–61 ms, 38 → 17–21 FPS.** On the Mac it added ~61 ms (57 → 118), so the RTX pays about half, but it's still over the 33 ms budget by 15–28 ms.
+- **The *Denoise* column is the copies, and it's 5–6 ms here, not ~1 ms as on the Mac.** Three `copyImageToBuffer` into host memory and one `copyBufferToImage` back: 4 × 33 MB = 133 MB a frame across PCIe, ≈ 25 GB/s. The Mac's memory is unified, so its copies never leave the RAM.
+- **OIDN's own work shows up in the RayTracer column** (+16–28 ms against 24.9). The profiler times Vulkan's command buffers; the filter runs on the same GPU in a CUDA context, and NVIDIA time-slices between the two, so the ray tracer's timestamps cover the moments the GPU spent on CUDA. Only part of that is the network: OIDN's own uploads and readbacks (`write`/`read` of the same 133 MB, from Vulkan's mapped memory, which CUDA hasn't pinned) are in there too. Without accumulation the RayTracer column swings between 44 and 60 ms from one interval to the next; with it, it's steady around 42. Not explained.
+- **Not all of it is OIDN**: the ray tracer now writes two more `Rgba32f` images (the guides, `d6ba11b`/`5a0b894`) and `RayColor` carries two more `out` values (registers: `docs/wave-3-kernel-performance.md`), and depth of field moved from the lens to the post-process (`DoF` 0.25 → 1.06 ms on random-objects). **Missing to split it**: one recording with *Denoise* unchecked in the Profiler panel, same settings, which gives the ray tracer with its guides but without OIDN beside it.
+- The CPU doesn't limit the frame (frame ≈ the sum of the GPU passes), but the pass's CPU time (*CPU ms* in the panel: `sync`, three `write`s and a `read`) isn't in the recordings.
+
+### The images
+
+1 sample without Accumulate: `screenshots/2026-12-04_16-41-46.png` (random-objects) and `16-44-43.png` (cornell-box), 18:41 and 18:44 local; probably the same settings as the recordings (fast, *Clean aux* on: the defaults are balanced and off). Against the 4096-sample captures of 2026-12-02 and the 32-sample denoised ones of today:
+
+- **random-objects, 1 sample**: from a frame that's all noise to a readable image: the shadow's soft edge, the cube's and the icosphere's faces, the gold's highlights are in place. But the outlines are **dotted and ragged** (the torus, the cylinder's rim, the cube's edges): the Mac's *Clean aux* on at 1 sample, noisy guides taken as clean. The glass (the cone, the red sphere) comes out **blotchy, like watercolour**, and the monkey's darker creases keep specks.
+- **random-objects, 32 samples, denoised**: close to the 4096 reference. The cone's inside and the red sphere's reflections are still blotchier than the reference's; the sparkles at the cone's base in the reference (rough glass, 12 transmission bounces) are gone.
+- **cornell-box, 1 sample**: the walls turn into **low-frequency blotches**, the monkey's face (eyes, brow) is smeared away, and the box's seams and outer edges are dotted. Suzanne is a metal at roughness 0.5 (`Pm 1`, `Pr 0.5`): what shows on it is the room's reflection, which the guides know nothing about (a flat cyan albedo, faceted normals), so at 1 sample the network has only noise to go on.
+- **cornell-box, 32 samples, denoised**: clean walls and a clean contact shadow, but the monkey is **softer than the reference**: the eyes and the facets around them are flattened. OIDN's advice for glossy surfaces is the albedo and normal of what they reflect, as the guides already do through smooth glass; rough metal is the case left.
+- **The black dots** (the rare NaN samples on NVIDIA, Task 5.5) are in both 4096 references, on the floor and the walls, and in none of today's images. That isn't a fix: 32 samples give a NaN far fewer chances to land than 4096, and an accumulated NaN stays.
+
+To do before the next comparison: the 1-sample captures again with *Clean aux* off (on the Mac that removed the dots on the edges), and *balanced* beside *fast*.
+
+### The second round: what is OIDN, what isn't
+
+random-objects only, the same settings (1920x1080 pinned, 1 sample, Accumulate off, 3 s, noisy aux from here on). `cornell-box` wasn't repeated: on the RTX both scenes cost the same within 2% (2026-12-02), and so they did with the denoiser in the first round (48 vs 50–60 ms); OIDN's cost depends on the pixel count, not on what's in them.
+
+| Recording | Denoise | RayTracer ms | Denoise ms | Frame ms | FPS |
+|---|---|---|---|---|---|
+| `12-02_17-56-36` (before the guides) | — | 24.9 | — | 26.2 | 38.3 |
+| `19-01-23` | **off** (bypassed: a blit) | 31.2 (28.3–33.3) | 0.21 | **33.6** | 29.8 |
+| `19-03-04` | fast, sync | 49.1 | 7.2 | **58.8** | 17.0 |
+| `19-01-43` | balanced, sync | 51.0 | 8.7 | **62.1** | 16.1 |
+| `18-42-49` (first round) | fast, async, clean aux | 53.4 | 5.0 | 60.6 | 16.6 |
+| `12-02_17-58-55` (50% + FSR, before the guides) | — | 8.6 | — | 9.5 | 106.6 |
+| `19-04-25`, **50% + FSR** (OIDN on 960x540) | fast, async | 19.6 | 1.8 | **22.5** | 44.8 |
+
+What it says:
+
+- **The guides cost 6.3 ms by themselves** (RayTracer 24.9 → 31.2, +25%), with OIDN switched off: the frame is already at the budget (33.6 ms) before any denoising. Writing two more `Rgba32f` images is ~66 MB a frame, a fraction of a millisecond at 448 GB/s, so the likely cause is the kernel's registers: `RayColor` carries `firstAlbedo`/`firstNormal` (and the tint through glass) along the whole path (`docs/wave-3-kernel-performance.md`). The first version, guides from `PrimaryHit`, cost almost nothing (the ray was already traced for the depth). A lead, not measured.
+- **OIDN adds 25 ms with *fast*, 28.5 with *balanced*** (33.6 → 58.8 / 62.1). Of that, 7–8.5 ms is the copies (the *Denoise* column, against 0.2 for the bypass), and 18–20 ms shows up in the ray tracer's time: the network and OIDN's own transfers, sharing the GPU.
+- **Async doesn't help** (fast: 58.8 ms sync, 60.6 async). The GPU is the limit either way. For the same reason sync mode doesn't isolate the network: with two frames in flight, the filter still runs beside the previous frame's ray tracer.
+- **At 50% render scale with FSR it's already under budget: 22.5 ms, 45 FPS**, with ~10 ms to spare. OIDN gets a quarter of the pixels and the copies drop to 1.8 ms. Against the 9.5 ms of the same setting before the guides and the denoiser, it adds ~13 ms.
+- **Removing the copies** is worth ~7–8.5 ms at Full HD plus part of the 18–20 (OIDN's own uploads and readbacks), so Full HD would land somewhere around 40–50 ms: still over 33. At 50% + FSR it would go from ~22.5 to under 20.
+
+The images, 1 sample, *Clean aux* off, 100% without FSR, fast and balanced: `screenshots/2026-12-04_17-07-07.png` and `17-07-15.png` (19:07 local; `17-04-53`/`17-04-59` before them were taken with settings not noted, and are left out). **The dotted outlines are gone**, as on the Mac: the torus, the cylinder's rim and the cube's edges are smooth, at the price of a slightly softer image. The two qualities differ little at a glance. The glass is the weak spot in both: the cone and the red sphere still come out as soft blotches, since the rough glass's guide is plain white and at 1 sample the network has nothing else to follow.
+
+### Removing the copies through host memory
+
+**Worth doing, but it won't reach 33 ms by itself.** What it removes: the 5–6 ms of *Denoise*, OIDN's own 133 MB of uploads and readbacks, and the CPU's `write`/`read`. What it keeps: the network's time on the GPU, which is likely the larger share of the 16–28 ms. With the software BVH the budget left beside the ray tracer is ~7 ms (33 − 26). To know how much the copies are worth before writing them: the *Denoise*-off recording (done: *The second round* above). Sync mode doesn't isolate the network, as it turned out: two frames in flight keep the GPU busy beside it. The pass already runs at the ray tracer's resolution, before Resample: at 50% render scale with FSR, OIDN gets 960x540, a quarter of the pixels.
+
+What OIDN 2.5.1 offers (`oidn.h` and the README in the package):
+
+1. **Memory.** `oidnNewSharedBufferFromWin32Handle(device, OPAQUE_WIN32 | DEDICATED, handle, nullptr, size)`, OPAQUE_WIN32 being the one the README recommends on Windows; first check the device's `externalMemoryTypes`. On Vulkan's side: `VK_KHR_external_memory_win32`, four device-local buffers allocated with `VkExportMemoryAllocateInfo` (`eOpaqueWin32`) and `VkMemoryDedicatedAllocateInfo`, the handle from `vkGetMemoryWin32HandleKHR` (OIDN doesn't take ownership: closed with `CloseHandle` after the import). OIDN must run on the same physical GPU: `oidnNewDeviceByUUID` with Vulkan's `VkPhysicalDeviceIDProperties::deviceUUID`, not OIDN's own choice. The image ↔ buffer copies stay (OIDN doesn't share textures), but inside the VRAM: 133 MB read and written at the card's ~448 GB/s is well under a millisecond. Later, if it matters, the ray tracer could write those buffers directly (or linear-tiled images, which the README suggests).
+2. **Synchronization.** OIDN 2.5 imports semaphores itself, so no CUDA Toolkit is needed in the game: a Vulkan timeline semaphore exported through `VK_KHR_external_semaphore_win32` as an NT handle, imported with `oidnNewSharedSemaphoreFromWin32Handle(device, TIMELINE_SEMAPHORE_WIN32, …)` (check `externalSemaphoreTypes`), then `oidnWaitSemaphoresAsync` (the copies done) → `executeAsync` → `oidnSignalSemaphoresAsync` (the output written), and the submit that copies the output into the image waits on that value. The README asks for a host-synchronized fallback anyway: devices and drivers may not support it. So, in order: shared memory with the host sync of today (`sync()`, the two slots) first; the semaphores second.
+3. **What it changes in the engine.** With the semaphores the frame could denoise its own image instead of one two to three frames old, but then the frame is two submits (up to the copies into the shared buffers, then the rest after OIDN's signal), where `VulkanFrame` makes one today. With the two slots kept, the filter reads a different set of buffers each frame: one filter per slot (OIDN's scratch memory twice) or `setImage` + `commit` every frame, whose cost isn't known.
+
+### Shared memory, step 1: written (Claude, 2026-12-04)
+
+The images now stay on the GPU on Windows; the host path stays for the Mac, the Legion, and any device or driver that can't share.
+
+- **The engine.** `VulkanRendererSpecification::m_OptionalDeviceExtensions` (`VK_KHR_external_memory_win32` on Windows): enabled when the chosen device offers them, never a reason to reject one (`VulkanDevice::IsExtensionEnabled`). `VulkanDevice::GetDeviceUUID()` (`VkPhysicalDeviceIDProperties`). `VulkanBuffer::CreateExported(device, size, usage)`: device-local, a dedicated allocation, created and allocated for an opaque NT handle; `ExportWin32Handle()` returns a new handle in a `std::shared_ptr<void>` that closes it (`vkGetMemoryWin32HandleKHR`, looked up with `vkGetDeviceProcAddr`: the loader doesn't export extension functions; `<windows.h>` and `vulkan_win32.h` in `VulkanBuffer.cpp` only). `GRAM_PLATFORM_WINDOWS` in `Common.hpp`.
+- **The device.** *Automatic* now means the GPU Vulkan runs on: the OIDN physical device whose UUID matches Vulkan's, else OIDN's own choice. Shared memory is used when that match holds, the extension is enabled, and the OIDN device lists `OpaqueWin32` in `externalMemoryTypes`; the log says which, or why not. The panel's device list marks *Vulkan's GPU*.
+- **Three sets, rotated by the pass's frame count.** Each set holds three input buffers and one output buffer, exported by Vulkan and imported by OIDN (`OpaqueWin32 | Dedicated`, the whole allocation). Each set also has its own filter: OIDN's filters on one device share their scratch memory, so three cost little, and switching the images of one filter every frame would need a `commit` per frame, which OIDN advises against. Frame N copies its images into set N % 3, starts a job on set (N + 1) % 3 (frame N − 2's images: `Begin` waited for that frame) writing set N % 3's output, and frame N + 1 copies that output into the image. Two sets weren't enough: OIDN would write an output the previous frame's commands may still be reading. With three, neither side touches what the other might be using, and the host sync of today is enough (no semaphore). The image is two frames behind, one less than through host memory.
+- **Ownership.** The inputs are released to `VK_QUEUE_FAMILY_EXTERNAL` after the copies into them, and the output is acquired from it before the copy out. The Debug build's validation layers report nothing.
+- **Fallbacks.** If an export or an import fails, the warning says so and the pass goes back to host memory until the device changes. The panel's *Shared memory* checkbox forces the host path, for an A/B comparison in the same session. The benchmarks' `denoiser` setting ends in `shared memory` or `host memory`.
+- **Checked here**: the Release and Debug builds, a `GRAM_CAPTURE` of 16 samples, denoised. Not measured yet.
+- **The first bug: CUDA won't import the same memory twice.** The first test in the editor fell back to host memory with `importing Vulkan's memory: OS call failed or operation not supported on this OS`, then `creating the filter: out of memory`. Changing the quality (balanced → fast) had dropped the imports with the filters and imported the same Vulkan buffers again, which CUDA refuses. The capture test never changed a setting, so it missed this. Both recordings of that session (`19-19-31`, `19-20-21`) ran through host memory (their `denoiser` says so), and the checkbox, greyed after the fallback, couldn't be unticked. Now the imports live as long as the Vulkan buffers. A settings change remakes the filters only. A device change remakes the buffers too (after a `waitIdle`), so the new device imports new memory. Reproduced and checked with a temporary test that changed the settings, then the device, every 60 frames: no warning after the fix. An unavailable *Shared memory* now shows unticked.
+
+### Shared memory against host memory: measured
+
+random-objects, 1920x1080 pinned, 1 sample, Accumulate off, async, noisy aux, 3 s, one session (after the fix). Each pair differs only in the *Shared memory* checkbox.
+
+| Recording | Render scale | Quality | Images through | RayTracer ms | Denoise ms | Frame ms | FPS |
+|---|---|---|---|---|---|---|---|
+| `19-01-23` (Denoise off, earlier session) | 100% | — | — | 31.2 | 0.21 | 33.6 | 29.8 |
+| `19-29-48` | 100% | balanced | host memory | 47.1 | 8.33 | **58.0** | 17.2 |
+| `19-29-30` | 100% | balanced | **shared memory** | 44.9 | 2.24 | **49.6** | 20.2 |
+| `19-30-52` | 50% + FSR | fast | host memory | 12.8 | 1.47 | **15.4** | 65.2 |
+| `19-30-42` | 50% + FSR | fast | **shared memory** | 12.5 | 0.56 | **14.2** | 70.6 |
+| `19-30-23` | 50% + FSR | balanced | **shared memory** | 14.4 | 0.55 | **16.1** | 62.7 |
+
+- **At Full HD, shared memory saves 8.4 ms a frame (58.0 → 49.6, −15%).** The *Denoise* column drops by 6.1 ms (8.33 → 2.24), and the ray tracer drops by 2.2 ms: OIDN's own uploads and readbacks, which no longer share the GPU with it. The 2.24 ms left is more than VRAM copies of 133 MB should take (~0.6 ms at 448 GB/s): the column is stretched by CUDA's work time-slicing with it, like the ray tracer's.
+- **What OIDN still costs at Full HD is the network: ~16 ms** (49.6 against 33.6 with the pass off), against ~24 ms through host memory. **1920x1080 stays over the 33 ms budget** by ~17 ms with balanced. *Fast* wasn't recorded at 100% in this session; from the second round it's ~3.4 ms cheaper than balanced, so it should land around 46 ms, still over.
+- **At 50% + FSR everything fits**: 14.2 ms with fast, 16.1 with balanced (62–70 FPS), half the budget. There the copies are a quarter of the size, so sharing saves only 1.2 ms.
+- **Session to session**: the host path at 50% + FSR, fast, measured 22.5 ms in the second round (`19-04-25`, the build before shared memory) and 15.4 ms here. The code of that path didn't change; why the earlier session was slower isn't known. Comparisons in this section are within one session.
+
+What it means for the rest of 5.2b:
+
+- **Timeline semaphores (step 2) aren't worth it now.** They would remove the CPU's `sync()` and one frame of delay, but the frame is GPU-bound (frame ≈ the sum of the passes), so they wouldn't buy GPU time.
+- The DoD ("runs on the RTX with no copy through host memory, and its cost at 1920x1080 measured against the 33 ms budget") is met: 49.6 ms with balanced, over the budget. 50% + FSR is under it with room to spare. The levers left for Full HD are outside the denoiser: the guides' 6.3 ms in the ray tracer, and `RayQuery` (5.5).
+
+### And the Mac, with Metal
+
+Possible the same way, without handles: `oidnNewSharedBufferFromMetal(device, MTLBuffer)` takes a Metal buffer directly (shared or private storage, hazard tracking on). MoltenVK hands out the `MTLBuffer` behind a Vulkan allocation through `VK_EXT_metal_objects` (`VkExportMetalObjectCreateInfoEXT` when allocating, then `vkExportMetalObjectsEXT` with `VkExportMetalBufferInfoEXT`). OIDN has no Metal semaphore type to import; the equivalent is ordering on one queue: `oidnNewMetalDevice` given MoltenVK's own `MTLCommandQueue` (`VkExportMetalCommandQueueInfoEXT`), so OIDN's command buffers line up with MoltenVK's. Whether MoltenVK commits its command buffers when that ordering assumes is untested; the host sync stays the fallback. Whether KosmicKrisp has `VK_EXT_metal_objects` at all isn't checked.
+
+The gain is smaller there: the memory is unified, so the *Denoise* column was ~1 ms and the copies are `memcpy`s in the same RAM (4 × 33 MB a frame, on the CPU). Most of the Mac's 61 ms is likely the network on the M4 Pro's GPU, which no sharing removes. Not needed for the DoD (5.7 only asks that the Mac is verified with the denoiser).
+
 ## Left, and next
 
-- **Copies on the Mac**: the `MTLBuffer` behind a Vulkan buffer (MoltenVK's `VK_EXT_metal_objects`) would avoid the host round trip. Not needed for the DoD; worth it only to tell how much of the 61 ms is copies.
-- **Windows** (5.2b): CUDA, Vulkan memory exported as an NT handle and imported by OIDN, semaphores shared; the RTX's cost against 33 ms.
+- **Copies on the Mac**: the `MTLBuffer` behind a Vulkan buffer (MoltenVK's `VK_EXT_metal_objects`) would avoid the host round trip (*And the Mac, with Metal* above). Not needed for the DoD; worth it only to tell how much of the 61 ms is copies.
+- **Windows** (5.2b): measured as it is (above: 48–62 ms a frame at Full HD, 22.5 ms at 50% + FSR; the guides alone +6.3 ms); Vulkan memory exported as an NT handle and imported by OIDN, with the host sync, is written and measured (*Shared memory against host memory*: 58.0 → 49.6 ms at Full HD with balanced, 14.2 ms at 50% + FSR with fast); OIDN's timeline semaphores left out, the frame being GPU-bound.
 - **Release notices**: OIDN and TBB (Apache 2.0) in `tools/release/make_release.py`'s `THIRD_PARTY_NOTICES.txt`.
 - **Temporal stability** (5.6): OIDN's `RT` filter works one frame at a time and flickers in motion at 1 sample without a reprojected history.
 
