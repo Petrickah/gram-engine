@@ -381,6 +381,11 @@ void RayTracePass::Fill(RayTracerParams& params, Gram::VulkanPass::Context ctx)
     // With the post-process depth of field, the ray tracer stays a pinhole: everything sharp, blurred afterwards.
     const     float lensRadius   = m_CameraControls.PostProcessDoF ? 0.0f : focalLength / (2.0f * m_CameraControls.FStop) * m_CameraControls.BokehScale;
 
+    // The accumulation starts over with a changed scene or new outputs (a resize, a render scale): their old content is gone.
+    const bool     restart           = std::exchange(m_SceneChanged, false) || m_OutputGeneration != m_OutputColor->GetGeneration();
+    m_OutputGeneration               = m_OutputColor->GetGeneration();
+    const uint32_t accumulatedFrames = m_Accumulation ? m_Accumulation(restart) : 0u;
+
     params = RayTracerParams {
         .Position            = m_CameraControls.Position,      .TanHalfFovY  = tanHalfFovY,
         .Right               = right,                          .Aspect       = static_cast<float>(extent.width) / static_cast<float>(extent.height),
@@ -400,6 +405,7 @@ void RayTracePass::Fill(RayTracerParams& params, Gram::VulkanPass::Context ctx)
         .TriangleRoot        = m_TriangleRoot,
         .LightCount          = static_cast<uint32_t>(m_Lights.size()),
         .SkyStrength         = m_SkyStrength,
+        .AccumulatedFrames   = accumulatedFrames,
         .DiffuseBounces      = m_CameraControls.DiffuseBounces,
         .GlossyBounces       = m_CameraControls.GlossyBounces,
         .TransmissionBounces = m_CameraControls.TransmissionBounces,

@@ -762,7 +762,7 @@ float3 HeatRamp(float t)
 
 // One path's light: its rays (the HitScene at the top of the loop) and, at each diffuse hit, one shadow ray to one
 // light (SampleLight). Called once in the kernel (see HitScene for why it matters).
-float3 RayColor(in Ray ray)
+float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal)
 {
     float3 radiance     = 0.0f;
     float3 attenuation  = 1.0f;
@@ -770,6 +770,10 @@ float3 RayColor(in Ray ray)
     bool   lastDiffuse  = false;   // the ray left a diffuse hit
     bool   anyDiffuse   = false;   // the path went through a diffuse hit: a light reached after glass or a reflection from here on is a caustic
     uint3  bounces      = 0;       // per lobe (diffuse, glossy, transmission), against Params' limits; MaxBounces caps them all
+    bool   auxDone      = false;   // the denoiser's albedo and normal are set: the first surface past smooth glass
+
+    firstAlbedo = 0.0f;            // `out`: never the caller's value; stays 0 when the camera's ray reaches the sky
+    firstNormal = 0.0f;
 
     for (uint bounce = 0; bounce < Params.MaxBounces; bounce++)
     {
@@ -790,6 +794,25 @@ float3 RayColor(in Ray ray)
         const MaterialData mat = Materials[hitRecord.MaterialIndex];
         const float3 N = hitRecord.Normal;
         const float3 V = -1.0f * ray.Direction;
+
+        // The denoiser's guides (OIDN's advice): through smooth glass they're the surface behind it, tinted by the
+        // glass (attenuation); rough glass blurs what's behind, so it's its own surface, white. Only glass seen
+        // against the sky keeps bounce 0's values.
+        if (!auxDone)
+        {
+            const bool smoothGlass = mat.Transmission > 0.0f && mat.Roughness < 0.1f;
+            if (!smoothGlass)
+            {
+                firstAlbedo = saturate(attenuation * (mat.Transmission > 0.0f ? 1.0f : mat.Albedo));
+                firstNormal = N;
+                auxDone     = true;
+            }
+            else if (bounce == 0)
+            {
+                firstAlbedo = 1.0f;
+                firstNormal = N;
+            }
+        }
 
         // Emission. An emissive mesh's triangles are area lights the shadow rays also find: weighted against them (MIS),
         // per solid angle from here, d² / cosLight. Anything else that glows (a sphere) is only ever found this way.
@@ -894,9 +917,6 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     HitRecord primaryHit;
     if (PrimaryHit(Params, id.xy, uint2(width, height), primary, primaryHit))
     {
-        const MaterialData mat = Materials[primaryHit.MaterialIndex];
-        albedo = mat.Transmission > 0.0f ? 1.0f : mat.Albedo;;
-        normal = primaryHit.Normal;
         depth  = primaryHit.Distance * dot(primary.Direction, Params.Forward);   // along the camera's axis; 1e6 = sky
         primaryHits = true;
     }
@@ -913,7 +933,10 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const uint paths = (!heatMap || wholePath) ? Params.Samples : 0u;
     for (uint sampleCount = 0; sampleCount < paths; sampleCount++)
     {
-        color += RayColor(CalculateRay(Params, id.xy, uint2(width, height))) * Params.SampleScale;
+        float3 firstAlbedo, firstNormal;
+        color  += RayColor(CalculateRay(Params, id.xy, uint2(width, height)), firstAlbedo, firstNormal) * Params.SampleScale;
+        albedo += firstAlbedo * Params.SampleScale;
+        normal += firstNormal * Params.SampleScale;
     }
 
     if (heatMap)
@@ -938,6 +961,13 @@ void CSMain(uint3 id : SV_DispatchThreadID)
         const float shade = (primaryHits && !wholePath) ? 0.3f + 0.7f * saturate(dot(primaryHit.Normal, normalize(float3(0.4f, 1.0f, 0.3f)))) : 1.0f;
         Result[id.xy] = float4(heat * shade, 1.0f);
         return;
+    }
+
+    if (Params.AccumulatedFrames > 0)
+    {
+        const float weight = 1.0f / float(Params.AccumulatedFrames + 1);
+        albedo = lerp(Albedo[id.xy].rgb, albedo, weight);
+        normal = lerp(Normal[id.xy].rgb, normal, weight);
     }
 
     Depth[id.xy]  = depth;

@@ -228,12 +228,35 @@ private:
 #endif // #ifdef GRAM_IMGUI_ENABLED
 
         const Gram::VulkanShader accumulate = Gram::VulkanShader::Graphics(spec.m_Workspace, AccumulateParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
-        auto& accumulatePass = m_VulkanRenderer->AddPass<PostProcessPass<AccumulateParams>>(device, accumulate, std::vector { rayTracePass.GetOutputColor() }, vk::Format::eR32G32B32A32Sfloat, [this, &state = m_Accumulation, &rayTracePass](const PostProcessPass<AccumulateParams>::Context& ctx)
+        auto& accumulatePass = m_VulkanRenderer->AddPass<PostProcessPass<AccumulateParams>>(device, accumulate, std::vector { rayTracePass.GetOutputColor() }, vk::Format::eR32G32B32A32Sfloat, [this, &rayTracePass](const PostProcessPass<AccumulateParams>::Context& ctx)
         {
-            if (state.Reset || ctx.OutputRecreated || rayTracePass.ConsumeSceneChanged()) { state.FrameCount = 0; state.Reset = false; m_AccumulatedSamples = 0; }
+            // This frame's place in the average was decided by the ray tracer (below), recorded before this pass. A
+            // cleared output (its first frame, a resize) can only start from 0: the same restart, already seen there.
+            if (ctx.OutputRecreated && m_AccumulationFrame != 0)
+            {
+                GramWarning("Accumulate: its output was recreated without the ray tracer restarting the accumulation");
+                m_AccumulationFrame  = 0;
+                m_AccumulatedSamples = 0;
+            }
             m_AccumulatedSamples += rayTracePass.GetSamplesPerFrame();   // this frame's, averaged in by this pass
             UpdateCapture();
-            return AccumulateParams { .FrameCount = state.FrameCount++ };
+            return AccumulateParams { .FrameCount = m_AccumulationFrame };
+        });
+        // The count is decided in the ray tracer's Fill, before either pass records: the shader averages the albedo and
+        // normal outputs over the same frames as Accumulate does the color (the denoiser's guides, as clean as it).
+        rayTracePass.SetAccumulation([this, &accumulatePass](bool restart) -> uint32_t
+        {
+            if (!accumulatePass.IsEnabled())
+            {
+                m_Accumulation.Reset = true;   // each frame on its own; enabled again, it starts over from the next one
+                return m_AccumulationFrame = 0;
+            }
+            if (restart || m_Accumulation.Reset)
+            {
+                m_Accumulation       = {};
+                m_AccumulatedSamples = 0;
+            }
+            return m_AccumulationFrame = m_Accumulation.FrameCount++;
         });
         // For the benchmark: a recording restarts the accumulation and can run until a sample count.
         // Accumulate disabled (the Profiler panel): every image is one frame's samples, no more, and a capture
@@ -357,7 +380,8 @@ private:
     std::filesystem::path m_Workspace;   // the executable's folder: screenshots go in screenshots/ there
     const SceneSetup&     m_Scene = ChooseScene();
     Gram::ObjectID m_GreetingEntity = {};
-    AccumulateParams m_Accumulation = {};
+    AccumulateParams m_Accumulation      = {};   // FrameCount = the next frame's place in the average; Reset = start over at it
+    uint32_t         m_AccumulationFrame = 0;    // this frame's, for Accumulate and the ray tracer's albedo and normal
 
     // A capture waiting for the accumulation to reach its samples per pixel: Take Picture with a sample count, or
     // GRAM_CAPTURE (which quits after). The renderer saves at the start of the frame after the request, so the

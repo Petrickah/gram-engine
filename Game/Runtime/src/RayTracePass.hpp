@@ -92,7 +92,12 @@ public:
     float GetSharpening() const { return m_Quality.Sharpening; }
     uint32_t GetSamplesPerFrame() const { return m_Quality.Samples; }   // what one frame adds to the accumulation
 
-    bool ConsumeSceneChanged() { return std::exchange(m_SceneChanged, false); }
+    // Asked once per frame, from Fill: this frame's place in the accumulation (0 = its first, or nothing accumulates),
+    // given whether the ray tracer itself restarts it (the scene changed, the outputs were recreated). The ray tracer
+    // records before Accumulate, so the count is decided here and Accumulate uses the same one; the shader averages
+    // the albedo and normal outputs over it. Not set: always 0, each frame's own.
+    using AccumulationFunction = std::function<uint32_t(bool restart)>;
+    void SetAccumulation(AccumulationFunction accumulation) { m_Accumulation = std::move(accumulation); }
 
     // What ran, for a benchmark recording's settings (VulkanRenderer::SetBenchmarkSettings).
     void AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings& settings) const;
@@ -113,8 +118,10 @@ private:
     SkySun                                    m_SkySun;   // before m_Skybox: loading the sky fills it
     Gram::VulkanImage                         m_Skybox;
 
-    bool           m_SceneChanged  = false;
-    uint32_t       m_FrameCounter  = 0;
+    bool                    m_SceneChanged     = false;
+    uint32_t                m_FrameCounter     = 0;
+    std::optional<uint64_t> m_OutputGeneration = std::nullopt;   // m_OutputColor's, at the last Fill: a new one restarts the accumulation
+    AccumulationFunction    m_Accumulation;
     CameraControls m_CameraControls;
 
     BVHTree           m_SphereTree;

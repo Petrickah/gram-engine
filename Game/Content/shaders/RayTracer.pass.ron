@@ -26,14 +26,16 @@ Pass(
         Field(name: "triangle_root",    ty: U32),
         Field(name: "light_count",      ty: U32),        // Lights[0, light_count): every light, asked directly at each diffuse hit
         Field(name: "sky_strength",     ty: F32),        // the skybox times this (Blender's World Strength): its own sun counts twice next to ours
+        Field(name: "accumulated_frames",   ty: U32),    // this frame's place in Accumulate's average: 0 = the first (or nothing accumulates),
+                                                         // so the albedo and normal outputs are averaged over the same frames as the color
         Field(name: "diffuse_bounces",      ty: U32),    // per kind of bounce, as Cycles' Light Paths: a path ends past any of them,
         Field(name: "glossy_bounces",       ty: U32),    // or past max_bounces in all
         Field(name: "transmission_bounces", ty: U32),
-        Field(name: "caustics",             ty: U32),
+        Field(name: "caustics",             ty: U32),    // 1: a path that went through a diffuse hit may still see a sun's disc (fireflies)
         Field(name: "area_light_first",     ty: U32),    // Lights[area_light_first, + area_light_count): the emissive meshes' triangles,
-        Field(name: "area_light_count",     ty: U32),
+        Field(name: "area_light_count",     ty: U32),    // after the suns and points; one of them, picked by power, at each diffuse hit
         Field(name: "area_light_power",     ty: F32),    // the emissive triangles' power in all (luminance of the emission x area): picking one
-                                                         // of emission Le has the probability luminance(Le) x its area / this (MIS needs it per hit)    // after the suns and points; one of them, picked by power, at each diffuse hit    // 1: a path that went through a diffuse hit may still see a sun's disc (fireflies)
+                                                         // of emission Le has the probability luminance(Le) x its area / this (MIS needs it per hit)
     ],
     buffers: [
         Buffer(name: "spheres", element: "SphereData", fields: [

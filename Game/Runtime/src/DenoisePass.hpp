@@ -28,6 +28,8 @@ public:
         int           Device  = -1;                       // a physical device's ID (oidn::getNumPhysicalDevices); -1 = OIDN's choice
         bool          Async   = true;                     // false: denoised while recording, the frame waits for it
         oidn::Quality Quality = oidn::Quality::Balanced;  // OIDN's advice for real time
+        bool          CleanAux = false;                   // on: the albedo and normal are noise-free (averaged over many samples);
+                                                          // off: the filter cleans them too, and its edges follow theirs (1 spp)
 
         bool operator==(const Settings&) const = default;
     };

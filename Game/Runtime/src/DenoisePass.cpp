@@ -101,7 +101,7 @@ bool DenoisePass::CreateDenoiser(vk::Extent2D extent)
     m_Denoiser.Filter.setImage("normal", m_Denoiser.Normal, oidn::Format::Float3, w, h, 0, 16, row);
     m_Denoiser.Filter.setImage("output", m_Denoiser.Output, oidn::Format::Float3, w, h, 0, 16, row);
     m_Denoiser.Filter.set("hdr",      true);
-    m_Denoiser.Filter.set("cleanAux", true);   // albedo and normal from the pixel's centre: noise-free
+    m_Denoiser.Filter.set("cleanAux", m_Settings.CleanAux);   // the guides take the color's rays: as noisy as it, unless accumulated
     m_Denoiser.Filter.set("quality",  m_Settings.Quality);
     m_Denoiser.Filter.commit();
     m_Denoiser.Extent = extent;
@@ -259,8 +259,9 @@ void DenoisePass::AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings& set
     constexpr std::array qualities { oidn::Quality::Fast, oidn::Quality::Balanced, oidn::Quality::High };
     constexpr std::array qualityNames { "fast", "balanced", "high" };
     const auto quality = std::find(qualities.begin(), qualities.end(), m_Settings.Quality);
-    settings.push_back({ "denoiser", std::format("OIDN on {}, {}, {}", m_DeviceLabel,
-        quality != qualities.end() ? qualityNames[quality - qualities.begin()] : "default", m_Settings.Async ? "async" : "sync") });
+    settings.push_back({ "denoiser", std::format("OIDN on {}, {}, {}, {}", m_DeviceLabel,
+        quality != qualities.end() ? qualityNames[quality - qualities.begin()] : "default", m_Settings.Async ? "async" : "sync",
+        m_Settings.CleanAux ? "clean aux" : "noisy aux") });
 }
 
 #ifdef GRAM_IMGUI_ENABLED
@@ -284,6 +285,9 @@ void DenoisePass::DrawDenoiserUI()
     constexpr std::array qualityNames { "Fast", "Balanced", "High" };
     int quality = static_cast<int>(std::distance(qualities.begin(), std::find(qualities.begin(), qualities.end(), m_Settings.Quality)));
     if (ImGui::Combo("Quality", &quality, qualityNames.data(), static_cast<int>(qualityNames.size()))) m_Settings.Quality = qualities[quality];
+
+    ImGui::Checkbox("Clean aux", &m_Settings.CleanAux);
+    ImGui::SetItemTooltip("On: the albedo and normal are taken as noise-free (accumulated over many samples).\nOff: the filter denoises them too (one sample per pixel).");
 
     ImGui::Checkbox("Async", &m_Settings.Async);
     ImGui::SetItemTooltip("On: the denoiser runs while the next frame is prepared, one frame later.\nOff: the frame waits for it.");
