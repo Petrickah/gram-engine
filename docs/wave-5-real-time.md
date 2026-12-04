@@ -30,7 +30,7 @@ Sources: [openimagedenoise.org/documentation.html](https://www.openimagedenoise.
 
 ## Definition of done (proposed, to confirm)
 
-- **Main target:** a sustained 30 FPS, 1920x1080, 1 sample per pixel per frame, RTX 5060 Ti, Release, `RayQuery` plus the denoiser, over a deterministic sequence in which the dragon and the camera move. Measured with `gram benchmark`; captures show whether the denoiser keeps edges and leaves no trails behind.
+- **Main target:** a sustained 30 FPS, 1920x1080, 1 sample per pixel per frame, RTX 5060 Ti, Release, `RayQuery` plus the denoiser, over a deterministic sequence in which the Stanford bunny and the camera move around a static Stanford dragon. Measured with `gram benchmark`; captures show whether the denoiser keeps edges and leaves no trails behind.
 - **The comparison:** on the same PC, compute and `RayQuery` with the same settings and the same `GRAM_CAPTURE` captures. Compute is the measured baseline, not assumed to reach 30 FPS.
 - **Mac:** compute plus the denoiser works with motion and is measured, with no threshold.
 - **Legion Go S:** optional, only if it passes 5.1d.
@@ -40,7 +40,7 @@ Sources: [openimagedenoise.org/documentation.html](https://www.openimagedenoise.
 
 1. **Capabilities and a measurement contract** (5.1a–d): the full extension list and the device with ray queries; the NVIDIA-only NaN samples; the path and the denoiser recorded in the benchmark's metadata, with fixed settings for paired captures; the Legion's acceleration structures, any time.
 2. **OIDN** (5.2a on the Mac, 5.2b on Windows): albedo and normal written by the ray tracer, the `RT` filter on its output; on the Mac the CPU device first, then Metal if the buffer can be shared; on Windows CUDA with Vulkan memory imported. *Done when:* the static capture at 1 sample per pixel is clean without smoothed edges, and its cost is measured on both machines. It needs only today's scenes, so it can start before 5.3.
-3. **The benchmark scene and its motion** (5.3): the dragon, its license and triangle count, a lit room, deterministic motion of the dragon and the camera; a `Transform` and its previous value (from 3.z; the gizmos stay there).
+3. **The benchmark scene and its motion** (5.3): a lit room, a static Stanford dragon (reduced by the user), a Stanford bunny moving deterministically with the camera. Models from the Stanford 3D Scanning Repository (https://graphics.stanford.edu/data/3Dscanrep/, read 2026-12-04): credit the Stanford Computer Graphics Laboratory, no commercial use; the dragon and other culturally significant models are not to be animated, morphed or broken ("You can do anything you want to the Stanford bunny or the armadillo"). So the bunny moves and the dragon stays still; a note with the source and terms goes next to each model in the repo (the engine's MIT license doesn't cover them). Also a `Transform` and its previous value (from 3.z; the gizmos stay there).
 4. **A two-level BVH** (5.4): a tree per mesh, one over the instances, the 4096 limit solved on both paths, preferably by per-mesh allocation.
 5. **`RayQuery` as a second, explicit path** (5.5): acceleration structures and ray queries first; `position_fetch` if cheap; a ray tracing pipeline (Shader Execution Reordering) later, if at all.
 6. **Temporal accumulation and reprojection** (5.6): a history reprojected with the previous camera and object transform, rejected at disocclusions, fed to OIDN. Needs 5.3.
