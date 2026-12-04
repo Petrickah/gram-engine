@@ -26,7 +26,7 @@ Sources: [openimagedenoise.org/documentation.html](https://www.openimagedenoise.
 - **Real time:** "depending on the hardware used, also for interactive or even real-time ray tracing"; `balanced` or `fast` quality for that (`fast`, v2.3.0, about 1.5–2× `balanced`; the default is `high`). Create the device and the filter once, not per frame; keep buffers on the device, use the async calls.
 - **Guides:** `albedo` and `normal` images, optional; albedo helps most. With noise-free guides (first-hit values usually are), `cleanAux`; with noisy ones, prefilter them with their own `RT` filters.
 
-**Open on the Mac:** getting the `MTLBuffer` behind a Vulkan buffer (MoltenVK's `VK_EXT_metal_objects`, unchecked here; KosmicKrisp unknown). Until then, the CPU device with a copy through host memory proves the image, not the speed.
+**Open on the Mac:** getting the `MTLBuffer` behind a Vulkan buffer (MoltenVK's `VK_EXT_metal_objects`, unchecked here; KosmicKrisp unknown). Done instead (5.2a, 2026-12-04): the Metal device fed through host memory; it doubles the frame (57 → 118 ms at 1920x1080). What was built, how it works and the numbers: `docs/wave-5-denoiser.md`.
 
 ## Definition of done (proposed, to confirm)
 
