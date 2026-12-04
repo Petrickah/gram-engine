@@ -1,6 +1,18 @@
 {
-    "rust-analyzer.linkedProjects": ["gram/Cargo.toml"],
-    "cmake.sourceDirectory": "${workspaceFolder}/GramEngine",
-    "cmake.configureOnOpen": false,
-    "C_Cpp.default.compileCommands": "${workspaceFolder}/GramEngine/build-linux/compile_commands.json"
+  "C_Cpp.intelliSenseEngine": "disabled",
+  "clangd.path": "/Library/Developer/CommandLineTools/usr/bin/clangd",
+  "clangd.arguments": [
+    "--compile-commands-dir=${workspaceFolder}/Game/Runtime/build-macos-debug"
+  ],
+  "cmake.configureOnOpen": false,
+  "cmake.sourceDirectory": [
+    "${workspaceFolder}/GramEngine",
+    "${workspaceFolder}/Game/Runtime"
+  ],
+  "rust-analyzer.linkedProjects": [
+    "gram/gram-common/Cargo.toml",
+    "gram/gram-cli/Cargo.toml",
+    "gram/gram-core/Cargo.toml",
+    "Game/Content/Cargo.toml"
+  ]
 }
