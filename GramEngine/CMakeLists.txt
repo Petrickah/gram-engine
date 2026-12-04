@@ -54,6 +54,86 @@ find_package(Stb REQUIRED)
 # gram:dep:stb end
 # --- end gram dependencies ---
 
+# --- OpenImageDenoise ---
+# Intel's denoiser, from its prebuilt release packages (no vcpkg port; building it needs ISPC and TBB): one
+# archive per platform, downloaded and unpacked at configure time, nothing compiled. Only where a package fits
+# the compiler: macOS, Linux x86_64, Windows with MSVC. The Windows package is built with MSVC (its import
+# libraries, its runtime), so a mingw build (cross-compiled from macOS, or --toolchain mingw) goes without. Where it's linked, every target
+# linking GramRenderer gets GRAM_OIDN_ENABLED, the macro the code tests.
+option(GRAM_OIDN "Link OpenImageDenoise where a prebuilt package exists for this platform" ON)
+set(GRAM_OIDN_VERSION 2.5.1)
+set(GRAM_OIDN_URL "")
+if(GRAM_OIDN)
+    if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+        set(GRAM_OIDN_URL  oidn-${GRAM_OIDN_VERSION}.arm64.macos.tar.gz)
+        set(GRAM_OIDN_HASH 98e0aca8e7ab69e9f4f0191582a500fd8b0d9085d68662f18ab6469e934a6efd)
+    elseif(APPLE)
+        set(GRAM_OIDN_URL  oidn-${GRAM_OIDN_VERSION}.x86_64.macos.tar.gz)
+        set(GRAM_OIDN_HASH a4341639005a33ce0d944bd7c771ce34de1465be7eb3189b7c3b5b0064429832)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+        set(GRAM_OIDN_URL  oidn-${GRAM_OIDN_VERSION}.x86_64.linux.tar.gz)
+        set(GRAM_OIDN_HASH 743c3e2aff8c220d5d70fe6cb970fb3d36f2702d2693c61d1d148e404cf37cd6)
+    elseif(WIN32 AND MSVC)
+        set(GRAM_OIDN_URL  oidn-${GRAM_OIDN_VERSION}.x64.windows.zip)
+        set(GRAM_OIDN_HASH f11f91bc072a5e3a564515724cb72ab8fcfbc445c84a84c197ff9b16cc01396f)
+    endif()
+endif()
+
+# The shared libraries the executable needs next to it, copied at configure time into <build dir>/libraries/,
+# which gram copies next to the executable it places (gram_add_runtime_libraries below does it for an IDE
+# project). OIDN loads its devices at runtime from its own folder, so they travel too: the CPU one, and the
+# GPU ones of the platform (Metal; CUDA, HIP) for later. Left out: SYCL (Intel GPUs) and its runtime, and
+# TBB's optional hwloc bindings. Each copied under the name the loader asks for (the soname: libtbb.so.12,
+# not the libtbb.so.12.19 it links to), symlinks followed.
+set(GRAM_RUNTIME_LIBRARIES "")
+if(GRAM_OIDN_URL)
+    FetchContent_Declare(oidn
+        URL https://github.com/RenderKit/oidn/releases/download/v${GRAM_OIDN_VERSION}/${GRAM_OIDN_URL}
+        URL_HASH SHA256=${GRAM_OIDN_HASH}
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    )
+    FetchContent_MakeAvailable(oidn)   # no CMakeLists.txt in the package: only downloaded and unpacked
+    find_package(OpenImageDenoise ${GRAM_OIDN_VERSION} EXACT CONFIG REQUIRED PATHS ${oidn_SOURCE_DIR} NO_DEFAULT_PATH)
+
+    set(v ${GRAM_OIDN_VERSION})
+    if(APPLE)
+        set(oidn_libraries lib/libOpenImageDenoise.2.dylib lib/libOpenImageDenoise_core.${v}.dylib
+            lib/libOpenImageDenoise_device_cpu.${v}.dylib lib/libOpenImageDenoise_device_metal.${v}.dylib
+            lib/libtbb.12.dylib)
+    elseif(WIN32)
+        set(oidn_libraries bin/OpenImageDenoise.dll bin/OpenImageDenoise_core.dll
+            bin/OpenImageDenoise_device_cpu.dll bin/OpenImageDenoise_device_cuda.dll
+            bin/OpenImageDenoise_device_hip.dll bin/tbb12.dll)
+    else()
+        set(oidn_libraries lib/libOpenImageDenoise.so.2 lib/libOpenImageDenoise_core.so.${v}
+            lib/libOpenImageDenoise_device_cpu.so.${v} lib/libOpenImageDenoise_device_cuda.so.${v}
+            lib/libOpenImageDenoise_device_hip.so.${v} lib/libtbb.so.12)
+    endif()
+    foreach(library ${oidn_libraries})
+        get_filename_component(name ${library} NAME)
+        configure_file(${oidn_SOURCE_DIR}/${library} ${CMAKE_BINARY_DIR}/libraries/${name} COPYONLY)
+        list(APPEND GRAM_RUNTIME_LIBRARIES ${CMAKE_BINARY_DIR}/libraries/${name})
+    endforeach()
+endif()
+set_property(GLOBAL PROPERTY GRAM_RUNTIME_LIBRARIES ${GRAM_RUNTIME_LIBRARIES})
+
+# gram_add_runtime_libraries(<target>): called by the module that owns the executable, after
+# add_subdirectory(GramEngine). The engine's shared libraries (GRAM_RUNTIME_LIBRARIES) are looked for next to
+# the executable (the rpath: @executable_path, $ORIGIN; Windows always looks there first), and copied there
+# after a build, for an IDE project's executable (`gram build` copies <build dir>/libraries/ itself).
+function(gram_add_runtime_libraries target)
+    get_property(libraries GLOBAL PROPERTY GRAM_RUNTIME_LIBRARIES)
+    if(NOT libraries)
+        return()
+    endif()
+    if(APPLE)
+        set_property(TARGET ${target} APPEND PROPERTY BUILD_RPATH "@executable_path")
+    elseif(UNIX)
+        set_property(TARGET ${target} APPEND PROPERTY BUILD_RPATH "$ORIGIN")
+    endif()
+    gram_copy_next_to(${target} . ${libraries})
+endfunction()
+
 # --- Gram Engine ---
 add_library(GramRenderer STATIC
     src/Gram/Renderer/BenchmarkRecorder.cpp
@@ -77,6 +157,10 @@ target_include_directories(GramRenderer PUBLIC include)
 target_include_directories(GramRenderer PRIVATE ${Stb_INCLUDE_DIR})
 target_compile_definitions(GramRenderer PUBLIC ${GRAM_VULKAN_HPP_DEFINITIONS} ${GRAM_CONFIG_DEFINITIONS})
 target_link_libraries(GramRenderer PUBLIC glfw Vulkan::Vulkan glm::glm imgui::imgui spdlog::spdlog)
+if(GRAM_OIDN_URL)
+    target_link_libraries(GramRenderer PUBLIC OpenImageDenoise)
+    target_compile_definitions(GramRenderer PUBLIC GRAM_OIDN_ENABLED)
+endif()
 target_precompile_headers(GramRenderer PUBLIC include/Gram/Renderer/Common.hpp)
 
 add_library(GramScripting STATIC

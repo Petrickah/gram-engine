@@ -140,6 +140,18 @@ fn copies_textures_next_to_the_executable() {
 }
 
 #[test]
+fn copies_runtime_libraries_next_to_the_executable_itself() {
+    // <build dir>/libraries/ holds shared libraries the executable loads: they land beside it, not in a folder.
+    let project = Sandbox::project("demo", &["--lang", "cmake"]);
+    let cmakelists = project.read("main/CMakeLists.txt");
+    project.write("main/CMakeLists.txt", &format!("{cmakelists}\nfile(WRITE ${{CMAKE_BINARY_DIR}}/libraries/libdenoise.so.2 \"code\")\n"));
+
+    project.gram(&["build"]).succeeds();
+
+    assert_eq!(project.read(&format!("build/demo/{}/debug/libdenoise.so.2", host())), "code");
+}
+
+#[test]
 fn builds_a_cargo_workspace_member() {
     // A workspace builds into *its* target/ directory and names the binary after the package,
     // not after the gram module. gram asks cargo where the binary is instead of guessing.

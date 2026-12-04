@@ -21,6 +21,9 @@ target_precompile_headers(Runtime PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../Gram
 
 # Every shader has a .pass.ron, so gram lists them all in Content/Shaders.generated.cmake (written by
 # `gram build` before CMake runs).
+# The engine's shared libraries (OpenImageDenoise and its devices, where the platform has it) next to the executable.
+gram_add_runtime_libraries(Runtime)
+
 include(${CMAKE_CURRENT_SOURCE_DIR}/../Content/Shaders.generated.cmake)
 gram_add_content_shaders(Runtime)
 

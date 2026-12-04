@@ -204,6 +204,20 @@ impl ModuleBackend for CMake {
                 }
             }
         }
+
+        // Shared libraries the executable loads (GramEngine's OpenImageDenoise and its devices), from
+        // <build dir>/libraries/: next to the executable itself, not in a folder, where the loader looks
+        // (Windows' DLL search, the @executable_path / $ORIGIN rpath). Replaced like the artifacts: the
+        // running game may have them loaded.
+        let libraries = Path::new(build_dir).join("libraries");
+        if libraries.is_dir() {
+            for entry in fs::read_dir(&libraries)? {
+                let entry = entry?;
+                if entry.file_type()?.is_file() {
+                    replace_file(&entry.path(), &out_dir.join(entry.file_name()))?;
+                }
+            }
+        }
         Ok(())
     }
     
