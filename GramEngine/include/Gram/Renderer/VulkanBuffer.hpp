@@ -90,7 +90,18 @@ public:
             , m_Device(other.m_Device)
             , m_Data(std::exchange(other.m_Data, nullptr))
         { }
-    
+        Mapping& operator=(Mapping&& other) noexcept
+        {
+            if (this == &other) return *this;
+            if (m_Data) m_Device.unmapMemory(m_Memory);
+            m_Stride = other.m_Stride;
+            m_Count  = other.m_Count;
+            m_Memory = other.m_Memory;
+            m_Device = other.m_Device;
+            m_Data   = std::exchange(other.m_Data, nullptr);
+            return *this;
+        }
+
         // Kept alive while using this mapping: per-frame data is manipulated through Read/Write.
         ~Mapping() { if (m_Data) m_Device.unmapMemory(m_Memory); }
         Mapping(vk::Device device, vk::DeviceMemory memory, vk::DeviceSize offset, vk::DeviceSize count, vk::DeviceSize size)
@@ -106,6 +117,9 @@ public:
 
     public:
         bool IsValid() const { return m_Data != nullptr && m_Stride > 0; }
+        // The mapped memory itself, for a mapping kept alive to be read or written in place (a library that takes a
+        // pointer, as OpenImageDenoise does); nullptr when not mapped.
+        Object* Data() const { return m_Data; }
 
         const Object* Write(const Object* srcData, vk::DeviceSize offset, vk::DeviceSize count) requires (Mode == Access::Write)
         {

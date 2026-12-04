@@ -13,6 +13,7 @@
 #include "Passes.generated.hpp"
 #include "PostProcessPass.hpp"
 #include "RayTracePass.hpp"
+#include "DenoisePass.hpp"
 // #include "TrianglePass.hpp"
 
 #include <array>
@@ -174,7 +175,7 @@ private:
 #endif // #ifdef GRAM_IMGUI_ENABLED
 
         const Gram::VulkanShader accumulate = Gram::VulkanShader::Graphics(spec.m_Workspace, AccumulateParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
-        auto& accumulatePass = m_VulkanRenderer->AddPass<PostProcessPass<AccumulateParams>>(device, accumulate, std::vector { rayTracePass.GetOutput() }, vk::Format::eR32G32B32A32Sfloat, [this, &state = m_Accumulation, &rayTracePass](const PostProcessPass<AccumulateParams>::Context& ctx)
+        auto& accumulatePass = m_VulkanRenderer->AddPass<PostProcessPass<AccumulateParams>>(device, accumulate, std::vector { rayTracePass.GetOutputColor() }, vk::Format::eR32G32B32A32Sfloat, [this, &state = m_Accumulation, &rayTracePass](const PostProcessPass<AccumulateParams>::Context& ctx)
         {
             if (state.Reset || ctx.OutputRecreated || rayTracePass.ConsumeSceneChanged()) { state.FrameCount = 0; state.Reset = false; m_AccumulatedSamples = 0; }
             m_AccumulatedSamples += rayTracePass.GetSamplesPerFrame();   // this frame's, averaged in by this pass
@@ -200,10 +201,18 @@ private:
             }
         }
 
+        // The accumulated color, denoised where OpenImageDenoise is linked (not with mingw), else as it is.
+        std::shared_ptr<Gram::VulkanRenderTarget> clean = accumulatePass.GetOutput();
+#ifdef GRAM_OIDN_ENABLED
+        DenoisePass& denoisePass = m_VulkanRenderer->AddPass<DenoisePass>(device, std::array { accumulatePass.GetOutput(), rayTracePass.GetOutputAlbedo(), rayTracePass.GetOutputNormal() }, vk::Format::eR32G32B32A32Sfloat);
+        clean = denoisePass.GetOutputColor();
+        GramImGuiOnly(denoisePass.RegisterPanels(m_Editor));
+#endif // #ifdef GRAM_OIDN_ENABLED
+
         // After the accumulation (it blurs the clean image), before Resample (at the depth output's resolution).
         // Set 1: binding 0 = the accumulated color, binding 1 = the ray tracer's depth (metres along the camera's axis).
         const Gram::VulkanShader dof = Gram::VulkanShader::Graphics(spec.m_Workspace, DepthOfFieldParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
-        auto& dofPass = m_VulkanRenderer->AddPass<PostProcessPass<DepthOfFieldParams>>(device, dof, std::vector { accumulatePass.GetOutput(), rayTracePass.GetOutputDepth() }, vk::Format::eR32G32B32A32Sfloat, [&rayTracePass](const PostProcessPass<DepthOfFieldParams>::Context& ctx)
+        auto& dofPass = m_VulkanRenderer->AddPass<PostProcessPass<DepthOfFieldParams>>(device, dof, std::vector { clean, rayTracePass.GetOutputDepth() }, vk::Format::eR32G32B32A32Sfloat, [&rayTracePass](const PostProcessPass<DepthOfFieldParams>::Context& ctx)
         {
             const CameraControls& c = rayTracePass.GetCameraControls();
 

@@ -71,8 +71,10 @@ public:
 public:
     bool PackScene();
 
-    std::shared_ptr<Gram::VulkanRenderTarget>& GetOutput()      { return m_OutputColor;      }
-    std::shared_ptr<Gram::VulkanRenderTarget>& GetOutputDepth() { return m_OutputDepth; }
+    std::shared_ptr<Gram::VulkanRenderTarget>& GetOutputColor()  { return m_OutputColor; }
+    std::shared_ptr<Gram::VulkanRenderTarget>& GetOutputDepth()  { return m_OutputDepth; }
+    std::shared_ptr<Gram::VulkanRenderTarget>& GetOutputAlbedo() { return m_OutputAlbedo; }
+    std::shared_ptr<Gram::VulkanRenderTarget>& GetOutputNormal() { return m_OutputNormal; }
     // The lens's settings, for the depth of field post-process (the same camera, simulated afterwards).
     const CameraControls& GetCameraControls() const { return m_CameraControls; }
     void SetCameraControls(const CameraControls& camera) { m_CameraControls = camera; m_SceneChanged = true; }   // a scene's own camera
