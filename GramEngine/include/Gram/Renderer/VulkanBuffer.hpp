@@ -170,21 +170,35 @@ public:
 
     static VulkanBuffer Create(VulkanDevice& device, vk::DeviceSize size, vk::MemoryPropertyFlags properties, vk::BufferUsageFlags usage);
 
+#ifdef GRAM_PLATFORM_WINDOWS
+    // Device-local memory another API can import (OpenImageDenoise on CUDA): a dedicated allocation, exportable as an
+    // opaque NT handle. Needs VK_KHR_external_memory_win32 enabled (VulkanDevice::IsExtensionEnabled); invalid otherwise.
+    static VulkanBuffer CreateExported(VulkanDevice& device, vk::DeviceSize size, vk::BufferUsageFlags usage);
+
+    // A new NT handle to the memory, closed when the last copy of the pointer goes (an importer that doesn't take
+    // ownership, as OpenImageDenoise and CUDA don't, can let it go right after importing); nullptr on failure.
+    std::shared_ptr<void> ExportWin32Handle() const;
+#endif // #ifdef GRAM_PLATFORM_WINDOWS
+
     VulkanBuffer() = default;
 
 private:
-    VulkanBuffer(VulkanDevice& device, vk::DeviceSize size, vk::UniqueBuffer buffer, vk::UniqueDeviceMemory memory, vk::MemoryPropertyFlags properties = {}, vk::BufferUsageFlags usage = {})
+    VulkanBuffer(VulkanDevice& device, vk::DeviceSize size, vk::UniqueBuffer buffer, vk::UniqueDeviceMemory memory, vk::MemoryPropertyFlags properties = {}, vk::BufferUsageFlags usage = {}, vk::DeviceSize allocationSize = 0)
         : m_Device(static_cast<vk::Device>(device.GetLogicalDevice()))
         , m_Memory(std::move(memory))
         , m_Buffer(std::move(buffer))
         , m_Properties(properties)
         , m_Usage(usage)
         , m_Size(size)
+        , m_AllocationSize(allocationSize)
     {}
 
 public:
+    inline bool                 IsValid() const { return static_cast<bool>(m_Buffer) && static_cast<bool>(m_Memory); }
     inline const vk::Buffer&    Get()     const { return *m_Buffer; }
     inline       vk::DeviceSize GetSize() const { return  m_Size;   }
+    // The memory's size, which may be larger than the buffer's (alignment): what an importer of the memory is given.
+    inline       vk::DeviceSize GetAllocationSize() const { return m_AllocationSize; }
 
     inline void Send(vk::CommandBuffer cmd, std::function<void(vk::CommandBuffer, VulkanBuffer& buffer)> callback)
     {
@@ -206,6 +220,7 @@ private:
     vk::MemoryPropertyFlags  m_Properties    = {};
     vk::BufferUsageFlags     m_Usage         = {};
     vk::DeviceSize           m_Size          = {};
+    vk::DeviceSize           m_AllocationSize = {};
 };
 
 GRAM_NAMESPACE_END

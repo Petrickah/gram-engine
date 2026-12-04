@@ -46,6 +46,12 @@
 #endif // #ifndef GRAM_PLATFORM_LINUX
 #endif // #if defined(__linux__) && !defined(__ANDROID__)
 
+#ifdef _WIN32
+#ifndef GRAM_PLATFORM_WINDOWS
+#define GRAM_PLATFORM_WINDOWS
+#endif // #ifndef GRAM_PLATFORM_WINDOWS
+#endif // #ifdef _WIN32
+
 // Variadic so the argument may carry its own trailing comma, which an initializer list
 // needs to disappear with it: { "a", GramAppleOnly("b",) }
 #ifdef GRAM_PLATFORM_APPLE

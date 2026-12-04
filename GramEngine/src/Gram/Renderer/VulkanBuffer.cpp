@@ -1,6 +1,19 @@
 #include "Gram/Renderer/Common.hpp"
 #include "Gram/Renderer/VulkanBuffer.hpp"
 
+#ifdef GRAM_PLATFORM_WINDOWS
+    #ifndef NOMINMAX
+    #define NOMINMAX
+    #endif
+    #ifndef WIN32_LEAN_AND_MEAN
+    #define WIN32_LEAN_AND_MEAN
+    #endif
+    #include <windows.h>
+    // vulkan.hpp is included without VK_USE_PLATFORM_WIN32_KHR (it would pull <windows.h> into every file): the
+    // Win32 part of the C API, for this file only.
+    #include <vulkan/vulkan_win32.h>
+#endif // #ifdef GRAM_PLATFORM_WINDOWS
+
 #ifdef GRAM_VULKAN_RENDERER
 GRAM_NAMESPACE_BEGIN
 
@@ -30,9 +43,69 @@ VulkanBuffer VulkanBuffer::Create(VulkanDevice &device, vk::DeviceSize size, vk:
     GramVulkanCheck_(memory.result, "error allocating the buffer memory", return VulkanBuffer());
     GramVulkanCheck_(logicalDevice.bindBufferMemory(*buffer.value, *memory.value, 0), "error binding the buffer memory", return VulkanBuffer());
 
-    return VulkanBuffer(device, size, std::move(buffer.value), std::move(memory.value), properties, usage);
+    return VulkanBuffer(device, size, std::move(buffer.value), std::move(memory.value), properties, usage, memRequirements.size);
 }
+
+#ifdef GRAM_PLATFORM_WINDOWS
+VulkanBuffer VulkanBuffer::CreateExported(VulkanDevice& device, vk::DeviceSize size, vk::BufferUsageFlags usage)
+{
+    GramCheck_(device.IsExtensionEnabled("VK_KHR_external_memory_win32"), return VulkanBuffer(), "VulkanBuffer::CreateExported: VK_KHR_external_memory_win32 isn't enabled");
+
+    constexpr vk::ExternalMemoryHandleTypeFlags handleType = vk::ExternalMemoryHandleTypeFlagBits::eOpaqueWin32;
+    vk::Device logicalDevice = static_cast<vk::Device>(device.GetLogicalDevice());
+
+    // The buffer declares the handle type it will be exported with, before its memory requirements are asked.
+    const vk::ExternalMemoryBufferCreateInfo externalInfo { .handleTypes = handleType };
+    const vk::BufferCreateInfo bufferInfo {
+        .pNext       = &externalInfo,
+        .size        = size,
+        .usage       = usage,
+        .sharingMode = vk::SharingMode::eExclusive
+    };
+    auto buffer = logicalDevice.createBufferUnique(bufferInfo);
+    GramVulkanCheck_(buffer.result, "error creating the exported buffer", return VulkanBuffer());
+
+    const vk::MemoryRequirements requirements = logicalDevice.getBufferMemoryRequirements(*buffer.value);
+    const vk::MemoryPropertyFlags properties  = vk::MemoryPropertyFlagBits::eDeviceLocal;
+    auto memoryType = device.FindMemoryType(requirements.memoryTypeBits, properties);
+    GramCheck_(memoryType.has_value(), return VulkanBuffer(), "error reading the exported buffer's memory type");
+
+    // Dedicated: the memory holds this buffer alone, which the importer is told (OIDN's Dedicated flag, CUDA's
+    // cudaExternalMemoryDedicated) and which NVIDIA's driver prefers for exported memory.
+    const vk::MemoryDedicatedAllocateInfo dedicatedInfo { .buffer = *buffer.value };
+    const vk::ExportMemoryAllocateInfo    exportInfo    { .pNext = &dedicatedInfo, .handleTypes = handleType };
+    const vk::MemoryAllocateInfo          allocateInfo  {
+        .pNext           = &exportInfo,
+        .allocationSize  = requirements.size,
+        .memoryTypeIndex = *memoryType
+    };
+    auto memory = logicalDevice.allocateMemoryUnique(allocateInfo);
+    GramVulkanCheck_(memory.result, "error allocating the exported buffer's memory", return VulkanBuffer());
+    GramVulkanCheck_(logicalDevice.bindBufferMemory(*buffer.value, *memory.value, 0), "error binding the exported buffer's memory", return VulkanBuffer());
+
+    return VulkanBuffer(device, size, std::move(buffer.value), std::move(memory.value), properties, usage, requirements.size);
+}
+
+std::shared_ptr<void> VulkanBuffer::ExportWin32Handle() const
+{
+    if (!IsValid()) return nullptr;
+
+    // An extension function: the loader doesn't export it, so it's looked up on the device.
+    const auto getHandle = reinterpret_cast<PFN_vkGetMemoryWin32HandleKHR>(vkGetDeviceProcAddr(static_cast<VkDevice>(m_Device), "vkGetMemoryWin32HandleKHR"));
+    GramCheck_(getHandle != nullptr, return nullptr, "VulkanBuffer::ExportWin32Handle: vkGetMemoryWin32HandleKHR not found (is VK_KHR_external_memory_win32 enabled?)");
+
+    const VkMemoryGetWin32HandleInfoKHR info {
+        .sType      = VK_STRUCTURE_TYPE_MEMORY_GET_WIN32_HANDLE_INFO_KHR,
+        .memory     = static_cast<VkDeviceMemory>(*m_Memory),
+        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT,
+    };
+    HANDLE handle = nullptr;
+    GramVulkanCheck_(static_cast<vk::Result>(getHandle(static_cast<VkDevice>(m_Device), &info, &handle)), "error exporting the buffer's memory", return nullptr);
+
+    // An opaque Win32 handle is a real NT handle: the exporter owns it and closes it.
+    return std::shared_ptr<void>(handle, [](void* h) { if (h) CloseHandle(h); });
+}
+#endif // #ifdef GRAM_PLATFORM_WINDOWS
 
 GRAM_NAMESPACE_END
 #endif // #ifdef GRAM_VULKAN_RENDERER
-

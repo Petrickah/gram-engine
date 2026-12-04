@@ -51,6 +51,14 @@ struct VulkanRendererSpecification
     std::vector<const char*> GetDeviceExtensions() const { return ToCStrings(m_DeviceExtensions); }
     std::vector<const char*> GetValidationLayers() const { return ToCStrings(m_ValidationLayers); }
 
+    // Enabled when the chosen device offers them, never a reason to reject one: VulkanDevice::IsExtensionEnabled.
+    // External memory: buffers another API imports (OpenImageDenoise on CUDA, VulkanBuffer::CreateExported).
+    std::vector<const char*> m_OptionalDeviceExtensions = {
+#ifdef GRAM_PLATFORM_WINDOWS
+        "VK_KHR_external_memory_win32",
+#endif // #ifdef GRAM_PLATFORM_WINDOWS
+    };
+
 private:
     std::vector<const char*> m_RequiredExtensionsLayers = { GramAppleOnly("VK_KHR_portability_enumeration",) "VK_EXT_debug_utils" };
     std::vector<const char*> m_RequiredDeviceExtensions = { "VK_KHR_swapchain" };

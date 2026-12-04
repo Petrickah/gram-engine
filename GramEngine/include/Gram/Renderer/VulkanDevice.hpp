@@ -40,6 +40,11 @@ public:
     float    GetTimestampPeriod()    const { return m_TimestampPeriod; }      // nanoseconds per tick: limits.timestampPeriod
     uint32_t GetTimestampValidBits() const { return m_TimestampValidBits; }   // the graphics queue family's; 0 = no timestamps
 
+    // Whether an extension was enabled on the logical device: a required one, or an optional one the device offered.
+    bool IsExtensionEnabled(std::string_view name) const;
+    // The device's UUID (VkPhysicalDeviceIDProperties), the same one CUDA and OpenImageDenoise report for this GPU.
+    std::array<uint8_t, VK_UUID_SIZE> GetDeviceUUID() const;
+
     VkDevice GetLogicalDevice() const  { return static_cast<VkDevice>(m_VkDevice); }
     VkPhysicalDevice GetPhysicalDevice() const { return static_cast<VkPhysicalDevice>(m_VkPhysicalDevice); }
 
@@ -54,7 +59,8 @@ private:
     vk::Instance m_VkInstance;
     vk::SurfaceKHR m_VkSurface;
 
-    std::vector<std::string> m_DeviceExtensions;
+    std::vector<std::string> m_DeviceExtensions;    // offered by the chosen device
+    std::vector<std::string> m_EnabledExtensions;   // enabled on the logical device
     std::vector<vk::DeviceQueueCreateInfo> m_QueueCreateInfos;
     
     vk::Device m_VkDevice;

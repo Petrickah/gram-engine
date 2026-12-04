@@ -406,6 +406,14 @@ bool VulkanDevice::CreateLogicalDevice(const VulkanRendererSpecification* render
         return false;
     }
 
+    // The optional ones the device offers (m_DeviceExtensions: the chosen device's list).
+    for (const char* optional : rendererSpec->m_OptionalDeviceExtensions)
+    {
+        const bool offered = std::find(m_DeviceExtensions.begin(), m_DeviceExtensions.end(), optional) != m_DeviceExtensions.end();
+        if (offered) deviceExtensions.push_back(optional);
+        if (rendererSpec->m_DisplayDebug) GramVulkanInfo("optional device extension {}: {}", optional, offered ? "enabled" : "not offered");
+    }
+
 #ifdef GRAM_GEOMETRY_SHADERS
     m_DeviceFeatures.geometryShader = VK_TRUE;
 #endif
@@ -430,8 +438,26 @@ bool VulkanDevice::CreateLogicalDevice(const VulkanRendererSpecification* render
     };
 
     GramVulkanCheck(m_VkPhysicalDevice.createDevice(&deviceCreateInfo, nullptr, &m_VkDevice), "failed to create logical device");
-    
+
+    m_EnabledExtensions.assign(deviceExtensions.begin(), deviceExtensions.end());
     return true;
+}
+
+bool VulkanDevice::IsExtensionEnabled(std::string_view name) const
+{
+    return std::find(m_EnabledExtensions.begin(), m_EnabledExtensions.end(), name) != m_EnabledExtensions.end();
+}
+
+std::array<uint8_t, VK_UUID_SIZE> VulkanDevice::GetDeviceUUID() const
+{
+    std::array<uint8_t, VK_UUID_SIZE> uuid {};
+    if (!m_VkPhysicalDevice) return uuid;
+
+    vk::PhysicalDeviceIDProperties ids {};
+    vk::PhysicalDeviceProperties2  properties { .pNext = &ids };
+    m_VkPhysicalDevice.getProperties2(&properties);
+    std::copy(ids.deviceUUID.begin(), ids.deviceUUID.end(), uuid.begin());
+    return uuid;
 }
 
 GRAM_NAMESPACE_END
