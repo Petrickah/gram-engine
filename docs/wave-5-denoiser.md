@@ -91,7 +91,7 @@ At 1 sample an edge pixel is either object or background, never a mix: the denoi
 
 The cone (`Red`, `Pr 0.2`) is rough glass by the 0.1 threshold, so its guide is plain white and its inside stays blotchy, even at 32 samples. Rough glass with 12 transmission bounces is very noisy at low sample counts; Blender's OIDN shows the same at 32.
 
-Captures (git-ignored, on the Mac): `build/gram-engine/macos/release/benchmarks/2026-12-04_17-04-30_capture.png` (32 spp) and `2026-12-04_17-06-27_capture.png` (1 spp), pixel-centre guides; `screenshots/2026-12-04_15-36-36.png` / `15-36-49.png` (1 / 32 spp, color's rays, `cleanAux` on) and `15-41-36.png` / `15-41-46.png` (the same with it off). The screenshots' names are in UTC (17:36 local).
+Captures (git-ignored, on the Mac): `build/gram-engine/macos/release/benchmarks/5.2a-denoiser/2026-12-04_17-04-30_capture.png` (32 spp) and `2026-12-04_17-06-27_capture.png` (1 spp), pixel-centre guides; `screenshots/2026-12-04_15-36-36.png` / `15-36-49.png` (1 / 32 spp, color's rays, `cleanAux` on) and `15-41-36.png` / `15-41-46.png` (the same with it off). The screenshots' names are in UTC (17:36 local).
 
 ## The cost
 
@@ -219,7 +219,7 @@ Planned through MoltenVK's `VK_EXT_metal_objects`, done instead with `VK_EXT_ext
 - **The same GPU.** OIDN's Metal device has no UUID (and MoltenVK's and KosmicKrisp's differ), so `IsSameGpu` falls back to a Metal device with Vulkan's device name ("Apple M4 Pro"). The import needs OIDN on Metal; the CPU device falls back to host memory.
 - **First run** (Debug, `GRAM_CAPTURE` at 16 samples): `the images stay on the GPU`, no OIDN or validation error, a clean denoised capture. OIDN accepted MoltenVK's buffers (its doc asks for shared or private storage with hazard tracking).
 
-Measured (user, 2026-12-04, `build/gram-engine/macos/release/benchmarks/2026-12-04_19-47-41` … `19-48-30`): M4 Pro, MoltenVK, Release, `random-objects`, 1920x1080 pinned, 1 sample, Accumulate off, OIDN on Metal, **balanced**, async, noisy aux, 3 s each, one session; each pair differs only in the *Shared memory* checkbox (the last recording's note says "no shared memory", copied from the one before; its `denoiser` setting says shared).
+Measured (user, 2026-12-04, `build/gram-engine/macos/release/benchmarks/5.2e-shared-memory/`, its `comparison.png`; next to the folders `full-hd-denoiser.png` puts 5.2a's no-denoise and fast runs beside these, `fsr-50-denoiser.png` the 50% pair): M4 Pro, MoltenVK, Release, `random-objects`, 1920x1080 pinned, 1 sample, Accumulate off, OIDN on Metal, **balanced**, async, noisy aux, 3 s each, one session; each pair differs only in the *Shared memory* checkbox (the last recording's note says "no shared memory", copied from the one before; its `denoiser` setting says shared).
 
 | Render scale | Host memory | Shared memory | Saved | Passes sum (shared) | Outside the profiler (shared) |
 |---|---|---|---|---|---|
