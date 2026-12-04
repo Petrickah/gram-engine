@@ -17,7 +17,6 @@ namespace Gram { class MeshStore; }
 // so the two renders can be compared as they are. From Blender (Z up) to here (Y up, the OBJ export's axes):
 // position (x, y, z) -> (x, z, -y), pitch = rotation X - 90, yaw = -rotation Z, and FovY from the focal length
 // on Blender's 36 mm wide sensor: 2 atan(18 / focal * 9/16) for 16:9 (50 mm -> ~23 degrees).
-// GenerateBookScene sets the book's own camera.
 struct CameraControls
 {
     glm::vec3 Position       = { -12.0f, 6.5f, 12.5f };   // Blender: (-12, -12.5, 6.5)
@@ -58,7 +57,6 @@ class RayTracePass : public Gram::VulkanShaderPass<RayTracerParams>
 public:
     RayTracePass(const SkySetup& sky, Gram::VulkanDevice& device, const Gram::VulkanShader& shader, Gram::World& world, Gram::MeshStore& store, const std::shared_ptr<Gram::VulkanRenderTarget>& target);
     
-    void GenerateBookScene();
 
 #ifdef GRAM_IMGUI_ENABLED
     void DrawRayTracerUI();

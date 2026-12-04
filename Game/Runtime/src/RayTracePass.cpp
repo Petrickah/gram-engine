@@ -16,7 +16,6 @@
 #include <filesystem>
 #include <imgui.h>
 #include <numbers>
-#include <random>
 #include <utility>
 #include <vector>
 
@@ -80,58 +79,6 @@ RayTracePass::RayTracePass(const SkySetup& sky, Gram::VulkanDevice& device, cons
 
     // A binary tree over N spheres has at most 2N - 1 nodes.
     CreateBuffer<BVHNode>     (device, RayTracerParams::NodesBinding,     2 * (m_SphereCount + m_TriangleCount)); 
-}
-
-// The book's final scene (ch. 14): a ground, a 22×22 grid of small random spheres, three big ones.
-void RayTracePass::GenerateBookScene()
-{
-    // Two passes: destroying inside Each would move the storage being walked.
-    std::vector<Gram::ObjectID> old;
-    m_World.Each<Gram::Sphere>([&](Gram::ObjectID entity, Gram::Sphere&) { old.push_back(entity); });
-    for (const Gram::ObjectID& entity : old) m_World.DestroyEntity(entity);
-
-    std::mt19937 rng(1337);   // fixed seed: the same scene every time
-    auto random = [&](float lo = 0.0f, float hi = 1.0f) { return std::uniform_real_distribution<float>(lo, hi)(rng); };
-    auto randomColor = [&](float lo = 0.0f, float hi = 1.0f) { return glm::vec3(random(lo, hi), random(lo, hi), random(lo, hi)); };
-
-    auto add = [&](glm::vec3 position, float radius, Gram::Material material)
-    {
-        Gram::ObjectID entity = m_World.CreateEntity();
-        m_World.Add<Gram::Material>(entity, material);
-        m_World.Add<Gram::Sphere>(entity, {
-            .Center      = position, 
-            .Radius      = radius, 
-            .InnerRadius = 0.0f
-        });
-    };
-
-    add({ 0.0f, -1000.0f, 0.0f }, 1000.0f, Gram::Material { .Albedo = glm::vec3(0.5f) });
-
-    for (int a = -11; a < 11; a++)
-    {
-        for (int b = -11; b < 11; b++)
-        {
-            const float     choose = random();
-            const glm::vec3 center(a + 0.9f * random(), 0.2f, b + 0.9f * random());
-            if (glm::length(center - glm::vec3(4.0f, 0.2f, 0.0f)) <= 0.9f) continue;   // room for the big metal one
-
-            if      (choose < 0.80f) add(center, 0.2f, Gram::Material { .Albedo = randomColor() * randomColor() });
-            else if (choose < 0.95f) add(center, 0.2f, Gram::Material { .Albedo = randomColor(0.5f, 1.0f), .Metallic = 1, .Roughness = std::sqrt(random(0.0f, 0.5f)) });
-            else                     add(center, 0.2f, Gram::Material { .Albedo = glm::vec3(1.0f), .Transmission = 1.0f, .Ior = 1.5f });
-        }
-    }
-
-    add({  0.0f, 1.0f, 0.0f }, 1.0f, Gram::Material { .Albedo = glm::vec3(1.0f), .Transmission = 1.0f, .Ior = 1.5f });
-    add({ -4.0f, 1.0f, 0.0f }, 1.0f, Gram::Material { .Albedo = { 0.4f, 0.2f, 0.1f } });
-    add({  4.0f, 1.0f, 0.0f }, 1.0f, Gram::Material { .Albedo = { 0.7f, 0.6f, 0.5f }, .Metallic = 1, .Roughness = 0.0f });
-
-    // The book's camera: from (13, 2, 3) looking at the origin, vfov 20°, focused at 10.
-    const glm::vec3 forward = glm::normalize(glm::vec3(0.0f) - glm::vec3(13.0f, 2.0f, 3.0f));
-    m_CameraControls.Position      = { 13.0f, 2.0f, 3.0f };
-    m_CameraControls.Pitch         = glm::degrees(std::asin(forward.y));              // inversul formulei din Record
-    m_CameraControls.Yaw           = glm::degrees(std::atan2(forward.x, -forward.z));
-    m_CameraControls.FovY          = 20.0f;
-    m_CameraControls.FocusDistance = 10.0f;
 }
 
 // The GPU's copy of the scene, rebuilt from the World every frame: one material per sphere, in the
@@ -576,12 +523,6 @@ void RayTracePass::DrawRayTracerUI()
         });
     }
     ImGui::EndDisabled();
-    ImGui::SameLine();
-
-    if (ImGui::Button("Generate Scene"))
-    {
-        GenerateBookScene(); changed = true;
-    }
 
     // What makes a frame expensive: pixels (the render scale squared: 50% is a quarter of the screen's pixels,
     // 200% is SSAA 2x, four times as many), rays per pixel

@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <imgui.h>
 #include <memory>
+#include <random>
 #include <vector>
 
 static Gram::Material ToMaterialComponent(const Gram::MeshStore::Material& material)
@@ -74,7 +75,58 @@ static void PopulateFurnace(Gram::World& world)
     }
 }
 
-static const std::array<SceneSetup, 4> s_Scenes
+// The final scene of Ray Tracing in One Weekend (ch. 14): a ground, a 22x22 grid of small random spheres (diffuse,
+// metal or glass), three big ones. A fixed seed: the same scene every time.
+static void PopulateBook(Gram::World& world)
+{
+    std::mt19937 rng(1337);
+    auto random      = [&](float lo = 0.0f, float hi = 1.0f) { return std::uniform_real_distribution<float>(lo, hi)(rng); };
+    auto randomColor = [&](float lo = 0.0f, float hi = 1.0f) { return glm::vec3(random(lo, hi), random(lo, hi), random(lo, hi)); };
+
+    const auto add = [&](glm::vec3 center, float radius, Gram::Material material)
+    {
+        const Gram::ObjectID entity = world.CreateEntity();
+        world.Add<Gram::Sphere>(entity, { .Center = center, .Radius = radius });
+        world.Add<Gram::Material>(entity, material);
+    };
+
+    add({ 0.0f, -1000.0f, 0.0f }, 1000.0f, Gram::Material { .Albedo = glm::vec3(0.5f) });
+
+    for (int a = -11; a < 11; a++)
+    {
+        for (int b = -11; b < 11; b++)
+        {
+            const float     choose = random();
+            const glm::vec3 center(a + 0.9f * random(), 0.2f, b + 0.9f * random());
+            if (glm::length(center - glm::vec3(4.0f, 0.2f, 0.0f)) <= 0.9f) continue;   // room for the big metal one
+
+            if      (choose < 0.80f) add(center, 0.2f, Gram::Material { .Albedo = randomColor() * randomColor() });
+            else if (choose < 0.95f) add(center, 0.2f, Gram::Material { .Albedo = randomColor(0.5f, 1.0f), .Metallic = 1.0f, .Roughness = std::sqrt(random(0.0f, 0.5f)) });
+            else                     add(center, 0.2f, Gram::Material { .Albedo = glm::vec3(1.0f), .Transmission = 1.0f, .Ior = 1.5f });
+        }
+    }
+
+    add({  0.0f, 1.0f, 0.0f }, 1.0f, Gram::Material { .Albedo = glm::vec3(1.0f), .Transmission = 1.0f, .Ior = 1.5f });
+    add({ -4.0f, 1.0f, 0.0f }, 1.0f, Gram::Material { .Albedo = { 0.4f, 0.2f, 0.1f } });
+    add({  4.0f, 1.0f, 0.0f }, 1.0f, Gram::Material { .Albedo = { 0.7f, 0.6f, 0.5f }, .Metallic = 1.0f, .Roughness = 0.0f });
+}
+
+// The book's camera: from (13, 2, 3) looking at the origin, vfov 20 degrees, focused at 10. Pitch and yaw are the
+// inverse of how RayTracePass::Fill turns them into the forward vector.
+static CameraControls BookCamera()
+{
+    const glm::vec3 position(13.0f, 2.0f, 3.0f);
+    const glm::vec3 forward = glm::normalize(glm::vec3(0.0f) - position);
+    return CameraControls {
+        .Position      = position,
+        .Yaw           = glm::degrees(std::atan2(forward.x, -forward.z)),
+        .Pitch         = glm::degrees(std::asin(forward.y)),
+        .FovY          = 20.0f,
+        .FocusDistance = 10.0f,
+    };
+}
+
+static const std::array<SceneSetup, 5> s_Scenes
 {
     // Lit by its HDR sky alone (its three point lights are disabled for rendering in the .blend); its sun becomes a light.
     SceneSetup { .Name = "random-objects", .Camera = {}, .Sky = { .Hdr = "textures/autumn_field_puresky_4k.hdr" } },
@@ -89,6 +141,9 @@ static const std::array<SceneSetup, 4> s_Scenes
     SceneSetup { .Name = "furnace",
                  .Camera = { .Position = { 0.0f, 0.0f, 12.0f }, .Yaw = 0.0f, .Pitch = 0.0f, .FovY = 35.0f, .FStop = 22.0f, .FocusDistance = 12.0f },
                  .Sky = { .Color = glm::vec3(1.0f) }, .FromFile = false, .Populate = PopulateFurnace },
+    // Spheres only, under random-objects' sky (the book's is a blue-white gradient; the HDR's sun lights it better).
+    SceneSetup { .Name = "book", .Camera = BookCamera(), .Sky = { .Hdr = "textures/autumn_field_puresky_4k.hdr" },
+                 .FromFile = false, .Populate = PopulateBook },
 };
 
 // The scene's name from the command line (`gram run -- --scene furnace`), set by CreateApplication before the
@@ -170,8 +225,6 @@ private:
 #ifdef GRAM_IMGUI_ENABLED
         rayTracePass.RegisterPanels(m_Editor);
         m_VulkanRenderer->SetBenchmarkSettings([&rayTracePass](Gram::BenchmarkRecorder::Settings& settings) { rayTracePass.AppendBenchmarkSettings(settings); });
-#else
-        rayTracePass.GenerateBookScene();
 #endif // #ifdef GRAM_IMGUI_ENABLED
 
         const Gram::VulkanShader accumulate = Gram::VulkanShader::Graphics(spec.m_Workspace, AccumulateParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
