@@ -19,6 +19,7 @@ HERE = Path(__file__).resolve().parent
 OUT = ROOT / "build/release/0.1.0"
 SHARE_MAC = ROOT / "Game/Runtime/build-macos-release/vcpkg_installed/arm64-osx/share"
 SPDLOG = ROOT / "Game/Runtime/build-macos-release/_deps/spdlog-src"
+OIDN_DOC = ROOT / "Game/Runtime/build-macos-release/_deps/oidn-src/doc"   # the same texts in every platform's package
 
 NOTES = {
     "Release": """
@@ -64,7 +65,7 @@ def comment_body(path: Path, start: str, stop: str) -> str:
     return "\n".join(lines)
 
 
-def notices(platform: str, config: str) -> str:
+def notices(platform: str, config: str, folder: Path) -> str:
     sections = [
         ("GLFW (window and input)", (SHARE_MAC / "glfw3/copyright").read_text()),
         ("Dear ImGui (the panels)", (SHARE_MAC / "imgui/copyright").read_text()),
@@ -93,6 +94,18 @@ def notices(platform: str, config: str) -> str:
                              "Copyright The Khronos Group Inc., Valve Corporation, LunarG, Inc.\n"
                              "Licensed under the Apache License, Version 2.0 (the text is under Vulkan-Headers above).\n"
                              "https://github.com/KhronosGroup/Vulkan-ValidationLayers"))
+    # OpenImageDenoise ships only where it was linked (not mingw's Windows build): its libraries next to the game.
+    # Its own notices cover what it bundles (oneTBB, shipped as libtbb; PyTorch, whose code trained its weights).
+    if any(folder.glob("*OpenImageDenoise*")):
+        sections += [
+            ("Intel Open Image Denoise (the denoiser; libOpenImageDenoise*)",
+             "Copyright 2018 Intel Corporation\n"
+             "Licensed under the Apache License, Version 2.0 (the text is under Vulkan-Headers above).\n"
+             "https://github.com/RenderKit/oidn"),
+            ("Open Image Denoise's third-party programs (oneTBB, as libtbb, among them)",
+             (OIDN_DOC / "third-party-programs.txt").read_text(encoding="utf-8", errors="replace")),
+            ("oneTBB's third-party programs", (OIDN_DOC / "third-party-programs-oneTBB.txt").read_text(encoding="utf-8", errors="replace")),
+        ]
     text = "Third-party software in this build of Gram\n==========================================\n"
     for title, body in sections:
         text += f"\n\n{'-' * 78}\n{title}\n{'-' * 78}\n\n{body.strip()}\n"
@@ -128,7 +141,7 @@ def package(platform: str, config: str) -> Path:
         shutil.copy2(layout, folder / "imgui.ini")
     newline = "\r\n" if platform == "windows" else "\n"  # Notepad reads either; CRLF for the Windows ones anyway
     for file, text in (("README.txt", readme(platform, config)),
-                       ("THIRD_PARTY_NOTICES.txt", notices(platform, config)),
+                       ("THIRD_PARTY_NOTICES.txt", notices(platform, config, folder)),
                        ("LICENSE.txt", (ROOT / "LICENSE").read_text())):
         (folder / file).write_bytes(text.replace("\r\n", "\n").replace("\n", newline).encode("utf-8"))
     archive = OUT / f"{name}.zip"
