@@ -236,6 +236,13 @@ private:
             return AccumulateParams { .FrameCount = state.FrameCount++ };
         });
         // For the benchmark: a recording restarts the accumulation and can run until a sample count.
+        // Accumulate disabled (the Profiler panel): every image is one frame's samples, no more, and a capture
+        // waiting on a sample count still gets there.
+        accumulatePass.SetOnBypass([this, &rayTracePass]
+        {
+            m_AccumulatedSamples = rayTracePass.GetSamplesPerFrame();
+            UpdateCapture();
+        });
         m_VulkanRenderer->SetAccumulation({ .Restart = [this] { RestartAccumulation(); }, .Samples = [this] { return m_AccumulatedSamples; } });
 
         // GRAM_CAPTURE="<samples>:<file.png>": a render without the editor's hands, for comparisons. The scene at a
@@ -260,6 +267,11 @@ private:
         DenoisePass& denoisePass = m_VulkanRenderer->AddPass<DenoisePass>(device, std::array { accumulatePass.GetOutput(), rayTracePass.GetOutputAlbedo(), rayTracePass.GetOutputNormal() }, vk::Format::eR32G32B32A32Sfloat);
         clean = denoisePass.GetOutputColor();
         GramImGuiOnly(denoisePass.RegisterPanels(m_Editor));
+        GramImGuiOnly(m_VulkanRenderer->SetBenchmarkSettings([&rayTracePass, &denoisePass](Gram::BenchmarkRecorder::Settings& settings)
+        {
+            rayTracePass.AppendBenchmarkSettings(settings);
+            denoisePass.AppendBenchmarkSettings(settings);
+        }));
 #endif // #ifdef GRAM_OIDN_ENABLED
 
         // After the accumulation (it blurs the clean image), before Resample (at the depth output's resolution).
@@ -369,7 +381,7 @@ private:
         m_AccumulatedSamples = 0;
     }
 
-    // From the accumulation's callback, once per frame, after this frame's samples are counted.
+    // From the accumulation's callback (or its bypass), once per frame, after this frame's samples are counted.
     void UpdateCapture()
     {
         if (!m_Capture) return;

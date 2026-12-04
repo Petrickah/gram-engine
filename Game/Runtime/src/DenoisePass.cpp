@@ -249,6 +249,20 @@ bool DenoisePass::Bypass(vk::CommandBuffer cmd, Gram::VulkanPass::Context ctx)
     return true;
 }
 
+void DenoisePass::AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings& settings) const
+{
+    if (!IsEnabled())
+    {
+        settings.push_back({ "denoiser", "off" });
+        return;
+    }
+    constexpr std::array qualities { oidn::Quality::Fast, oidn::Quality::Balanced, oidn::Quality::High };
+    constexpr std::array qualityNames { "fast", "balanced", "high" };
+    const auto quality = std::find(qualities.begin(), qualities.end(), m_Settings.Quality);
+    settings.push_back({ "denoiser", std::format("OIDN on {}, {}, {}", m_DeviceLabel,
+        quality != qualities.end() ? qualityNames[quality - qualities.begin()] : "default", m_Settings.Async ? "async" : "sync") });
+}
+
 #ifdef GRAM_IMGUI_ENABLED
 void DenoisePass::DrawDenoiserUI()
 {

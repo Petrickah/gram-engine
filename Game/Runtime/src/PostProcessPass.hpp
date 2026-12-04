@@ -31,6 +31,10 @@ public:
 
     std::shared_ptr<Gram::VulkanRenderTarget>& GetOutput() { return m_TargetOutput; }
 
+    // Called once per frame while the pass is disabled, in place of the fill function (which isn't): what a
+    // frame's bookkeeping must still do then (the accumulation's sample count, a capture waiting on it).
+    void SetOnBypass(std::function<void()> onBypass) { m_OnBypass = std::move(onBypass); }
+
     // An intermediate pass: owns its output, which follows the size of the first input.
     PostProcessPass(Gram::VulkanDevice& device, const Gram::VulkanShader& shader, std::vector<std::shared_ptr<Gram::VulkanRenderTarget>> inputs, vk::Format format, FillFunction fill)
         : PostProcessPass(device, shader, inputs, format, inputs.at(0), std::move(fill))
@@ -104,6 +108,7 @@ protected:
     bool Bypass(vk::CommandBuffer cmd, Gram::VulkanPass::Context ctx) override
     {
         if (!OnPrepare(ctx)) return false;   // an output of our own still follows its size
+        if (m_OnBypass) m_OnBypass();
 
         Gram::VulkanImage& output = m_TargetOutput->GetImage();
         m_TargetInputs[0]->GetImage().Blit(cmd, output.GetState());
@@ -149,7 +154,8 @@ protected:
     }
 
 private:
-    FillFunction m_Fill;
+    FillFunction          m_Fill;
+    std::function<void()> m_OnBypass;
 
     std::shared_ptr<Gram::VulkanRenderTarget>              m_TargetOutput;
     std::vector<std::shared_ptr<Gram::VulkanRenderTarget>> m_TargetInputs;

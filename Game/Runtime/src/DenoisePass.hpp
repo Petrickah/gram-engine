@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Gram/Editor/Editor.hpp"
+#include "Gram/Renderer/BenchmarkRecorder.hpp"
 #include "Gram/Renderer/VulkanBuffer.hpp"
 #include "Gram/Renderer/VulkanPass.hpp"
 
@@ -40,6 +41,9 @@ public:
     bool Record(vk::CommandBuffer cmd, Gram::VulkanPass::Context ctx) override;
     bool Bypass(vk::CommandBuffer cmd, Gram::VulkanPass::Context ctx) override;
     const char* GetName() const override { return "Denoise"; }
+
+    // What ran, for a benchmark recording's settings (next to the ray tracer's, VulkanRenderer::SetBenchmarkSettings).
+    void AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings& settings) const;
 
 #ifdef GRAM_IMGUI_ENABLED
     void DrawDenoiserUI();
