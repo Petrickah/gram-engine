@@ -8,8 +8,10 @@ struct Ray
 
 struct HitRecord
 {
-    float3 Position     ; bool  FrontFace;
-    float3 Normal       ; float Distance;
+    float3 Position;
+    float  Distance;
+    float3 Normal;
+    bool   FrontFace;
     uint   MaterialIndex;
 };
 
@@ -882,11 +884,22 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 
     g_Seed = InitRandom(id.xy, width, Params.FrameIndex);
 
-    float3 viewColor = float3(0.0f, 0.0f, 0.0f);
+    float  depth  = 1e6f;
+    float3 color  = 0.0f;
+    float3 albedo = 0.0f;
+    float3 normal = 0.0f;
+    bool   primaryHits = false;
+
     Ray       primary;
     HitRecord primaryHit;
-    const bool  primaryHits = PrimaryHit(Params, id.xy, uint2(width, height), primary, primaryHit);
-    const float viewDepth   = primaryHits ? primaryHit.Distance * dot(primary.Direction, Params.Forward) : 1e6f;   // along the camera's axis; 1e6 = sky
+    if (PrimaryHit(Params, id.xy, uint2(width, height), primary, primaryHit))
+    {
+        const MaterialData mat = Materials[primaryHit.MaterialIndex];
+        albedo = mat.Transmission > 0.0f ? 1.0f : mat.Albedo;;
+        normal = primaryHit.Normal;
+        depth  = primaryHit.Distance * dot(primary.Direction, Params.Forward);   // along the camera's axis; 1e6 = sky
+        primaryHits = true;
+    }
 
     // The paths: for the image, or for the heat map's Whole path (the counts of every bounce of this frame's paths,
     // per sample: noisy frame to frame, the accumulation averages them). RayColor's one call: one copy of it.
@@ -900,7 +913,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const uint paths = (!heatMap || wholePath) ? Params.Samples : 0u;
     for (uint sampleCount = 0; sampleCount < paths; sampleCount++)
     {
-        viewColor += RayColor(CalculateRay(Params, id.xy, uint2(width, height))) * Params.SampleScale;
+        color += RayColor(CalculateRay(Params, id.xy, uint2(width, height))) * Params.SampleScale;
     }
 
     if (heatMap)
@@ -927,6 +940,8 @@ void CSMain(uint3 id : SV_DispatchThreadID)
         return;
     }
 
-    Depth[id.xy]  = viewDepth;
-    Result[id.xy] = float4(viewColor, 1.0f);
+    Depth[id.xy]  = depth;
+    Albedo[id.xy] = float4(albedo, 1.0f);
+    Normal[id.xy] = float4(normal, 1.0f);
+    Result[id.xy] = float4(color,  1.0f);
 }

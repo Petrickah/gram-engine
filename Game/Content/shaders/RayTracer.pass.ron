@@ -81,7 +81,9 @@ Pass(
         Sampled(name: "skybox"),
     ],
     outputs: [
-        Storage(name: "result", format: Rgba32f),
-        Storage(name: "depth",  format: R32f),           // metres along the camera's axis, 1e6 = sky
+        Storage(name: "result", format: Rgba32f),        // beauty image (final noised raytraced image)
+        Storage(name: "depth",  format: R32f),           // auxiliary; metres along the camera's axis, 1e6 = sky
+        Storage(name: "albedo", format: Rgba32f),        // auxiliary; primary hit color, no shading
+        Storage(name: "normal", format: Rgba32f),        // auxiliary; primary hit normal
     ],
 )

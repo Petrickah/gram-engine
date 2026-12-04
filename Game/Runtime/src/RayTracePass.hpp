@@ -27,7 +27,7 @@ struct CameraControls
     float     FStop          =  01.8f; // f/1.4 (wide open, most blur) ... f/22 (almost everything sharp)
     float     FocusDistance  =  12.5f; // metres to the sharp plane: the middle of the objects
     float     BokehScale     =  01.0f; // artistic: multiplies the physical lens radius (1 = a real camera)
-    bool      PostProcessDoF = false; // false: the lens blurs in the ray tracer; true: a pinhole here, DepthOfField.hlsl blurs from the depth output
+    bool      PostProcessDoF = true; // false: the lens blurs in the ray tracer; true: a pinhole here, DepthOfField.hlsl blurs from the depth output
     // Cycles' Light Paths defaults: 12 in all, of which at most 4 diffuse, 4 glossy and 12 through glass.
     uint32_t  MaxBounces          = 12;
     uint32_t  DiffuseBounces      = 4;
@@ -71,7 +71,7 @@ public:
 public:
     bool PackScene();
 
-    std::shared_ptr<Gram::VulkanRenderTarget>& GetOutput()      { return m_Output;      }
+    std::shared_ptr<Gram::VulkanRenderTarget>& GetOutput()      { return m_OutputColor;      }
     std::shared_ptr<Gram::VulkanRenderTarget>& GetOutputDepth() { return m_OutputDepth; }
     // The lens's settings, for the depth of field post-process (the same camera, simulated afterwards).
     const CameraControls& GetCameraControls() const { return m_CameraControls; }
@@ -106,8 +106,10 @@ private:
     Gram::World&                              m_World;
     Gram::MeshStore&                          m_MeshStore;
     std::shared_ptr<Gram::VulkanRenderTarget> m_Target;
-    std::shared_ptr<Gram::VulkanRenderTarget> m_Output;
+    std::shared_ptr<Gram::VulkanRenderTarget> m_OutputColor;
     std::shared_ptr<Gram::VulkanRenderTarget> m_OutputDepth;
+    std::shared_ptr<Gram::VulkanRenderTarget> m_OutputAlbedo;
+    std::shared_ptr<Gram::VulkanRenderTarget> m_OutputNormal;
     SkySun                                    m_SkySun;   // before m_Skybox: loading the sky fills it
     Gram::VulkanImage                         m_Skybox;
 

@@ -59,13 +59,17 @@ RayTracePass::RayTracePass(const SkySetup& sky, Gram::VulkanDevice& device, cons
     , m_Target(target)
     , m_Skybox(LoadSky(device, sky, m_SkySun))
 {
-    m_Output      = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32G32B32A32Sfloat, vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc) : nullptr;
+    m_OutputColor = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32G32B32A32Sfloat, vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc) : nullptr;
+    m_OutputAlbedo = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32G32B32A32Sfloat, vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled) : nullptr;
+    m_OutputNormal = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32G32B32A32Sfloat, vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled) : nullptr;
     m_OutputDepth = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32Sfloat,          vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled) : nullptr;
-    GramCheckVoid(m_Output && m_OutputDepth, "the output image was not created; no render target recieved");
+    GramCheckVoid(m_OutputColor && m_OutputAlbedo && m_OutputNormal && m_OutputDepth, "the output images were not created; no render target recieved");
 
     // Set 1: the base writes their descriptors in Record, again whenever a target is recreated.
     if (m_Skybox.IsValid()) SetImage(RayTracerParams::SkyboxBinding, m_Skybox);
-    SetImage(RayTracerParams::ResultBinding, m_Output);
+    SetImage(RayTracerParams::ResultBinding, m_OutputColor);
+    SetImage(RayTracerParams::AlbedoBinding, m_OutputAlbedo);
+    SetImage(RayTracerParams::NormalBinding, m_OutputNormal);
     SetImage(RayTracerParams::DepthBinding,  m_OutputDepth);
 
     // Set 0's storage buffers are still this pass's own (the uniform is the base's).
@@ -394,12 +398,16 @@ bool RayTracePass::PackScene()
 // base sees as a new generation), and the World becomes this frame's spheres, materials and tree.
 bool RayTracePass::OnPrepare(Gram::VulkanPass::Context ctx)
 {
-    GramCheck(m_Output && m_OutputDepth && m_Target, "RayTracePass: at least one of the images were nullptr");
+    GramCheck(m_OutputColor && m_OutputAlbedo && m_OutputNormal && m_OutputDepth && m_Target, "RayTracePass: at least one of the images were nullptr");
 
     if (PackScene()) m_SceneChanged = true;
 
-    m_Output     ->RequestExtent(m_Target->GetImage().GetExtent(), m_Quality.RenderScale);
-    m_Output     ->ApplyRequestedExtent();
+    m_OutputColor->RequestExtent(m_Target->GetImage().GetExtent(), m_Quality.RenderScale);
+    m_OutputColor->ApplyRequestedExtent();
+    m_OutputAlbedo->RequestExtent(m_Target->GetImage().GetExtent(), m_Quality.RenderScale);
+    m_OutputAlbedo->ApplyRequestedExtent();
+    m_OutputNormal->RequestExtent(m_Target->GetImage().GetExtent(), m_Quality.RenderScale);
+    m_OutputNormal->ApplyRequestedExtent();
     m_OutputDepth->RequestExtent(m_Target->GetImage().GetExtent(), m_Quality.RenderScale);
     m_OutputDepth->ApplyRequestedExtent();
     return true;
@@ -409,7 +417,7 @@ bool RayTracePass::OnPrepare(Gram::VulkanPass::Context ctx)
 void RayTracePass::Fill(RayTracerParams& params, Gram::VulkanPass::Context ctx)
 {
     // The image's own size, not the swapchain's: the ray tracer fills the target, whatever the window.
-    const vk::Extent2D extent = m_Output->GetImage().GetExtent();
+    const vk::Extent2D extent = m_OutputColor->GetImage().GetExtent();
 
     const float yaw   = glm::radians(m_CameraControls.Yaw);
     const float pitch = glm::radians(m_CameraControls.Pitch);
@@ -427,24 +435,24 @@ void RayTracePass::Fill(RayTracerParams& params, Gram::VulkanPass::Context ctx)
     const     float lensRadius   = m_CameraControls.PostProcessDoF ? 0.0f : focalLength / (2.0f * m_CameraControls.FStop) * m_CameraControls.BokehScale;
 
     params = RayTracerParams {
-        .Position      = m_CameraControls.Position,      .TanHalfFovY  = tanHalfFovY,
-        .Right         = right,                          .Aspect       = static_cast<float>(extent.width) / static_cast<float>(extent.height),
-        .Up            = up,                             .SphereCount  = static_cast<uint32_t>(m_Spheres.size()),
-        .Forward       = forward,                        .FrameIndex   = m_FrameCounter++,
-        .Samples       = m_Quality.Samples,              .SampleScale  = 1.0f / static_cast<float>(m_Quality.Samples),
-        .MaxBounces    = m_CameraControls.MaxBounces,    .LensRadius   = lensRadius,
-        .FocusDistance = m_CameraControls.FocusDistance,
-        .NodeCount     = static_cast<uint32_t>(m_Nodes.size()),   // both trees: the spheres' [0, TriangleRoot), the triangles' after
-        .UseBvh        = m_UseBvh ? 1u : 0u,
-        .LargeCount    = m_LargeSpheresCount,
-        .DebugView     = m_DebugView,
-        .DebugWholePath  = m_DebugWholePath ? 1u : 0u,
-        .BoxThreshold    = m_BoxThreshold,
-        .SphereThreshold = m_SphereThreshold,
-        .TriangleCount   = static_cast<uint32_t>(m_Triangles.size()),
-        .TriangleRoot    = m_TriangleRoot,
-        .LightCount      = static_cast<uint32_t>(m_Lights.size()),
-        .SkyStrength     = m_SkyStrength,
+        .Position            = m_CameraControls.Position,      .TanHalfFovY  = tanHalfFovY,
+        .Right               = right,                          .Aspect       = static_cast<float>(extent.width) / static_cast<float>(extent.height),
+        .Up                  = up,                             .SphereCount  = static_cast<uint32_t>(m_Spheres.size()),
+        .Forward             = forward,                        .FrameIndex   = m_FrameCounter++,
+        .Samples             = m_Quality.Samples,              .SampleScale  = 1.0f / static_cast<float>(m_Quality.Samples),
+        .MaxBounces          = m_CameraControls.MaxBounces,    .LensRadius   = lensRadius,
+        .FocusDistance       = m_CameraControls.FocusDistance,
+        .NodeCount           = static_cast<uint32_t>(m_Nodes.size()),   // both trees: the spheres' [0, TriangleRoot), the triangles' after
+        .UseBvh              = m_UseBvh ? 1u : 0u,
+        .LargeCount          = m_LargeSpheresCount,
+        .DebugView           = m_DebugView,
+        .DebugWholePath      = m_DebugWholePath ? 1u : 0u,
+        .BoxThreshold        = m_BoxThreshold,
+        .SphereThreshold     = m_SphereThreshold,
+        .TriangleCount       = static_cast<uint32_t>(m_Triangles.size()),
+        .TriangleRoot        = m_TriangleRoot,
+        .LightCount          = static_cast<uint32_t>(m_Lights.size()),
+        .SkyStrength         = m_SkyStrength,
         .DiffuseBounces      = m_CameraControls.DiffuseBounces,
         .GlossyBounces       = m_CameraControls.GlossyBounces,
         .TransmissionBounces = m_CameraControls.TransmissionBounces,
@@ -464,7 +472,7 @@ bool RayTracePass::OnRecord(vk::CommandBuffer cmd, Gram::VulkanPass::Context ctx
     if(!Upload<BVHNode>     (ctx, RayTracerParams::NodesBinding,     m_Nodes))           return false;
     if(!Upload<TriangleData>(ctx, RayTracerParams::TrianglesBinding, m_Triangles))       return false;
 
-    const vk::Extent2D extent = m_Output->GetImage().GetExtent();
+    const vk::Extent2D extent = m_OutputColor->GetImage().GetExtent();
     cmd.dispatch((extent.width + 7) / 8, (extent.height + 7) / 8, 1);
 
     // No transition back: whoever reads the outputs next (Accumulate, DepthOfField) brings them into its own layout.
@@ -475,7 +483,7 @@ bool RayTracePass::OnRecord(vk::CommandBuffer cmd, Gram::VulkanPass::Context ctx
 void RayTracePass::AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings& settings) const
 {
     auto add = [&settings](std::string key, std::string value) { settings.push_back({ std::move(key), std::move(value) }); };
-    const vk::Extent2D extent = m_Output ? m_Output->GetImage().GetExtent() : vk::Extent2D {};
+    const vk::Extent2D extent = m_OutputColor ? m_OutputColor->GetImage().GetExtent() : vk::Extent2D {};
 
     add("ray_tracer_resolution", std::format("{}x{}", extent.width, extent.height));
     add("render_scale",          std::format("{:.0f}%", m_Quality.RenderScale * 100.0f));
@@ -587,7 +595,7 @@ void RayTracePass::DrawRayTracerUI()
         {
             m_Quality.RenderScale = scales[scale];   // the images are recreated next frame, which resets the accumulation
         }
-        const vk::Extent2D rendered = m_Output->GetImage().GetExtent();
+        const vk::Extent2D rendered = m_OutputColor->GetImage().GetExtent();
         ImGui::TextDisabled("ray tracing %u x %u", rendered.width, rendered.height);
 
         // Under 100%, how the smaller image is magnified to the screen. No accumulation reset: the ray tracer's
