@@ -36,6 +36,14 @@ DenoisePass::DenoisePass(Gram::VulkanDevice& device, std::array<std::shared_ptr<
         m_PhysicalDevices.emplace_back(id, std::format("{} ({})", physical.get<std::string>("name"), DeviceTypeName(physical.get<oidn::DeviceType>("type"))));
     }
     ApplySettings();
+
+    // On the CPU a frame took 1.2 s on the Legion Go S (OIDN has no GPU device for its AMD APU): the editor froze.
+    // Off by default there; the Profiler panel's checkbox turns it on.
+    if (m_Device && m_Device.get<oidn::DeviceType>("type") == oidn::DeviceType::CPU)
+    {
+        SetEnabled(false);
+        GramWarning("Denoise: no GPU device for OpenImageDenoise here, only the CPU: off until turned on in the Profiler panel");
+    }
 }
 
 // A job still running uses the device's buffers: waited for, or quitting hangs on it.
