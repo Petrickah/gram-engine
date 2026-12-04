@@ -13,6 +13,16 @@ class GLFWApplication;
 inline constexpr const char* vkPortabilitySubsetExtension = "VK_KHR_portability_subset";
 #endif // #ifdef GRAM_PLATFORM_APPLE
 
+// GRAM_VULKAN_EXTERNAL_MEMORY: buffers whose memory another API on the same GPU imports (OpenImageDenoise,
+// VulkanBuffer::CreateExported): an NT handle on Windows, the MTLBuffer behind it on Apple (MoltenVK, KosmicKrisp).
+#if defined(GRAM_PLATFORM_WINDOWS)
+#define GRAM_VULKAN_EXTERNAL_MEMORY
+inline constexpr const char* vkExternalMemoryExtension = "VK_KHR_external_memory_win32";
+#elif defined(GRAM_PLATFORM_APPLE)
+#define GRAM_VULKAN_EXTERNAL_MEMORY
+inline constexpr const char* vkExternalMemoryExtension = "VK_EXT_external_memory_metal";
+#endif
+
 // The max number of frames that can be rendered at a time;
 // One active render while the other is presented on the screen.
 inline constexpr uint32_t vkMaxFramesInFlight = 2;
@@ -52,11 +62,11 @@ struct VulkanRendererSpecification
     std::vector<const char*> GetValidationLayers() const { return ToCStrings(m_ValidationLayers); }
 
     // Enabled when the chosen device offers them, never a reason to reject one: VulkanDevice::IsExtensionEnabled.
-    // External memory: buffers another API imports (OpenImageDenoise on CUDA, VulkanBuffer::CreateExported).
+    // External memory: buffers another API imports (OpenImageDenoise on CUDA or Metal, VulkanBuffer::CreateExported).
     std::vector<const char*> m_OptionalDeviceExtensions = {
-#ifdef GRAM_PLATFORM_WINDOWS
-        "VK_KHR_external_memory_win32",
-#endif // #ifdef GRAM_PLATFORM_WINDOWS
+#ifdef GRAM_VULKAN_EXTERNAL_MEMORY
+        vkExternalMemoryExtension,
+#endif // #ifdef GRAM_VULKAN_EXTERNAL_MEMORY
     };
 
 private:

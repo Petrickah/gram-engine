@@ -211,15 +211,31 @@ What it means for the rest of 5.2b:
 - **Timeline semaphores (step 2) aren't worth it now.** They would remove the CPU's `sync()` and one frame of delay, but the frame is GPU-bound (frame ≈ the sum of the passes), so they wouldn't buy GPU time.
 - The DoD ("runs on the RTX with no copy through host memory, and its cost at 1920x1080 measured against the 33 ms budget") is met: 49.6 ms with balanced, over the budget. 50% + FSR is under it with room to spare. The levers left for Full HD are outside the denoiser: the guides' 6.3 ms in the ray tracer, and `RayQuery` (5.5).
 
-### And the Mac, with Metal
+### And the Mac, with Metal (Task 5.2e, written 2026-12-04)
 
-Possible the same way, without handles: `oidnNewSharedBufferFromMetal(device, MTLBuffer)` takes a Metal buffer directly (shared or private storage, hazard tracking on). MoltenVK hands out the `MTLBuffer` behind a Vulkan allocation through `VK_EXT_metal_objects` (`VkExportMetalObjectCreateInfoEXT` when allocating, then `vkExportMetalObjectsEXT` with `VkExportMetalBufferInfoEXT`). OIDN has no Metal semaphore type to import; the equivalent is ordering on one queue: `oidnNewMetalDevice` given MoltenVK's own `MTLCommandQueue` (`VkExportMetalCommandQueueInfoEXT`), so OIDN's command buffers line up with MoltenVK's. Whether MoltenVK commits its command buffers when that ordering assumes is untested; the host sync stays the fallback. Whether KosmicKrisp has `VK_EXT_metal_objects` at all isn't checked.
+Planned through MoltenVK's `VK_EXT_metal_objects`, done instead with `VK_EXT_external_memory_metal`, which both Mac drivers offer (MoltenVK and KosmicKrisp, `vulkaninfo`) and which is the Windows path with another handle type: the same `VulkanBuffer::CreateExported` (dedicated, device-local) allocated for `VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLBUFFER_BIT_EXT`, then `ExportMetalBuffer()` (`vkGetMemoryMetalHandleEXT`: the `id<MTLBuffer>` behind the memory, not retained) imported with `oidnNewSharedBufferFromMetal` (the C function: the C++ overload takes `id<MTLBuffer>` and exists only in Objective-C). The three rotated sets, the host sync and the fallbacks of `RecordShared` are unchanged.
 
-The gain is smaller there: the memory is unified, so the *Denoise* column was ~1 ms and the copies are `memcpy`s in the same RAM (4 × 33 MB a frame, on the CPU). Most of the Mac's 61 ms is likely the network on the M4 Pro's GPU, which no sharing removes. Not needed for the DoD (5.7 only asks that the Mac is verified with the denoiser).
+- **The engine.** `GRAM_VULKAN_EXTERNAL_MEMORY` (`Gram/Renderer/Common.hpp`, Windows and Apple) and `vkExternalMemoryExtension` (`VK_KHR_external_memory_win32` / `VK_EXT_external_memory_metal`), the optional extension; `vulkan.hpp` names the handle type only with `VK_USE_PLATFORM_METAL_EXT`, so the C value is cast.
+- **The same GPU.** OIDN's Metal device has no UUID (and MoltenVK's and KosmicKrisp's differ), so `IsSameGpu` falls back to a Metal device with Vulkan's device name ("Apple M4 Pro"). The import needs OIDN on Metal; the CPU device falls back to host memory.
+- **First run** (Debug, `GRAM_CAPTURE` at 16 samples): `the images stay on the GPU`, no OIDN or validation error, a clean denoised capture. OIDN accepted MoltenVK's buffers (its doc asks for shared or private storage with hazard tracking).
+
+Measured (user, 2026-12-04, `build/gram-engine/macos/release/benchmarks/2026-12-04_19-47-41` … `19-48-30`): M4 Pro, MoltenVK, Release, `random-objects`, 1920x1080 pinned, 1 sample, Accumulate off, OIDN on Metal, **balanced**, async, noisy aux, 3 s each, one session; each pair differs only in the *Shared memory* checkbox (the last recording's note says "no shared memory", copied from the one before; its `denoiser` setting says shared).
+
+| Render scale | Host memory | Shared memory | Saved | Passes sum (shared) | Outside the profiler (shared) |
+|---|---|---|---|---|---|
+| 100%, no FSR | 158.8 ms (6.3 FPS) | 147.5 ms (6.8 FPS) | 11.3 ms (7%) | 70.2 ms | ~77 ms |
+| 50% + FSR | 41.7 ms (24.0 FPS) | 38.7 ms (25.8 FPS) | 2.9 ms (7%) | ~23 ms | ~16 ms |
+
+- **The copies were ~11 ms of the Mac's frame at Full HD**, ~3 ms at 50%: about a quarter, as the four times smaller images predict. What's left outside the profiler, ~77 ms at Full HD, is OIDN's network on the GPU, which no sharing removes.
+- **Balanced, not fast**: 5.2a's 118 ms was with `fast`; these are with `balanced`, so they don't compare with it directly.
+- **The image** is the same: the shared path's 1 sample capture is as clean as the host path's.
+- Short recordings (5–6 rows at 7 FPS), but both pairs agree on the direction and the size.
+
+So the Mac does what Windows does, at a smaller gain; the Mac's real cost is the network (~77 ms balanced at Full HD), and 50% + FSR (38.7 ms) is the only setting near the budget there. OIDN has no Metal semaphore to import; ordering on one queue (`oidnNewMetalDevice` with MoltenVK's `MTLCommandQueue`, `VK_EXT_metal_objects`) would replace the host sync, untried and, as on Windows, probably not worth it while the frame is GPU-bound.
 
 ## Left, and next
 
-- **Copies on the Mac**: the `MTLBuffer` behind a Vulkan buffer (MoltenVK's `VK_EXT_metal_objects`) would avoid the host round trip (*And the Mac, with Metal* above). Not needed for the DoD; worth it only to tell how much of the 61 ms is copies.
+- **Copies on the Mac** (5.2e, done): Vulkan memory imported by OIDN's Metal device; 158.8 → 147.5 ms at Full HD, 41.7 → 38.7 ms at 50% + FSR, balanced (*And the Mac, with Metal* above).
 - **Windows** (5.2b): measured as it is (above: 48–62 ms a frame at Full HD, 22.5 ms at 50% + FSR; the guides alone +6.3 ms); Vulkan memory exported as an NT handle and imported by OIDN, with the host sync, is written and measured (*Shared memory against host memory*: 58.0 → 49.6 ms at Full HD with balanced, 14.2 ms at 50% + FSR with fast); OIDN's timeline semaphores left out, the frame being GPU-bound.
 - **Release notices**: OIDN and TBB (Apache 2.0) in `tools/release/make_release.py`'s `THIRD_PARTY_NOTICES.txt`.
 - **Temporal stability** (5.6): OIDN's `RT` filter works one frame at a time and flickers in motion at 1 sample without a reprojected history.
@@ -227,6 +243,6 @@ The gain is smaller there: the memory is unified, so the *Denoise* column was ~1
 ## Who wrote what
 
 - **The user**: the decision for OIDN (over a hand-written SVGF-like filter), the first `DenoisePass` (constructor, OIDN's device and filter, the buffers' shape), the guides in the shader (both versions, glass included), the tests, captures and benchmarks on the Mac and the Legion.
-- **Claude**: the dependency (CMake, the libraries next to the executable, gram's copy, the Linux rpath), `DenoisePass`'s rewrite (slots, async with `BufferRef`, the panel, the settings in benchmarks, CPU-only off), `VulkanBuffer::Mapping`'s move assignment and `Data()`, the frame count passed to the ray tracer, Take Picture with Accumulate disabled.
+- **Claude**: the dependency (CMake, the libraries next to the executable, gram's copy, the Linux rpath), `DenoisePass`'s rewrite (slots, async with `BufferRef`, the panel, the settings in benchmarks, CPU-only off), `VulkanBuffer::Mapping`'s move assignment and `Data()`, the frame count passed to the ray tracer, Take Picture with Accumulate disabled, the shared memory (NT handles on Windows, `MTLBuffer`s on the Mac).
 
 As the plan says: the spatial filter is a library, so the article says "integrated", not "wrote".

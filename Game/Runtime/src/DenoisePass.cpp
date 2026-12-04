@@ -23,13 +23,30 @@ namespace
         }
     }
 
+    // What tells Vulkan's GPU apart: its UUID (what CUDA reports too) and its name.
+    struct VulkanGpu
+    {
+        std::array<uint8_t, VK_UUID_SIZE> UUID;
+        std::string                       Name;
+    };
+
+    VulkanGpu GetVulkanGpu(const Gram::VulkanDevice& device)
+    {
+        const vk::PhysicalDevice physical(device.GetPhysicalDevice());
+        return { device.GetDeviceUUID(), physical ? std::string(physical.getProperties().deviceName.data()) : std::string() };
+    }
+
     // Whether OIDN's physical device is the GPU Vulkan runs on: shared memory needs both on the same one.
-    bool IsSameGpu(int id, const std::array<uint8_t, VK_UUID_SIZE>& vulkanUUID)
+    bool IsSameGpu(int id, const VulkanGpu& vulkan)
     {
         const oidn::PhysicalDeviceRef physical(id);
-        if (!physical.get<bool>("uuidSupported")) return false;
-        const oidn::UUID uuid = physical.get<oidn::UUID>("uuid");
-        return std::equal(vulkanUUID.begin(), vulkanUUID.end(), std::begin(uuid.bytes));
+        if (physical.get<bool>("uuidSupported"))
+        {
+            const oidn::UUID uuid = physical.get<oidn::UUID>("uuid");
+            return std::equal(vulkan.UUID.begin(), vulkan.UUID.end(), std::begin(uuid.bytes));
+        }
+        // Metal has no UUID (and MoltenVK's and KosmicKrisp's differ): a Mac has one GPU, which both name the same.
+        return physical.get<oidn::DeviceType>("type") == oidn::DeviceType::Metal && physical.get<std::string>("name") == vulkan.Name;
     }
 }
 
@@ -38,13 +55,12 @@ DenoisePass::DenoisePass(Gram::VulkanDevice& device, std::array<std::shared_ptr<
     , m_TargetOutput(std::make_shared<Gram::VulkanRenderTarget>(device, m_SizeOf->GetImage().GetExtent(), format, vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst))
 {
     // The devices OIDN can run on here (its modules next to the executable): the panel's list.
-    const std::array<uint8_t, VK_UUID_SIZE> vulkanUUID = m_VulkanDevice.GetDeviceUUID();
+    const VulkanGpu vulkanGpu = GetVulkanGpu(m_VulkanDevice);
     const int count = oidn::getNumPhysicalDevices();
     for (int id = 0; id < count; id++)
     {
         const oidn::PhysicalDeviceRef physical(id);
-        const bool vulkanGpu = IsSameGpu(id, vulkanUUID);
-        m_PhysicalDevices.emplace_back(id, std::format("{} ({}){}", physical.get<std::string>("name"), DeviceTypeName(physical.get<oidn::DeviceType>("type")), vulkanGpu ? ", Vulkan's GPU" : ""));
+        m_PhysicalDevices.emplace_back(id, std::format("{} ({}){}", physical.get<std::string>("name"), DeviceTypeName(physical.get<oidn::DeviceType>("type")), IsSameGpu(id, vulkanGpu) ? ", Vulkan's GPU" : ""));
     }
     ApplySettings();
 
@@ -93,14 +109,14 @@ void DenoisePass::ApplySettings()
         }
 
         // Automatic: the GPU Vulkan runs on when OIDN has a device for it (the shared memory needs it), else OIDN's choice.
-        const std::array<uint8_t, VK_UUID_SIZE> vulkanUUID = m_VulkanDevice.GetDeviceUUID();
+        const VulkanGpu vulkanGpu = GetVulkanGpu(m_VulkanDevice);
         int id = m_Settings.Device;
         if (id < 0)
         {
-            const auto vulkanGpu = std::find_if(m_PhysicalDevices.begin(), m_PhysicalDevices.end(), [&](const auto& device) { return IsSameGpu(device.first, vulkanUUID); });
-            if (vulkanGpu != m_PhysicalDevices.end()) id = vulkanGpu->first;
+            const auto same = std::find_if(m_PhysicalDevices.begin(), m_PhysicalDevices.end(), [&](const auto& device) { return IsSameGpu(device.first, vulkanGpu); });
+            if (same != m_PhysicalDevices.end()) id = same->first;
         }
-        [[maybe_unused]] bool sameGpu = id >= 0 && IsSameGpu(id, vulkanUUID);   // read only where memory can be shared
+        [[maybe_unused]] bool sameGpu = id >= 0 && IsSameGpu(id, vulkanGpu);   // read only where memory can be shared
 
         m_Device = id < 0 ? oidn::newDevice() : oidn::newDevice(id);
         m_Device.commit();
@@ -116,12 +132,18 @@ void DenoisePass::ApplySettings()
 
         m_SharedAvailable = false;
 #ifdef GRAM_OIDN_SHARED_MEMORY
-        const bool exports = m_VulkanDevice.IsExtensionEnabled("VK_KHR_external_memory_win32");
+        const bool exports = m_VulkanDevice.IsExtensionEnabled(Gram::vkExternalMemoryExtension);
+#ifdef GRAM_PLATFORM_WINDOWS
         const bool imports = (m_Device.get<unsigned int>("externalMemoryTypes") & OIDN_EXTERNAL_MEMORY_TYPE_FLAG_OPAQUE_WIN32) != 0;
+        const char* noImport = "OpenImageDenoise's device doesn't import NT handles";
+#else
+        const bool imports = m_Device.get<oidn::DeviceType>("type") == oidn::DeviceType::Metal;   // MTLBuffers: Metal only
+        const char* noImport = "OpenImageDenoise isn't on Metal";
+#endif
         m_SharedAvailable = sameGpu && exports && imports;
         if (m_SharedAvailable) GramInfo("Denoise: the images stay on the GPU (Vulkan memory shared with OpenImageDenoise)");
         else GramInfo("Denoise: the images go through host memory ({})",
-            !sameGpu ? "OpenImageDenoise isn't on Vulkan's GPU" : !exports ? "no VK_KHR_external_memory_win32" : "OpenImageDenoise's device doesn't import NT handles");
+            !sameGpu ? "OpenImageDenoise isn't on Vulkan's GPU" : !exports ? std::format("no {}", Gram::vkExternalMemoryExtension).c_str() : noImport);
 #endif // #ifdef GRAM_OIDN_SHARED_MEMORY
     }
     m_Applied = m_Settings;
@@ -319,6 +341,7 @@ bool DenoisePass::CreateSharedBuffers(Gram::VulkanDevice& device, vk::Extent2D e
 
 bool DenoisePass::ImportSharedBuffers()
 {
+#ifdef GRAM_PLATFORM_WINDOWS
     const oidn::ExternalMemoryTypeFlags type = oidn::ExternalMemoryTypeFlag::OpaqueWin32 | oidn::ExternalMemoryTypeFlag::Dedicated;
 
     // A new NT handle per import, closed when the lambda returns: OIDN (CUDA) keeps its own reference to the memory.
@@ -329,6 +352,15 @@ bool DenoisePass::ImportSharedBuffers()
         if (!handle) return {};
         return m_Device.newBuffer(type, handle.get(), nullptr, buffer.GetAllocationSize());
     };
+#else
+    // The MTLBuffer behind the Vulkan memory, which OIDN retains; the images start at offset 0.
+    const auto import = [&](const Gram::VulkanBuffer& buffer) -> oidn::BufferRef
+    {
+        void* metalBuffer = buffer.ExportMetalBuffer();
+        if (!metalBuffer) return {};
+        return oidn::BufferRef(oidnNewSharedBufferFromMetal(m_Device.getHandle(), metalBuffer));   // C API: the C++ one is Objective-C only
+    };
+#endif
 
     m_SharedDenoiser.emplace();
     for (int i = 0; i < SharedSetCount; i++)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Gram/Editor/Editor.hpp"
+#include "Gram/Renderer/Common.hpp"
 #include "Gram/Renderer/BenchmarkRecorder.hpp"
 #include "Gram/Renderer/VulkanBuffer.hpp"
 #include "Gram/Renderer/VulkanPass.hpp"
@@ -9,11 +10,12 @@
 
 #include "OpenImageDenoise/oidn.hpp"
 
-// Vulkan memory exported as an NT handle and imported by OIDN (its CUDA device on NVIDIA): the images never leave
-// the GPU. Elsewhere, and whenever an import fails, the images go through host memory.
-#ifdef GRAM_PLATFORM_WINDOWS
+// Vulkan memory exported and imported by OIDN on the same GPU: as an NT handle on Windows (its CUDA device on
+// NVIDIA), as its MTLBuffer on Apple (its Metal device): the images never leave the GPU. Elsewhere, and whenever an
+// import fails, the images go through host memory.
+#ifdef GRAM_VULKAN_EXTERNAL_MEMORY
 #define GRAM_OIDN_SHARED_MEMORY
-#endif // #ifdef GRAM_PLATFORM_WINDOWS
+#endif // #ifdef GRAM_VULKAN_EXTERNAL_MEMORY
 
 namespace Gram
 {

@@ -170,15 +170,24 @@ public:
 
     static VulkanBuffer Create(VulkanDevice& device, vk::DeviceSize size, vk::MemoryPropertyFlags properties, vk::BufferUsageFlags usage);
 
-#ifdef GRAM_PLATFORM_WINDOWS
-    // Device-local memory another API can import (OpenImageDenoise on CUDA): a dedicated allocation, exportable as an
-    // opaque NT handle. Needs VK_KHR_external_memory_win32 enabled (VulkanDevice::IsExtensionEnabled); invalid otherwise.
+#ifdef GRAM_VULKAN_EXTERNAL_MEMORY
+    // Device-local memory another API can import (OpenImageDenoise on CUDA or Metal): a dedicated allocation,
+    // exportable as an opaque NT handle (Windows) or as its MTLBuffer (Apple). Needs vkExternalMemoryExtension
+    // enabled (VulkanDevice::IsExtensionEnabled); invalid otherwise.
     static VulkanBuffer CreateExported(VulkanDevice& device, vk::DeviceSize size, vk::BufferUsageFlags usage);
+#endif // #ifdef GRAM_VULKAN_EXTERNAL_MEMORY
 
+#ifdef GRAM_PLATFORM_WINDOWS
     // A new NT handle to the memory, closed when the last copy of the pointer goes (an importer that doesn't take
     // ownership, as OpenImageDenoise and CUDA don't, can let it go right after importing); nullptr on failure.
     std::shared_ptr<void> ExportWin32Handle() const;
 #endif // #ifdef GRAM_PLATFORM_WINDOWS
+
+#ifdef GRAM_PLATFORM_APPLE
+    // The id<MTLBuffer> behind the memory (VK_EXT_external_memory_metal), not retained: valid while this buffer is,
+    // and an importer retains it (OpenImageDenoise does); nullptr on failure.
+    void* ExportMetalBuffer() const;
+#endif // #ifdef GRAM_PLATFORM_APPLE
 
     VulkanBuffer() = default;
 

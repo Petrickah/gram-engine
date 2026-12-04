@@ -14,6 +14,11 @@
     #include <vulkan/vulkan_win32.h>
 #endif // #ifdef GRAM_PLATFORM_WINDOWS
 
+#ifdef GRAM_PLATFORM_APPLE
+    // The Metal part of the C API (plain C++ here: MTLBuffer_id is a void*), for this file only.
+    #include <vulkan/vulkan_metal.h>
+#endif // #ifdef GRAM_PLATFORM_APPLE
+
 #ifdef GRAM_VULKAN_RENDERER
 GRAM_NAMESPACE_BEGIN
 
@@ -46,12 +51,17 @@ VulkanBuffer VulkanBuffer::Create(VulkanDevice &device, vk::DeviceSize size, vk:
     return VulkanBuffer(device, size, std::move(buffer.value), std::move(memory.value), properties, usage, memRequirements.size);
 }
 
-#ifdef GRAM_PLATFORM_WINDOWS
+#ifdef GRAM_VULKAN_EXTERNAL_MEMORY
 VulkanBuffer VulkanBuffer::CreateExported(VulkanDevice& device, vk::DeviceSize size, vk::BufferUsageFlags usage)
 {
-    GramCheck_(device.IsExtensionEnabled("VK_KHR_external_memory_win32"), return VulkanBuffer(), "VulkanBuffer::CreateExported: VK_KHR_external_memory_win32 isn't enabled");
+    GramCheck_(device.IsExtensionEnabled(vkExternalMemoryExtension), return VulkanBuffer(), "VulkanBuffer::CreateExported: {} isn't enabled", vkExternalMemoryExtension);
 
+#ifdef GRAM_PLATFORM_WINDOWS
     constexpr vk::ExternalMemoryHandleTypeFlags handleType = vk::ExternalMemoryHandleTypeFlagBits::eOpaqueWin32;
+#else
+    // vulkan.hpp names it eMtlbufferEXT only with VK_USE_PLATFORM_METAL_EXT: the C value.
+    constexpr vk::ExternalMemoryHandleTypeFlags handleType = static_cast<vk::ExternalMemoryHandleTypeFlagBits>(VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLBUFFER_BIT_EXT);
+#endif
     vk::Device logicalDevice = static_cast<vk::Device>(device.GetLogicalDevice());
 
     // The buffer declares the handle type it will be exported with, before its memory requirements are asked.
@@ -85,7 +95,9 @@ VulkanBuffer VulkanBuffer::CreateExported(VulkanDevice& device, vk::DeviceSize s
 
     return VulkanBuffer(device, size, std::move(buffer.value), std::move(memory.value), properties, usage, requirements.size);
 }
+#endif // #ifdef GRAM_VULKAN_EXTERNAL_MEMORY
 
+#ifdef GRAM_PLATFORM_WINDOWS
 std::shared_ptr<void> VulkanBuffer::ExportWin32Handle() const
 {
     if (!IsValid()) return nullptr;
@@ -106,6 +118,25 @@ std::shared_ptr<void> VulkanBuffer::ExportWin32Handle() const
     return std::shared_ptr<void>(handle, [](void* h) { if (h) CloseHandle(h); });
 }
 #endif // #ifdef GRAM_PLATFORM_WINDOWS
+
+#ifdef GRAM_PLATFORM_APPLE
+void* VulkanBuffer::ExportMetalBuffer() const
+{
+    if (!IsValid()) return nullptr;
+
+    const auto getHandle = reinterpret_cast<PFN_vkGetMemoryMetalHandleEXT>(vkGetDeviceProcAddr(static_cast<VkDevice>(m_Device), "vkGetMemoryMetalHandleEXT"));
+    GramCheck_(getHandle != nullptr, return nullptr, "VulkanBuffer::ExportMetalBuffer: vkGetMemoryMetalHandleEXT not found (is VK_EXT_external_memory_metal enabled?)");
+
+    const VkMemoryGetMetalHandleInfoEXT info {
+        .sType      = VK_STRUCTURE_TYPE_MEMORY_GET_METAL_HANDLE_INFO_EXT,
+        .memory     = static_cast<VkDeviceMemory>(*m_Memory),
+        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLBUFFER_BIT_EXT,
+    };
+    void* handle = nullptr;
+    GramVulkanCheck_(static_cast<vk::Result>(getHandle(static_cast<VkDevice>(m_Device), &info, &handle)), "error exporting the buffer's MTLBuffer", return nullptr);
+    return handle;
+}
+#endif // #ifdef GRAM_PLATFORM_APPLE
 
 GRAM_NAMESPACE_END
 #endif // #ifdef GRAM_VULKAN_RENDERER
