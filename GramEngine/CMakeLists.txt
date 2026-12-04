@@ -129,7 +129,11 @@ function(gram_add_runtime_libraries target)
     if(APPLE)
         set_property(TARGET ${target} APPEND PROPERTY BUILD_RPATH "@executable_path")
     elseif(UNIX)
+        # An RPATH, not the RUNPATH today's linkers write: a RUNPATH only finds the executable's own dependencies
+        # (libOpenImageDenoise.so.2), while an RPATH is searched for theirs too (its _core, whose own RPATH is
+        # $ORIGIN/../lib, a folder the game doesn't have). macOS's @rpath is inherited like that already.
         set_property(TARGET ${target} APPEND PROPERTY BUILD_RPATH "$ORIGIN")
+        target_link_options(${target} PRIVATE "LINKER:--disable-new-dtags")
     endif()
     gram_copy_next_to(${target} . ${libraries})
 endfunction()
