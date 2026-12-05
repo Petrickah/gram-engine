@@ -55,6 +55,10 @@ By this repo's rule (Claude writes plumbing without learning value; new skills a
 
 With OIDN the spatial filter is a library, not written here: the devlog says "integrated", not "wrote".
 
+## Where real time goes after Wave 5 (2026-12-05)
+
+The user's conclusion from the tests so far: on the Mac and the Legion Go S, real time means rasterization (Wave 6), not ray tracing. Neither has hardware ray tracing through Vulkan, and a Metal renderer only for it isn't worth writing. Wave 5's path, from the compute tracer to the denoiser and then `RayQuery`, is an exercise: to see from measurements why hardware ray tracing, learned denoisers and temporal reuse exist. A path tracer in compute shaders alone doesn't reach real time at Full HD, even on an RTX (25 ms at 1 sample per pixel before any denoising). Software ray tracing in real time exists (Lumen's software mode, voxel engines), but with simpler rays than a path tracer's. On the RTX: Ray Reconstruction and Super Resolution (Task 5.8) and many lights with ReSTIR (Task 5.9) are noted as ideas.
+
 ## Capabilities and the measurement contract (5.1a–c, 2026-12-05)
 
 **Ray queries as a capability (5.1a).** `VulkanDevice::SupportsRayQuery` asks a physical device for `vkRayQueryExtensions` (`VK_KHR_acceleration_structure`, `VK_KHR_ray_query`, and `VK_KHR_deferred_host_operations`, which the first one needs). Then it asks, through `getFeatures2`, for `accelerationStructure`, `rayQuery` and Vulkan 1.2's `bufferDeviceAddress`. A device with all of them gets +50000 in its score, enough to win within its tier but not to beat a better tier. The logical device enables them all, and `HasRayQuery()` reports it. The full extension list was already logged at trace level. The optional extensions that are offered but not enabled now show as `(optional)`. On the RTX machine the log shows the RTX 5060 Ti *supported* and the Intel UHD 770 *not supported* (listed twice by the loader), picks the RTX and enables them, with the validation layers quiet. The Mac is still to run: MoltenVK has neither extension, so it should report *not supported* and keep the compute path.
