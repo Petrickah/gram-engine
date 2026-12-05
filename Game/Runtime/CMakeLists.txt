@@ -32,8 +32,10 @@ gram_add_texture(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/textures/autumn_
 
 gram_add_scene(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/scenes/random-objects/random-objects.obj)
 gram_add_scene(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/scenes/random-objects/random-objects.mtl)
-gram_add_scene(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/scenes/cornell-box/cornell-box.obj)
-gram_add_scene(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/scenes/cornell-box/cornell-box.mtl)
+gram_add_scene(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/scenes/cornell-box-suzanne/cornell-box-suzanne.obj)
+gram_add_scene(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/scenes/cornell-box-suzanne/cornell-box-suzanne.mtl)
+gram_add_scene(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/scenes/cornell-box-dragon/cornell-box-dragon.obj)
+gram_add_scene(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/scenes/cornell-box-dragon/cornell-box-dragon.mtl)
 gram_add_scene(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/scenes/cubes/cubes.obj)
 gram_add_scene(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/scenes/cubes/cubes.mtl)
 

@@ -128,7 +128,7 @@ static CameraControls BookCamera()
     };
 }
 
-static const std::array<SceneSetup, 5> s_Scenes
+static const std::array<SceneSetup, 6> s_Scenes
 {
     // Lit by its HDR sky alone (its three point lights are disabled for rendering in the .blend); its sun becomes a light.
     SceneSetup { .Name = "random-objects", .Camera = {}, .Sky = { .Hdr = "textures/autumn_field_puresky_4k.hdr" } },
@@ -137,7 +137,10 @@ static const std::array<SceneSetup, 5> s_Scenes
     // Alpha 0.25; the World a flat 0.05 grey. Blender's camera: (15, 0, 0.5), rotation (90, 0, 90), 50 mm, no depth
     // of field (f/22 here). Caustics on: the light off the metal monkey onto the floor (a fifth of its light), clean
     // here, where the light is a big rectangle and not the sun's half-degree disc.
-    SceneSetup { .Name = "cornell-box",
+    SceneSetup { .Name = "cornell-box-suzanne",
+                 .Camera = { .Position = { 15.0f, 0.5f, 0.0f }, .Yaw = -90.0f, .Pitch = 0.0f, .FovY = 22.9f, .FStop = 22.0f, .FocusDistance = 15.0f, .Caustics = true },
+                 .Sky = { .Color = glm::vec3(0.05087609f) } },
+    SceneSetup { .Name = "cornell-box-dragon",
                  .Camera = { .Position = { 15.0f, 0.5f, 0.0f }, .Yaw = -90.0f, .Pitch = 0.0f, .FovY = 22.9f, .FStop = 22.0f, .FocusDistance = 15.0f, .Caustics = true },
                  .Sky = { .Color = glm::vec3(0.05087609f) } },
     SceneSetup { .Name = "furnace",

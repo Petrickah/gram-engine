@@ -163,7 +163,7 @@ private:
     std::vector<BVHNode>      m_Nodes;              // both trees, as uploaded: the spheres', then the triangles'
     uint32_t                  m_TriangleRoot = 0;   // where the triangle tree starts in m_Nodes
 
-    static constexpr uint32_t m_TriangleCount = 4096;
+    static constexpr uint32_t m_TriangleCount = 262144;   // the Stanford dragon (res 2) alone is 201 031
     static constexpr uint32_t m_SphereCount   = 512;
     static constexpr uint32_t m_MaterialCount = 512;
     static constexpr uint32_t m_LightCount    = 4096;   // suns and points, then every emissive triangle
