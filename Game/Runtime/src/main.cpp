@@ -17,12 +17,14 @@
 // #include "TrianglePass.hpp"
 
 #include <array>
+#include <chrono>
 #include <cstdlib>
 #include <optional>
 #include <cstddef>
 #include <imgui.h>
 #include <memory>
 #include <random>
+#include <ranges>
 #include <vector>
 
 static Gram::Material ToMaterialComponent(const Gram::MeshStore::Material& material)
@@ -222,10 +224,7 @@ private:
         RayTracePass& rayTracePass = m_VulkanRenderer->AddPass<RayTracePass>(sky, device, shader, *m_World, *m_MeshStore, m_VulkanRenderer->GetSceneTarget());
         rayTracePass.SetCameraControls(m_Scene.Camera);
 
-#ifdef GRAM_IMGUI_ENABLED
-        rayTracePass.RegisterPanels(m_Editor);
-        m_VulkanRenderer->SetBenchmarkSettings([&rayTracePass](Gram::BenchmarkRecorder::Settings& settings) { rayTracePass.AppendBenchmarkSettings(settings); });
-#endif // #ifdef GRAM_IMGUI_ENABLED
+        GramImGuiOnly(rayTracePass.RegisterPanels(m_Editor));
 
         const Gram::VulkanShader accumulate = Gram::VulkanShader::Graphics(spec.m_Workspace, AccumulateParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
         auto& accumulatePass = m_VulkanRenderer->AddPass<PostProcessPass<AccumulateParams>>(device, accumulate, std::vector { rayTracePass.GetOutputColor() }, vk::Format::eR32G32B32A32Sfloat, [this, &rayTracePass](const PostProcessPass<AccumulateParams>::Context& ctx)
@@ -290,12 +289,21 @@ private:
         DenoisePass& denoisePass = m_VulkanRenderer->AddPass<DenoisePass>(device, std::array { accumulatePass.GetOutput(), rayTracePass.GetOutputAlbedo(), rayTracePass.GetOutputNormal() }, vk::Format::eR32G32B32A32Sfloat);
         clean = denoisePass.GetOutputColor();
         GramImGuiOnly(denoisePass.RegisterPanels(m_Editor));
-        GramImGuiOnly(m_VulkanRenderer->SetBenchmarkSettings([&rayTracePass, &denoisePass](Gram::BenchmarkRecorder::Settings& settings)
+        m_VulkanRenderer->SetBenchmarkSettings([this, &rayTracePass, &denoisePass](Gram::BenchmarkRecorder::Settings& settings)
         {
+            settings.push_back({ "scene", std::string(m_Scene.Name) });
             rayTracePass.AppendBenchmarkSettings(settings);
             denoisePass.AppendBenchmarkSettings(settings);
-        }));
+        });
+#else
+        m_VulkanRenderer->SetBenchmarkSettings([this, &rayTracePass](Gram::BenchmarkRecorder::Settings& settings)
+        {
+            settings.push_back({ "scene", std::string(m_Scene.Name) });
+            rayTracePass.AppendBenchmarkSettings(settings);
+            settings.push_back({ "denoiser", "none (OpenImageDenoise not linked)" });
+        });
 #endif // #ifdef GRAM_OIDN_ENABLED
+        // Outside the ImGui fence: what a recording's .json says about the game, and a capture's (GRAM_CAPTURE runs in Final too).
 
         // After the accumulation (it blurs the clean image), before Resample (at the depth output's resolution).
         // Set 1: binding 0 = the accumulated color, binding 1 = the ray tracer's depth (metres along the camera's axis).
@@ -371,6 +379,19 @@ private:
             };
         });
 
+        // GRAM_DISABLE_PASSES="Denoise,DepthOfField": the Profiler panel's checkboxes without the editor, so a
+        // GRAM_CAPTURE pair can differ in one pass only. The .json's disabled_passes says which were off.
+        if (const char* disable = std::getenv("GRAM_DISABLE_PASSES"))
+        {
+            for (const auto part : std::views::split(std::string_view(disable), ','))
+            {
+                const std::string_view name(part.begin(), part.end());
+                if (name.empty()) continue;
+                if (Gram::VulkanPass* pass = m_VulkanRenderer->FindPass(name)) pass->SetEnabled(false);
+                else GramWarning("GRAM_DISABLE_PASSES: no game pass named {}", name);
+            }
+        }
+
         // Kept for backwards compatibility: used to test graphics shaders / pipeline and upload data through buffers.
         // const Gram::VulkanShader triangle = Gram::VulkanShader::Graphics(spec.m_Workspace, DefaultParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
         // m_VulkanRenderer->AddPass<TrianglePass>(spec.m_Workspace / "textures" / "texture.jpg", device, triangle, *m_VulkanRenderer->GetSceneTarget());
@@ -392,6 +413,10 @@ private:
         std::filesystem::path Path;
         bool                  Quit      = false;
         bool                  Requested = false;
+        // How long the accumulation took to get there, from its first frame: restarted with it.
+        std::chrono::steady_clock::time_point Start;
+        uint64_t                              Frames      = 0;
+        uint64_t                              LastSamples = 0;
     };
     std::optional<Capture> m_Capture;
     uint64_t               m_AccumulatedSamples = 0;   // per pixel, since the accumulation last restarted
@@ -415,11 +440,41 @@ private:
             m_Capture.reset();   // saved at the start of this frame
             return;
         }
+        const auto now = std::chrono::steady_clock::now();
+        if (m_Capture->Frames == 0 || m_AccumulatedSamples <= m_Capture->LastSamples)   // the first frame, or a restart
+        {
+            m_Capture->Start  = now;
+            m_Capture->Frames = 0;
+        }
+        m_Capture->Frames++;
+        m_Capture->LastSamples = m_AccumulatedSamples;
+
         if (m_AccumulatedSamples >= m_Capture->Samples)
         {
             m_VulkanRenderer->RequestScreenshot(m_Capture->Path);
             m_Capture->Requested = true;
+            WriteCaptureSettings(*m_Capture, std::chrono::duration<double>(now - m_Capture->Start).count());
         }
+    }
+
+    // <capture>.json next to the image: the same settings as a benchmark recording's, so a capture can be made again
+    // from them (Task 5.1c), plus how many samples it waited for and how long the accumulation took. The time runs
+    // from the first accumulated frame's end to the last's: Frames - 1 frames.
+    void WriteCaptureSettings(const Capture& capture, double seconds)
+    {
+        Gram::BenchmarkRecorder::Settings settings = m_VulkanRenderer->CollectBenchmarkSettings();
+        settings.push_back({ "capture",          std::format("{} samples", capture.Samples) });
+        settings.push_back({ "capture_samples",  std::to_string(m_AccumulatedSamples) });
+        settings.push_back({ "capture_frames",   std::to_string(capture.Frames) });
+        settings.push_back({ "capture_seconds",  std::format("{:.3f}", seconds) });
+        if (capture.Frames > 1) settings.push_back({ "capture_frame_ms", std::format("{:.3f}", seconds * 1000.0 / static_cast<double>(capture.Frames - 1)) });
+
+        std::filesystem::path json = capture.Path;
+        json.replace_extension(".json");
+        std::error_code error;
+        if (json.has_parent_path()) std::filesystem::create_directories(json.parent_path(), error);
+        Gram::BenchmarkRecorder::WriteSettings(json, settings);
+        GramInfo("Capture settings: {}", json.string());
     }
     std::shared_ptr<Gram::GameAPILoader> m_GameAPI;
     std::shared_ptr<Gram::World>         m_World;

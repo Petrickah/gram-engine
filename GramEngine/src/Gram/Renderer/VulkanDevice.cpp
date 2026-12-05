@@ -33,6 +33,16 @@ bool VulkanRendererSpecification::AreDeviceExtensionsSupported(const std::vector
             }
 #endif // #ifdef GRAM_PLATFORM_APPLE
 
+            // Enabled when the device is chosen (the ray query ones only with their features: see "ray queries" below).
+            const auto named = [&available](const char* name) { return available == name; };
+            const bool optional = std::any_of(m_OptionalDeviceExtensions.begin(), m_OptionalDeviceExtensions.end(), named)
+                               || std::any_of(vkRayQueryExtensions.begin(), vkRayQueryExtensions.end(), named);
+            if (!requested && optional)
+            {
+                GramVulkanListAdded("extension: {} (optional)", available);
+                continue;
+            }
+
             GramVulkanListItem(requested, "extension: {}", available);
         }
 
@@ -296,7 +306,28 @@ bool VulkanDevice::RatePhysicalDeviceSuitability(const VulkanRendererSpecificati
     }
 #endif // GRAM_GEOMETRY_SHADERS
 
+    // Within a tier (300000 / 200000 / 100000), the device with ray queries wins over one without: from the gram
+    // distrobox the Legion Go S lists its GPU twice. Over the image-limit tie-break, never across tiers.
+    const bool rayQuery = SupportsRayQuery(deviceInstance, extensions);
+    if (rayQuery) suitabilityScore += 50000;
+    if (displayDebug) GramVulkanInfo("{} (id {}): ray queries {}", deviceName, deviceID, rayQuery ? "supported" : "not supported");
+
     return true;
+}
+
+bool VulkanDevice::SupportsRayQuery(const vk::PhysicalDevice& deviceInstance, const std::vector<std::string>& extensions)
+{
+    const bool offered = std::all_of(vkRayQueryExtensions.begin(), vkRayQueryExtensions.end(), [&extensions](const char* name) {
+        return std::find(extensions.begin(), extensions.end(), name) != extensions.end();
+    });
+    if (!offered) return false;   // the features' structures are only asked of a device that knows them
+
+    vk::PhysicalDeviceRayQueryFeaturesKHR              rayQuery     {};
+    vk::PhysicalDeviceAccelerationStructureFeaturesKHR acceleration { .pNext = &rayQuery };
+    vk::PhysicalDeviceVulkan12Features                 features12   { .pNext = &acceleration };
+    vk::PhysicalDeviceFeatures2                        features2    { .pNext = &features12 };
+    deviceInstance.getFeatures2(&features2);
+    return acceleration.accelerationStructure && rayQuery.rayQuery && features12.bufferDeviceAddress;
 }
 
 bool VulkanDevice::FindQueueFamilies(const VulkanRendererSpecification* /*rendererSpec*/, const vk::PhysicalDevice &deviceInstance, QueueFamilyIndices& indices, bool showDebug)
@@ -414,11 +445,29 @@ bool VulkanDevice::CreateLogicalDevice(const VulkanRendererSpecification* render
         if (rendererSpec->m_DisplayDebug) GramVulkanInfo("optional device extension {}: {}", optional, offered ? "enabled" : "not offered");
     }
 
+    // Ray queries where the device has them (Task 5.5 builds on this): the extensions and their features.
+    m_RayQuery = SupportsRayQuery(m_VkPhysicalDevice, m_DeviceExtensions);
+    if (m_RayQuery) deviceExtensions.insert(deviceExtensions.end(), vkRayQueryExtensions.begin(), vkRayQueryExtensions.end());
+    if (rendererSpec->m_DisplayDebug) GramVulkanInfo("ray queries: {}", m_RayQuery ? "enabled" : "not supported by this device");
+
 #ifdef GRAM_GEOMETRY_SHADERS
     m_DeviceFeatures.geometryShader = VK_TRUE;
 #endif
 
+    vk::PhysicalDeviceRayQueryFeaturesKHR rayQueryFeatures {
+        .rayQuery = vk::True
+    };
+    vk::PhysicalDeviceAccelerationStructureFeaturesKHR accelerationFeatures {
+        .pNext                 = &rayQueryFeatures,
+        .accelerationStructure = vk::True
+    };
+    vk::PhysicalDeviceVulkan12Features features12 {   // chained only with ray queries: acceleration structures need device addresses
+        .pNext               = &accelerationFeatures,
+        .bufferDeviceAddress = vk::True
+    };
+
     vk::PhysicalDeviceVulkan13Features features13 {
+        .pNext            = m_RayQuery ? static_cast<void*>(&features12) : nullptr,
         .synchronization2 = vk::True,
         .dynamicRendering = vk::True
     };

@@ -269,10 +269,7 @@ bool VulkanRenderer::StartRecording(const std::filesystem::path& folder, float i
     for (const VulkanProfiler::Timing& timing : m_Profiler.GetTimings()) passes.push_back(timing.Name);
     GramCheck(!passes.empty(), "benchmark: no GPU timings to record (timestamps not supported, or nothing measured yet)");
 
-    BenchmarkRecorder::Settings settings;
-    if (!note.empty()) settings.push_back({ "note", std::string(note) });   // first: gram benchmark's labels start with it
-    for (BenchmarkRecorder::Setting& setting : EngineBenchmarkSettings()) settings.push_back(std::move(setting));
-    if (m_BenchmarkSettings) m_BenchmarkSettings(settings);
+    BenchmarkRecorder::Settings settings = CollectBenchmarkSettings(note);
     settings.push_back({ "recording", samples > 0 ? std::format("{} samples", samples) : std::format("{:.0f} s", durationSeconds) });
 
     // From a clean image: what was accumulated before the button isn't this recording's, and its capture would mix both.
@@ -280,6 +277,15 @@ bool VulkanRenderer::StartRecording(const std::filesystem::path& folder, float i
     m_RecordingSamples = samples;
     constexpr float untilStopped = 365.0f * 24.0f * 3600.0f;   // the recorder's duration when the samples decide
     return m_Recorder.Start(folder, std::move(passes), settings, intervalSeconds, samples > 0 ? untilStopped : durationSeconds);
+}
+
+BenchmarkRecorder::Settings VulkanRenderer::CollectBenchmarkSettings(std::string_view note) const
+{
+    BenchmarkRecorder::Settings settings;
+    if (!note.empty()) settings.push_back({ "note", std::string(note) });   // first: gram benchmark's labels start with it
+    for (BenchmarkRecorder::Setting& setting : EngineBenchmarkSettings()) settings.push_back(std::move(setting));
+    if (m_BenchmarkSettings) m_BenchmarkSettings(settings);
+    return settings;
 }
 
 // What section 1 of docs/wave-2-benchmarking.md asks to write down, as far as the engine knows it.
@@ -312,6 +318,7 @@ BenchmarkRecorder::Settings VulkanRenderer::EngineBenchmarkSettings() const
     add("gpu",         device.deviceName.data());
     add("driver",      driver.driverName.data());
     add("driver_info", driver.driverInfo.data());
+    add("ray_queries", m_VulkanDevice.HasRayQuery() ? "supported" : "not supported");   // the device's, not the path used
 
     if (m_SceneTarget)
     {

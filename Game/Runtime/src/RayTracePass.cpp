@@ -413,6 +413,7 @@ void RayTracePass::Fill(RayTracerParams& params, Gram::VulkanPass::Context ctx)
         .AreaLightFirst      = m_AreaLightFirst,
         .AreaLightCount      = m_AreaLightCount,
         .AreaLightPower      = m_AreaLightPower,
+        .MarkNonFinite       = m_MarkNonFinite ? 1u : 0u,
     };
 }
 
@@ -438,6 +439,7 @@ void RayTracePass::AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings& se
     auto add = [&settings](std::string key, std::string value) { settings.push_back({ std::move(key), std::move(value) }); };
     const vk::Extent2D extent = m_OutputColor ? m_OutputColor->GetImage().GetExtent() : vk::Extent2D {};
 
+    add("ray_tracing_path",      "compute");   // the only one until RayQuery (Task 5.5): the BVH walked by the shader
     add("ray_tracer_resolution", std::format("{}x{}", extent.width, extent.height));
     add("render_scale",          std::format("{:.0f}%", m_Quality.RenderScale * 100.0f));
     add("fsr",                   UsesFsr() ? std::format("on, sharpening {:.2f}", m_Quality.Sharpening) : "off");
@@ -446,6 +448,7 @@ void RayTracePass::AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings& se
     add("samples_per_frame",     std::to_string(m_Quality.Samples));
     add("max_bounces",           std::format("{} (diffuse {}, glossy {}, transmission {})", m_CameraControls.MaxBounces, m_CameraControls.DiffuseBounces, m_CameraControls.GlossyBounces, m_CameraControls.TransmissionBounces));
     add("caustics",              m_CameraControls.Caustics ? "on" : "off");
+    if (m_MarkNonFinite) add("mark_non_finite", "on");   // magenta pixels in the capture: not an image to compare
     add("depth_of_field",        m_CameraControls.PostProcessDoF ? "post-process" : "lens");
     add("spheres",               std::to_string(m_Spheres.size()));
     add("triangles",             std::to_string(m_Triangles.size()));
@@ -471,7 +474,7 @@ void RayTracePass::DrawRayTracerUI()
         const BVHTree::Stats& t = m_TriangleTreeStats;
         ImGui::Text("triangles: %u nodes, %u leaves, depth %u, fullest leaf %u", t.Nodes, t.Leaves, t.MaxDepth, t.MaxLeafSize);
         ImGui::Text("triangles: built in %.3f ms", t.BuildMs);
-        if (s.Error.empty()) ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.0f), "valid");
+        if (t.Error.empty()) ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.0f), "valid");
         else                 ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "invalid: %s", t.Error.c_str());
 
         // Off: every ray tests every sphere (the old loop); on: through the tree. The same image either way.
@@ -511,6 +514,11 @@ void RayTracePass::DrawRayTracerUI()
             if (ImGui::SliderScalar("Sphere threshold", ImGuiDataType_U32, &m_SphereThreshold, &minTests, &maxSphereTests, nullptr, ImGuiSliderFlags_Logarithmic)) m_SceneChanged = true;
         }
         ImGui::Text("%u large sphere(s) outside the tree", m_LargeSpheresCount);
+
+        // A NaN or infinite sample, in magenta until the accumulation restarts; off, Accumulate drops it (Task 5.1b).
+        // Restarts the accumulation, so the marks are this image's only.
+        if (ImGui::Checkbox("Mark non-finite samples", &m_MarkNonFinite)) m_SceneChanged = true;
+        ImGui::SetItemTooltip("NaN or infinite samples in magenta, kept until the accumulation restarts.\nOff, the accumulation drops them.");
     }
 
 

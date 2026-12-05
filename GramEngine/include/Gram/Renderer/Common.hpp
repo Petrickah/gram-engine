@@ -23,6 +23,15 @@ inline constexpr const char* vkExternalMemoryExtension = "VK_KHR_external_memory
 inline constexpr const char* vkExternalMemoryExtension = "VK_EXT_external_memory_metal";
 #endif
 
+// Hardware ray tracing from any shader (Task 5.5): a device has it when it offers all three and their features
+// (accelerationStructure, rayQuery, and Vulkan 1.2's bufferDeviceAddress). Enabled on such a device, preferred
+// within its tier, never required (VulkanDevice::HasRayQuery). The Mac's drivers don't offer them.
+inline constexpr std::array<const char*, 3> vkRayQueryExtensions = {
+    "VK_KHR_acceleration_structure",
+    "VK_KHR_ray_query",
+    "VK_KHR_deferred_host_operations",   // required by VK_KHR_acceleration_structure
+};
+
 // The max number of frames that can be rendered at a time;
 // One active render while the other is presented on the screen.
 inline constexpr uint32_t vkMaxFramesInFlight = 2;

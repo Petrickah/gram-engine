@@ -55,6 +55,29 @@ By this repo's rule (Claude writes plumbing without learning value; new skills a
 
 With OIDN the spatial filter is a library, not written here: the devlog says "integrated", not "wrote".
 
+## Capabilities and the measurement contract (5.1a–c, 2026-12-05)
+
+**Ray queries as a capability (5.1a).** `VulkanDevice::SupportsRayQuery` asks a physical device for `vkRayQueryExtensions` (`VK_KHR_acceleration_structure`, `VK_KHR_ray_query`, and `VK_KHR_deferred_host_operations`, which the first one needs). Then it asks, through `getFeatures2`, for `accelerationStructure`, `rayQuery` and Vulkan 1.2's `bufferDeviceAddress`. A device with all of them gets +50000 in its score, enough to win within its tier but not to beat a better tier. The logical device enables them all, and `HasRayQuery()` reports it. The full extension list was already logged at trace level. The optional extensions that are offered but not enabled now show as `(optional)`. On the RTX machine the log shows the RTX 5060 Ti *supported* and the Intel UHD 770 *not supported* (listed twice by the loader), picks the RTX and enables them, with the validation layers quiet. The Mac is still to run: MoltenVK has neither extension, so it should report *not supported* and keep the compute path.
+
+**The NVIDIA-only NaN samples (5.1b).** The cause is rough glass at the critical angle. `Scatter` decides between reflection and refraction about a GGX microfacet with `ri * sinTheta > 1`. Right at the limit, NVIDIA's `refract()` computes `k < 0` and returns (0, 0, 0) while that test said "refracts". The two are rounded differently by NVIDIA's compiler, and Apple's rounds them alike. A zero direction is on neither side, so the side test (`dot(direction, N) > 0`) let it through as a refraction. `normalize()` then made it NaN, and the running average kept the pixel black to the end. It happened at the cone's tip in `random-objects` and on the Cornell box's pane.
+
+It was found with a temporary build that coloured each non-finite sample by where it first appeared: the sky, emission, the light sample, or `Scatter` per lobe, its attenuation or its direction. Every one of them, 94 and 15 pixels at 1024 samples, came from the transmission lobe's attenuation. The fix treats a degenerate direction like one on the wrong side: the smooth surface decides, and its own `refract` falls back to a reflection. With the fix, the same build found 0.
+
+What stays:
+- *Mark non-finite samples* in the Ray Tracer panel paints such a sample magenta until the accumulation restarts.
+- Accumulate drops a non-finite sample (blend weight 0) instead of averaging it in.
+
+At 4096 samples with Denoise off, `random-objects` and the Cornell box have 0 pure black pixels (64 and 54 before, `wave-3-windows-rtx-benchmarks.md`).
+
+**The measurement contract (5.1c).** A recording and a capture now write the same settings. `VulkanRenderer::CollectBenchmarkSettings` gathers the note, the engine's settings and the game's. Besides the resolution, samples per frame, bounce limits, tone mapping, sky and BVH, they include:
+- `ray_queries`;
+- `scene`;
+- `ray_tracing_path` (`compute` until 5.5 adds `RayQuery`);
+- `denoiser` (which device, quality, shared or host memory);
+- `disabled_passes`.
+
+Every capture, from `GRAM_CAPTURE` or Take Picture, writes `<image>.json` beside it, adding `capture_samples`, `capture_frames`, `capture_seconds` and `capture_frame_ms`. `GRAM_DISABLE_PASSES="Denoise,ToneMapping"` does the Profiler panel's checkboxes without the editor, so a pair of captures can differ in one pass. Two compute baselines on the RTX (`random-objects`, 1920x1080, 256 samples, Denoise off) had the same settings and identical images, bit for bit; only the time differed, 61.7 and 61.3 ms a frame. With OIDN on (balanced, shared memory) the pair is identical too.
+
 ## Open
 
 - The DoD's threshold (30 FPS at 1080p, 1 sample per pixel, on the RTX) is a proposal. OIDN's cost at 1920x1080 on the RTX is unknown until 5.2b measures it: with ~25 ms of compute ray tracing today, the 33 ms budget depends on `RayQuery` saving time.

@@ -74,7 +74,7 @@ Geometry, shadows, the camera, the gold and the glass all line up; what differs 
 
 ## Next
 
-- **Find the NVIDIA-only NaN samples** (the Mac has none, above): a debug check that writes a magenta pixel where `!all(isfinite(color))` finds the paths that make them, and guarding the accumulation against non-finite samples keeps one bad sample from ruining a 4096-sample image.
+- ~~**Find the NVIDIA-only NaN samples**~~ Done 2026-12-05 (Task 5.1b): rough glass at the critical angle, where `refract()` returned (0, 0, 0) and `normalize()` made it NaN; fixed, and the accumulation drops non-finite samples (`wave-5-real-time.md`).
 - **Record caustics on and off with the same sample count** before reading the +2.5%.
 - **Nsight Graphics** on this machine (as `wave-3-kernel-performance.md`'s *Next* says) for the kernel's registers and occupancy, and for why low resolutions don't fill the GPU.
 - **A closer AgX** if the comparison with Blender should come down to the noise: the brightness and the purple blue are the tone mapping, not the renderer.

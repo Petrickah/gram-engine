@@ -73,6 +73,9 @@ public:
     // configuration, resolution, V-Sync, disabled passes) plus the game's, from the function it set here.
     using BenchmarkSettingsFunction = std::function<void(BenchmarkRecorder::Settings&)>;
     void SetBenchmarkSettings(BenchmarkSettingsFunction settings) { m_BenchmarkSettings = std::move(settings); }
+    // Everything a recording's .json holds before its "recording" entry: the note (if any), the engine's, the game's.
+    // Also what a capture without the editor (GRAM_CAPTURE) writes next to its image, so both are compared alike.
+    BenchmarkRecorder::Settings CollectBenchmarkSettings(std::string_view note = {}) const;
     // A game that accumulates its image over frames (a path tracer) tells the benchmark how: `Restart` starts the
     // accumulation over (a recording starts from a clean image), `Samples` is how many per pixel it has so far,
     // which a recording can run until. Without it, recordings only run for a duration.

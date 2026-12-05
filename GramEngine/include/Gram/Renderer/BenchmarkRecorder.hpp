@@ -39,11 +39,13 @@ public:
     float                        GetDuration() const { return m_Duration; }
     const std::filesystem::path& GetPath()     const { return m_Path;     }   // the CSV, also once stopped
 
+    // `settings` as a flat JSON object, in their order: a recording's .json, and a capture's (GRAM_CAPTURE, Take Picture).
+    static void WriteSettings(const std::filesystem::path& path, const Settings& settings);
+
 private:
     // One CSV row for the interval just gathered, then that interval emptied for the next one.
     void WriteRow();
 
-    static void WriteSettings(const std::filesystem::path& path, const Settings& settings);
 
 private:
     std::ofstream            m_File;

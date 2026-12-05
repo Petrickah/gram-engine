@@ -28,6 +28,14 @@ VSOutput VSMain(in VSInput input)
 [shader("pixel")]
 float4 PSMain(in VSOutput input) : SV_TARGET
 {
-    float3 colorSample = Color.Sample(ColorSampler, input.TexCoord).rgb;
-    return float4(colorSample, 1.0f / float(Params.FrameCount + 1));
+    const float4 colorSample = Color.Sample(ColorSampler, input.TexCoord);
+
+    // The ray tracer's Mark non-finite samples: a marked pixel replaces what was there, so it stays magenta.
+    if (colorSample.a == 0.5f) return float4(colorSample.rgb, 1.0f);
+
+    // A NaN or infinite sample would stay in the average to the end (a black pixel): dropped instead, the pixel keeping
+    // what it had (blend weight 0); on the first frame there's nothing to keep, so black.
+    if (!all(isfinite(colorSample.rgb))) return float4(0.0f, 0.0f, 0.0f, Params.FrameCount == 0 ? 1.0f : 0.0f);
+
+    return float4(colorSample.rgb, 1.0f / float(Params.FrameCount + 1));
 }

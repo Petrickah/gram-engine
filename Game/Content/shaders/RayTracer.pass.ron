@@ -36,6 +36,7 @@ Pass(
         Field(name: "area_light_count",     ty: U32),    // after the suns and points; one of them, picked by power, at each diffuse hit
         Field(name: "area_light_power",     ty: F32),    // the emissive triangles' power in all (luminance of the emission x area): picking one
                                                          // of emission Le has the probability luminance(Le) x its area / this (MIS needs it per hit)
+        Field(name: "mark_non_finite",      ty: U32),    // 1: a NaN or infinite sample shows magenta until the accumulation restarts
     ],
     buffers: [
         Buffer(name: "spheres", element: "SphereData", fields: [

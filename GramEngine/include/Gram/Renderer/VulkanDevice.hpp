@@ -44,6 +44,11 @@ public:
     bool IsExtensionEnabled(std::string_view name) const;
     // The device's UUID (VkPhysicalDeviceIDProperties), the same one CUDA and OpenImageDenoise report for this GPU.
     std::array<uint8_t, VK_UUID_SIZE> GetDeviceUUID() const;
+    // Acceleration structures and ray queries enabled on the logical device (vkRayQueryExtensions and their features).
+    bool HasRayQuery() const { return m_RayQuery; }
+
+    // Whether a physical device offers vkRayQueryExtensions and supports their features.
+    static bool SupportsRayQuery(const vk::PhysicalDevice& deviceInstance, const std::vector<std::string>& extensions);
 
     VkDevice GetLogicalDevice() const  { return static_cast<VkDevice>(m_VkDevice); }
     VkPhysicalDevice GetPhysicalDevice() const { return static_cast<VkPhysicalDevice>(m_VkPhysicalDevice); }
@@ -70,6 +75,7 @@ private:
 
     float    m_TimestampPeriod    = 0.0f;
     uint32_t m_TimestampValidBits = 0;
+    bool     m_RayQuery           = false;
 };
 
 GRAM_NAMESPACE_END

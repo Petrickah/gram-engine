@@ -1,0 +1,31 @@
+{
+    "configurations": [
+        {
+            "name": "Win32",
+            "intelliSenseMode": "windows-msvc-x64",
+            "cppStandard": "c++20",
+            "includePath": [
+                "${workspaceFolder}/GramEngine/include",
+                "${workspaceFolder}/Game/Content",
+                "${workspaceFolder}/Game/Runtime/src",
+                "${workspaceFolder}/Game/Runtime/build-windows-debug/vcpkg_installed/x64-windows-static/include",
+                "${workspaceFolder}/Game/Runtime/build-windows-debug/_deps/spdlog-src/include",
+                "${workspaceFolder}/Game/Runtime/build-windows-debug/_deps/oidn-src/include"
+            ],
+            "defines": [
+                "WIN32",
+                "_WINDOWS",
+                "_DEBUG",
+                "VULKAN_HPP_NO_CONSTRUCTORS",
+                "VULKAN_HPP_NO_EXCEPTIONS",
+                "GRAM_CONFIG_DEBUG",
+                "SPDLOG_COMPILED_LIB",
+                "GRAM_OIDN_ENABLED"
+            ],
+            "forcedInclude": [
+                "${workspaceFolder}/GramEngine/include/Gram/Application/Common.hpp"
+            ]
+        }
+    ],
+    "version": 4
+}

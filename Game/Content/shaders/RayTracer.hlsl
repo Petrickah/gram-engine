@@ -583,10 +583,14 @@ bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 at
 
         // hit.Normal faces the ray, so a reflection must leave on its side (dot > 0) and a refraction go through
         // (dot < 0). At grazing angles a tilted facet can send it to the wrong one: then the smooth surface decides
-        // (ending the path there drew a dark rim around the cone).
+        // (ending the path there drew a dark rim around the cone). Right at the critical angle, `ri * sinTheta > 1`
+        // can say it refracts while refract() finds total internal reflection and returns (0, 0, 0): NVIDIA's
+        // compiler rounds them apart, Apple's didn't. That direction is on neither side (dot = 0, so it passed as a
+        // refraction), and normalize() made it NaN, a black pixel for the rest of the accumulation (Task 5.1b).
         bool usedSmooth   = false;
         const bool wanted = lobe == g_LobeGlossy;
-        if ((dot(direction, hit.Normal) > 0.0f) != wanted)
+        const bool degenerate = dot(direction, direction) < 1e-8f;
+        if (degenerate || (dot(direction, hit.Normal) > 0.0f) != wanted)
         {
             usedSmooth = true;
             const float3 refracted = refract(ray.Direction, hit.Normal, ri);   // (0, 0, 0) past the critical angle
@@ -973,5 +977,18 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     Depth[id.xy]  = depth;
     Albedo[id.xy] = float4(albedo, 1.0f);
     Normal[id.xy] = float4(normal, 1.0f);
+
+    // The Ray Tracer panel's Mark non-finite samples (Task 5.1b): a NaN or infinite sample in magenta, kept until the
+    // accumulation restarts. Alpha 0.5 marks it, for this shader next frame and for Accumulate, which takes it whole
+    // instead of averaging it away (and otherwise drops a non-finite sample).
+    if (Params.MarkNonFinite != 0)
+    {
+        const bool marked = Params.AccumulatedFrames > 0 && Result[id.xy].a == 0.5f;
+        if (marked || !all(isfinite(color)))
+        {
+            Result[id.xy] = float4(1.0f, 0.0f, 1.0f, 0.5f);
+            return;
+        }
+    }
     Result[id.xy] = float4(color,  1.0f);
 }

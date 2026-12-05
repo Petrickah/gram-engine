@@ -147,6 +147,7 @@ private:
 
     bool           m_DebugWholePath = false;     // the heat map counts every bounce, not only the camera's ray
     uint32_t       m_DebugView         = 0;      // the heat map: 0 off, 1 box tests, 2 sphere tests, 3 both
+    bool           m_MarkNonFinite     = false;  // NaN or infinite samples in magenta, kept until the accumulation restarts
     uint32_t       m_BoxThreshold      = 64;     // the heat map: box tests for full red
     uint32_t       m_SphereThreshold   = 16;     // ... sphere tests for full blue
     uint32_t       m_LargeSpheresCount = 0;      // Spheres[0, m_LargeCount): outside the tree (the ground)
