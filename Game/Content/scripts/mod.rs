@@ -1,5 +1,6 @@
 pub mod greeter;
 pub mod bob;
+pub mod rotate;
 
 use crate::prelude::*;
 
@@ -12,5 +13,5 @@ fn tick(time: Time, delta_time: DeltaTime) {
 
 export_game! {
     events: { "greet" => [greeter::greet1, greeter::greet2] },
-    update: [tick, bob::bob],
+    update: [tick, bob::bob, rotate::rotate, rotate::orbit],
 }

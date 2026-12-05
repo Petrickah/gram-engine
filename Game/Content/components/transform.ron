@@ -1,0 +1,8 @@
+Component(
+    name: "Transform",
+    fields: [
+        Field(name: "position", ty: Vec3),
+        Field(name: "rotation", ty: Vec3),
+        Field(name: "scale",    ty: Vec3),
+    ],
+)

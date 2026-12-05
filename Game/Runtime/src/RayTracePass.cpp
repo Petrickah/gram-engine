@@ -14,6 +14,11 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <glm/ext/matrix_transform.hpp>
+#include <glm/fwd.hpp>
+#include <glm/geometric.hpp>
+#include <glm/gtc/constants.hpp>
+#include <glm/trigonometric.hpp>
 #include <imgui.h>
 #include <numbers>
 #include <utility>
@@ -131,21 +136,33 @@ bool RayTracePass::PackScene()
 
         const uint32_t materialIndex = static_cast<uint32_t>(materials.size() - 1);
 
+        glm::mat4 M = glm::identity<glm::mat4>();
+        const Gram::Transform* t = m_World.Get<Gram::Transform>(entity);
+        if (t) M 
+            = glm::translate(M, t->Position)
+            * glm::rotate(M, glm::radians(t->Rotation.z), glm::vec3(0.0f, 0.0f, 1.0f))
+            * glm::rotate(M, glm::radians(t->Rotation.y), glm::vec3(0.0f, 1.0f, 0.0f))
+            * glm::rotate(M, glm::radians(t->Rotation.x), glm::vec3(1.0f, 0.0f, 0.0f))
+            * glm::scale(M, t->Scale)
+            ;
+
+        const glm::vec3 pivot = object.Bounds.Center();
+        const glm::mat3 N = glm::transpose(glm::inverse(glm::mat3(M)));   // for normals
         
         for (size_t index = 0; index + 2 < object.Corners.size(); index += 3)
         {
-            const glm::vec3 v1   = positions[object.Corners[index + 0].Position];
-            const glm::vec3 v2   = positions[object.Corners[index + 1].Position];
-            const glm::vec3 v3   = positions[object.Corners[index + 2].Position];
+            const glm::vec3 v1   = M * glm::vec4(positions[object.Corners[index + 0].Position] - pivot, 1.0f);
+            const glm::vec3 v2   = M * glm::vec4(positions[object.Corners[index + 1].Position] - pivot, 1.0f);
+            const glm::vec3 v3   = M * glm::vec4(positions[object.Corners[index + 2].Position] - pivot, 1.0f);
             const glm::vec3 flat = glm::normalize(glm::cross(v2 - v1, v3 - v1));
             const auto normalOf = [&](const Gram::MeshStore::Corner& c)
             {
                 return c.Normal == Gram::MeshStore::NoIndex ? flat : normals[c.Normal];
             };
             
-            const glm::vec3 n1 = normalOf(object.Corners[index + 0]);
-            const glm::vec3 n2 = normalOf(object.Corners[index + 1]);
-            const glm::vec3 n3 = normalOf(object.Corners[index + 2]);
+            const glm::vec3 n1 = glm::normalize(N * normalOf(object.Corners[index + 0]));
+            const glm::vec3 n2 = glm::normalize(N * normalOf(object.Corners[index + 1]));
+            const glm::vec3 n3 = glm::normalize(N * normalOf(object.Corners[index + 2]));
 
             triangles.push_back(TriangleData {
                 .Vertex1  = v1, .Normal1  = n1,
@@ -153,9 +170,11 @@ bool RayTracePass::PackScene()
                 .Vertex3  = v3, .Normal3  = n3,
                 .Material = materialIndex,
             });
+
             if (emissive) areaLights.push_back(LightData { .Kind = 2, .Radiance = material->Emission, .Position = v1, .Edge1 = v2 - v1, .Edge2 = v3 - v1 });
         }
     });
+
     if (full) GramWarning("RayTracePass: the scene has more than {} triangles or {} materials, the rest isn't drawn", m_TriangleCount, m_MaterialCount);
 
     // Each DirectionalLight: kind 0 in the Lights buffer, everything the shader needs already worked out.
@@ -366,8 +385,40 @@ void RayTracePass::Fill(RayTracerParams& params, Gram::VulkanPass::Context ctx)
     // The image's own size, not the swapchain's: the ray tracer fills the target, whatever the window.
     const vk::Extent2D extent = m_OutputColor->GetImage().GetExtent();
 
-    const float yaw   = glm::radians(m_CameraControls.Yaw);
-    const float pitch = glm::radians(m_CameraControls.Pitch);
+    glm::vec3 position = { -12.0f, 6.5f, 12.5f };
+    float     yaw      = glm::radians( 47.5f);
+    float     pitch    = glm::radians(-17.5f);
+    float     fovy     = glm::radians( 23.0f);
+    float     fstop    = 01.8f;
+    float     bokeh    = 01.0f;
+    float     focus    = 12.5f;
+
+    auto differs = [](const auto& a, const auto& b)
+    {
+        return sizeof(a) == sizeof(b) && std::memcmp(&a, &b, sizeof(a)) != 0;
+    };
+
+    m_World.Each<Gram::Camera>([&](Gram::ObjectID entity, const Gram::Camera& camera)
+    {
+        if (const Gram::Transform* cameraTransform = m_World.Get<Gram::Transform>(entity))
+        {
+            position = cameraTransform->Position;
+            yaw      = glm::radians(cameraTransform->Rotation.y);
+            pitch    = glm::radians(cameraTransform->Rotation.x);
+            fovy     = glm::radians(camera.FovY);
+            fstop    = camera.FStop;
+            bokeh    = camera.BokehScale;
+            focus    = camera.FocusDistance;
+            
+            m_SceneChanged |= differs(m_Camera, camera) || differs(m_CameraTransform, *cameraTransform);
+
+            if (m_SceneChanged)
+            { 
+                m_Camera = camera;
+                m_CameraTransform = *cameraTransform;
+            }
+        }
+    });
 
     const glm::vec3 forward = glm::normalize(glm::vec3(std::cos(pitch) * std::sin(yaw), std::sin(pitch), -std::cos(pitch) * std::cos(yaw)));
     const glm::vec3 right   = glm::normalize(glm::cross(forward, glm::vec3(0.0f, 1.0f, 0.0f)));   // lumea are Y în sus
@@ -376,24 +427,25 @@ void RayTracePass::Fill(RayTracerParams& params, Gram::VulkanPass::Context ctx)
     // One unit = 1 m. The focal length a full-frame camera (a 24 mm tall sensor) needs for this FOV, and
     // the lens's radius at this f-stop: N = focal length / aperture diameter, so radius = f / (2N).
     constexpr float sensorHeight = 0.024f;
-    const     float tanHalfFovY  = std::tan(glm::radians(m_CameraControls.FovY) * 0.5f);
+    const     float tanHalfFovY  = std::tan(fovy * 0.5f);
     const     float focalLength  = (sensorHeight * 0.5f) / tanHalfFovY;
     // With the post-process depth of field, the ray tracer stays a pinhole: everything sharp, blurred afterwards.
-    const     float lensRadius   = m_CameraControls.PostProcessDoF ? 0.0f : focalLength / (2.0f * m_CameraControls.FStop) * m_CameraControls.BokehScale;
+    const     float lensRadius   = m_CameraControls.PostProcessDoF ? 0.0f : focalLength / (2.0f * fstop) * bokeh;
 
     // The accumulation starts over with a changed scene or new outputs (a resize, a render scale): their old content is gone.
     const bool     restart           = std::exchange(m_SceneChanged, false) || m_OutputGeneration != m_OutputColor->GetGeneration();
     m_OutputGeneration               = m_OutputColor->GetGeneration();
     const uint32_t accumulatedFrames = m_Accumulation ? m_Accumulation(restart) : 0u;
 
-    params = RayTracerParams {
-        .Position            = m_CameraControls.Position,      .TanHalfFovY  = tanHalfFovY,
-        .Right               = right,                          .Aspect       = static_cast<float>(extent.width) / static_cast<float>(extent.height),
-        .Up                  = up,                             .SphereCount  = static_cast<uint32_t>(m_Spheres.size()),
-        .Forward             = forward,                        .FrameIndex   = m_FrameCounter++,
-        .Samples             = m_Quality.Samples,              .SampleScale  = 1.0f / static_cast<float>(m_Quality.Samples),
-        .MaxBounces          = m_CameraControls.MaxBounces,    .LensRadius   = lensRadius,
-        .FocusDistance       = m_CameraControls.FocusDistance,
+    params = RayTracerParams
+    {
+        .Position            = position, .TanHalfFovY  = tanHalfFovY,
+        .Right               = right,                                                                .Aspect       = static_cast<float>(extent.width) / static_cast<float>(extent.height),
+        .Up                  = up,                                                                   .SphereCount  = static_cast<uint32_t>(m_Spheres.size()),
+        .Forward             = forward,                                                              .FrameIndex   = m_FrameCounter++,
+        .Samples             = m_Quality.Samples,                                                    .SampleScale  = 1.0f / static_cast<float>(m_Quality.Samples),
+        .MaxBounces          = m_CameraControls.MaxBounces,                                          .LensRadius   = lensRadius,
+        .FocusDistance       = focus,
         .NodeCount           = static_cast<uint32_t>(m_Nodes.size()),   // both trees: the spheres' [0, TriangleRoot), the triangles' after
         .UseBvh              = m_UseBvh ? 1u : 0u,
         .LargeCount          = m_LargeSpheresCount,
@@ -447,7 +499,7 @@ void RayTracePass::AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings& se
     add("tone_mapping",          std::format("{}, exposure {:+.1f} EV, contrast {:.2f}, saturation {:.2f}", curves[static_cast<uint32_t>(m_ToneMapping.Curve)], m_ToneMapping.Exposure, m_ToneMapping.Contrast, m_ToneMapping.Saturation));
     add("samples_per_frame",     std::to_string(m_Quality.Samples));
     add("max_bounces",           std::format("{} (diffuse {}, glossy {}, transmission {})", m_CameraControls.MaxBounces, m_CameraControls.DiffuseBounces, m_CameraControls.GlossyBounces, m_CameraControls.TransmissionBounces));
-    add("caustics",              m_CameraControls.Caustics ? "on" : "off");
+    add("caustics",                  m_CameraControls.Caustics ? "on" : "off");
     if (m_MarkNonFinite) add("mark_non_finite", "on");   // magenta pixels in the capture: not an image to compare
     add("depth_of_field",        m_CameraControls.PostProcessDoF ? "post-process" : "lens");
     add("spheres",               std::to_string(m_Spheres.size()));
@@ -599,15 +651,7 @@ void RayTracePass::DrawRayTracerUI()
     if (ImGui::CollapsingHeader("Camera", ImGuiTreeNodeFlags_CollapsingHeader | ImGuiTreeNodeFlags_DefaultOpen))
     {
         CameraControls& c = m_CameraControls;
-        changed |= ImGui::DragFloat3  ("Camera Position"       , &c.Position.x   , 0.05f);
-        changed |= ImGui::DragFloat   ("Camera Yaw"            , &c.Yaw          , 0.05f);
-        changed |= ImGui::DragFloat   ("Camera Pitch"          , &c.Pitch        , 0.05f, -89.0f, 89.0f);   // la ±90, „înainte” devine paralel cu „sus” și produsul vectorial dă zero
-        changed |= ImGui::SliderFloat ("Camera FOV"            , &c.FovY         , +10.00f, 120.00f);
-        changed |= ImGui::SliderFloat ("Camera F-Stop"         , &c.FStop        , 1.4f, 22.0f, "f/%.1f");
-        changed |= ImGui::DragFloat   ("Camera Focus Distance" , &c.FocusDistance, 0.01f, 0.1f, 100.0f, "%.2f m");
-        // Logarithmic: 1-2x and 50-100x are equally easy to reach.
-        changed |= ImGui::SliderFloat ("Camera Bokeh Scale"    , &c.BokehScale   , 1.0f, 100.0f, "%.1fx", ImGuiSliderFlags_Logarithmic);
-        changed |= ImGui::Checkbox    ("Depth of Field as Post-Process", &c.PostProcessDoF);
+        changed |= ImGui::Checkbox("Depth of Field as Post-Process", &c.PostProcessDoF);
     }
 
     if (changed) m_SceneChanged = true;

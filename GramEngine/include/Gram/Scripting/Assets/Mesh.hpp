@@ -1,8 +1,10 @@
 #pragma once
 
 #include "Gram/Scripting/ECS/World.hpp"
+#include "Gram/Scripting/Math/AABB.hpp"
 #include <cstdint>
 #include <filesystem>
+#include <glm/fwd.hpp>
 #include <string>
 #include <vector>
 
@@ -29,6 +31,7 @@ public:
     struct Object
     {
         std::string         Name;
+        AABBBox             Bounds   = AABBBox::EmptyBox();
         uint32_t            Material = 0;   // into GetMaterials; 0 = the default one, when the file names none
         std::vector<Corner> Corners;        // 3 per triangle
     };

@@ -4,6 +4,7 @@
 #include "Gram/Renderer/VulkanRenderTarget.hpp"
 #include "Gram/Renderer/VulkanShader.hpp"
 #include "Gram/Scripting/Assets/Mesh.hpp"
+#include "Gram/Scripting/ECS/ObjectID.hpp"
 #include "Gram/Scripting/ECS/World.hpp"
 #include "Gram/Scripting/GameAPI.hpp"
 #include "Gram/Editor/Editor.hpp"
@@ -46,8 +47,10 @@ static Gram::Material ToMaterialComponent(const Gram::MeshStore::Material& mater
 struct SceneSetup
 {
     std::string_view Name;
-    CameraControls   Camera;
+    Gram::Transform  Transform;
+    Gram::Camera     Camera;
     SkySetup         Sky;
+    bool             Caustics = false;               // the sun off a reflection or through glass onto a diffuse surface: fireflies
     bool             FromFile = true;                // Content/scenes/<Name>/<Name>.obj; false: Populate makes it
     void           (*Populate)(Gram::World&) = nullptr;
 };
@@ -115,40 +118,59 @@ static void PopulateBook(Gram::World& world)
 
 // The book's camera: from (13, 2, 3) looking at the origin, vfov 20 degrees, focused at 10. Pitch and yaw are the
 // inverse of how RayTracePass::Fill turns them into the forward vector.
-static CameraControls BookCamera()
+static Gram::Camera BookCamera()
+{
+    return Gram::Camera
+    {
+        .FovY          = 20.0f,
+        .FocusDistance = 10.0f,
+    };
+}
+static Gram::Transform BookTransform()
 {
     const glm::vec3 position(13.0f, 2.0f, 3.0f);
     const glm::vec3 forward = glm::normalize(glm::vec3(0.0f) - position);
-    return CameraControls {
-        .Position      = position,
-        .Yaw           = glm::degrees(std::atan2(forward.x, -forward.z)),
-        .Pitch         = glm::degrees(std::asin(forward.y)),
-        .FovY          = 20.0f,
-        .FocusDistance = 10.0f,
+
+    return Gram::Transform
+    {
+        .Position = position,
+        .Rotation = glm::vec3(glm::degrees(std::asin(forward.y)), glm::degrees(std::atan2(forward.x, -forward.z)), 0.0f),
+        .Scale    = glm::vec3(1.0f)
     };
 }
 
 static const std::array<SceneSetup, 6> s_Scenes
 {
     // Lit by its HDR sky alone (its three point lights are disabled for rendering in the .blend); its sun becomes a light.
-    SceneSetup { .Name = "random-objects", .Camera = {}, .Sky = { .Hdr = "textures/autumn_field_puresky_4k.hdr" } },
-    SceneSetup { .Name = "cubes",          .Camera = {}, .Sky = { .Hdr = "textures/autumn_field_puresky_4k.hdr" } },
+    SceneSetup { .Name      = "random-objects",
+                     .Transform = { .Position = { -12.0f, 6.5f, 12.5f }, .Rotation = { -17.5f, 47.5f, 0.0f }, .Scale = glm::vec3(1.0f) },
+                     .Camera    = { .FovY = 23.0f, .FStop = 1.8f, .FocusDistance = 12.5f, .BokehScale = 1.0f, },
+                     .Sky       = { .Hdr = "textures/autumn_field_puresky_4k.hdr" }, .Caustics = false },
+    SceneSetup { .Name      = "cubes",
+                     .Transform = { .Position = { -12.0f, 6.5f, 12.5f }, .Rotation = { -17.5f, 47.5f, 0.0f }, .Scale = glm::vec3(1.0f) },
+                     .Camera    = { .FovY = 23.0f, .FStop = 1.8f, .FocusDistance = 12.5f, .BokehScale = 1.0f },
+                     .Sky       = { .Hdr = "textures/autumn_field_puresky_4k.hdr" }, .Caustics = false },
     // A closed box lit by the emissive rectangle in its ceiling (an area light), behind a pane of frosted glass at
     // Alpha 0.25; the World a flat 0.05 grey. Blender's camera: (15, 0, 0.5), rotation (90, 0, 90), 50 mm, no depth
     // of field (f/22 here). Caustics on: the light off the metal monkey onto the floor (a fifth of its light), clean
     // here, where the light is a big rectangle and not the sun's half-degree disc.
-    SceneSetup { .Name = "cornell-box-suzanne",
-                 .Camera = { .Position = { 15.0f, 0.5f, 0.0f }, .Yaw = -90.0f, .Pitch = 0.0f, .FovY = 22.9f, .FStop = 22.0f, .FocusDistance = 15.0f, .Caustics = true },
-                 .Sky = { .Color = glm::vec3(0.05087609f) } },
-    SceneSetup { .Name = "cornell-box-dragon",
-                 .Camera = { .Position = { 15.0f, 0.5f, 0.0f }, .Yaw = -90.0f, .Pitch = 0.0f, .FovY = 22.9f, .FStop = 22.0f, .FocusDistance = 15.0f, .Caustics = true },
-                 .Sky = { .Color = glm::vec3(0.05087609f) } },
-    SceneSetup { .Name = "furnace",
-                 .Camera = { .Position = { 0.0f, 0.0f, 12.0f }, .Yaw = 0.0f, .Pitch = 0.0f, .FovY = 35.0f, .FStop = 22.0f, .FocusDistance = 12.0f },
-                 .Sky = { .Color = glm::vec3(1.0f) }, .FromFile = false, .Populate = PopulateFurnace },
+    SceneSetup { .Name  = "cornell-box-suzanne",
+                 .Transform = { .Position = { 15.0f, 0.5f, 0.0f }, .Rotation = { 0.0f, -90.0f, 0.0f }, .Scale = glm::vec3(1.0f) },
+                 .Camera    = { .FovY = 22.9f, .FStop = 22.0f, .FocusDistance = 15.0f },
+                 .Sky       = { .Color = glm::vec3(0.05087609f) }, .Caustics = true },
+    SceneSetup { .Name  = "cornell-box-dragon",
+                 .Transform = { .Position = { 15.0f, 0.5f, 0.0f }, .Rotation = { 0.0f, -90.0f, 0.0f }, .Scale = glm::vec3(1.0f) },
+                 .Camera    = { .FovY = 22.9f, .FStop = 22.0f, .FocusDistance = 15.0f },
+                 .Sky       = { .Color = glm::vec3(0.05087609f) }, .Caustics = true },
+    SceneSetup { .Name  = "furnace",
+                 .Transform = { .Position = { 0.0f, 0.0f, 12.0f }, .Rotation = glm::vec3(0.0f), .Scale = glm::vec3(1.0f) },
+                 .Camera    = { .FovY = 35.0f, .FStop = 22.0f, .FocusDistance = 12.0f },
+                 .Sky       = { .Color = glm::vec3(1.0f) }, .Caustics = false, .FromFile = false, .Populate = PopulateFurnace },
     // Spheres only, under random-objects' sky (the book's is a blue-white gradient; the HDR's sun lights it better).
-    SceneSetup { .Name = "book", .Camera = BookCamera(), .Sky = { .Hdr = "textures/autumn_field_puresky_4k.hdr" },
-                 .FromFile = false, .Populate = PopulateBook },
+    SceneSetup { .Name  = "book",
+                 .Transform = BookTransform(),
+                 .Camera    = BookCamera(),
+                 .Sky       = { .Hdr = "textures/autumn_field_puresky_4k.hdr" }, .Caustics = false, .FromFile  = false, .Populate = PopulateBook },
 };
 
 // The scene's name from the command line (`gram run -- --scene furnace`), set by CreateApplication before the
@@ -191,11 +213,22 @@ public:
             const auto& objects     = m_MeshStore->GetObjects();
             const auto& materials = m_MeshStore->GetMaterials();
 
+            Gram::ObjectID camera = m_World->CreateEntity();
+            m_World->Add<Gram::Transform>(camera, m_Scene.Transform);
+            m_World->Add<Gram::Camera>(camera, m_Scene.Camera);
+
             for (uint32_t i = 0; i < objects.size(); i++)
             {
+                Gram::Mesh mesh {};
+                mesh.Object = i;
+                const size_t n = std::min(objects[i].Name.length(), sizeof(mesh.Name) - 1);
+                std::memcpy(mesh.Name, objects[i].Name.data(), n);
+                mesh.Name[n] = '\0';
+                
                 Gram::ObjectID entity = m_World->CreateEntity();
-                m_World->Add<Gram::Mesh>(entity, { .Object = i });
+                m_World->Add<Gram::Mesh>(entity, mesh);
                 m_World->Add<Gram::Material>(entity, ToMaterialComponent(materials[objects[i].Material]));
+                m_World->Add<Gram::Transform>(entity, { .Position = objects[i].Bounds.Center(), .Rotation = glm::vec3(0.0f), .Scale = glm::vec3(1.0f) });
             }
         }
         
@@ -225,7 +258,7 @@ private:
         SkySetup sky = m_Scene.Sky;
         if (!sky.Hdr.empty()) sky.Hdr = spec.m_Workspace / sky.Hdr;   // next to the executable
         RayTracePass& rayTracePass = m_VulkanRenderer->AddPass<RayTracePass>(sky, device, shader, *m_World, *m_MeshStore, m_VulkanRenderer->GetSceneTarget());
-        rayTracePass.SetCameraControls(m_Scene.Camera);
+        rayTracePass.SetCameraControls(CameraControls { .Caustics = m_Scene.Caustics });
 
         GramImGuiOnly(rayTracePass.RegisterPanels(m_Editor));
 
@@ -311,20 +344,21 @@ private:
         // After the accumulation (it blurs the clean image), before Resample (at the depth output's resolution).
         // Set 1: binding 0 = the accumulated color, binding 1 = the ray tracer's depth (metres along the camera's axis).
         const Gram::VulkanShader dof = Gram::VulkanShader::Graphics(spec.m_Workspace, DepthOfFieldParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
-        auto& dofPass = m_VulkanRenderer->AddPass<PostProcessPass<DepthOfFieldParams>>(device, dof, std::vector { clean, rayTracePass.GetOutputDepth() }, vk::Format::eR32G32B32A32Sfloat, [&rayTracePass](const PostProcessPass<DepthOfFieldParams>::Context& ctx)
+        auto& dofPass = m_VulkanRenderer->AddPass<PostProcessPass<DepthOfFieldParams>>(device, dof, std::vector { clean, rayTracePass.GetOutputDepth() }, vk::Format::eR32G32B32A32Sfloat, [&world = m_World, &rayTracePass](const PostProcessPass<DepthOfFieldParams>::Context& ctx)
         {
             const CameraControls& c = rayTracePass.GetCameraControls();
+            const Gram::Camera& cam = rayTracePass.GetCamera();
 
             // The same lens as the ray tracer's (RayTracePass::Record): a full-frame sensor, the focal length
             // its FOV needs, the aperture's diameter A = f / N. A point at depth d is focused behind the sensor,
             // so it lands as a disc of diameter A * f * |d - s| / (d * (s - f)) on it (s = focus distance);
             // divided by the sensor's height, times the image's height in pixels, it's in pixels.
             constexpr float sensorHeight = 0.024f;
-            const     float focalLength  = (sensorHeight * 0.5f) / std::tan(glm::radians(c.FovY) * 0.5f);
-            const     float aperture     = focalLength / c.FStop;
-            const     float focus        = std::max(c.FocusDistance, focalLength * 1.01f);   // s > f, or nothing focuses
+            const     float focalLength  = (sensorHeight * 0.5f) / std::tan(glm::radians(cam.FovY) * 0.5f);
+            const     float aperture     = focalLength / cam.FStop;
+            const     float focus        = std::max(cam.FocusDistance, focalLength * 1.01f);   // s > f, or nothing focuses
             const     float cocScale     = aperture * focalLength / (focus - focalLength)
-                                         / sensorHeight * static_cast<float>(ctx.InputExtent.height) * c.BokehScale;
+                                         / sensorHeight * static_cast<float>(ctx.InputExtent.height) * cam.BokehScale;
 
             return DepthOfFieldParams {
                 .TexelSize     = 1.0f / glm::vec2(ctx.InputExtent.width, ctx.InputExtent.height),
@@ -403,7 +437,7 @@ private:
 
     std::filesystem::path m_Workspace;   // the executable's folder: screenshots go in screenshots/ there
     const SceneSetup&     m_Scene = ChooseScene();
-    Gram::ObjectID m_GreetingEntity = {};
+    Gram::ObjectID   m_GreetingEntity    = {};
     AccumulateParams m_Accumulation      = {};   // FrameCount = the next frame's place in the average; Reset = start over at it
     uint32_t         m_AccumulationFrame = 0;    // this frame's, for Accumulate and the ray tracer's albedo and normal
 

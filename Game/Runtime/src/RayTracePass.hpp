@@ -7,6 +7,7 @@
 #include "Gram/Renderer/VulkanRenderTarget.hpp"
 #include "Gram/Renderer/VulkanShaderPass.hpp"
 
+#include "Components.generated.hpp"
 #include "Passes.generated.hpp"
 
 #ifdef GRAM_VULKAN_RENDERER
@@ -19,13 +20,13 @@ namespace Gram { class MeshStore; }
 // on Blender's 36 mm wide sensor: 2 atan(18 / focal * 9/16) for 16:9 (50 mm -> ~23 degrees).
 struct CameraControls
 {
-    glm::vec3 Position       = { -12.0f, 6.5f, 12.5f };   // Blender: (-12, -12.5, 6.5)
-    float     Yaw            =  47.5f; // degrees, around Y axis; 0 = looks at -Z (Blender: rotation Z -47.5)
-    float     Pitch          = -17.5f; // degrees, up/down; limited at ±89 (Blender: rotation X 72.5)
-    float     FovY           =  23.0f; // degrees (Blender: 50 mm)
-    float     FStop          =  01.8f; // f/1.4 (wide open, most blur) ... f/22 (almost everything sharp)
-    float     FocusDistance  =  12.5f; // metres to the sharp plane: the middle of the objects
-    float     BokehScale     =  01.0f; // artistic: multiplies the physical lens radius (1 = a real camera)
+    // glm::vec3 Position       = { -12.0f, 6.5f, 12.5f };   // Blender: (-12, -12.5, 6.5)
+    // float     Yaw            =  47.5f; // degrees, around Y axis; 0 = looks at -Z (Blender: rotation Z -47.5)
+    // float     Pitch          = -17.5f; // degrees, up/down; limited at ±89 (Blender: rotation X 72.5)
+    // float     FovY           =  23.0f; // degrees (Blender: 50 mm)
+    // float     FStop          =  01.8f; // f/1.4 (wide open, most blur) ... f/22 (almost everything sharp)
+    // float     FocusDistance  =  12.5f; // metres to the sharp plane: the middle of the objects
+    // float     BokehScale     =  01.0f; // artistic: multiplies the physical lens radius (1 = a real camera)
     bool      PostProcessDoF = true; // false: the lens blurs in the ray tracer; true: a pinhole here, DepthOfField.hlsl blurs from the depth output
     // Cycles' Light Paths defaults: 12 in all, of which at most 4 diffuse, 4 glossy and 12 through glass.
     uint32_t  MaxBounces          = 12;
@@ -56,7 +57,6 @@ class RayTracePass : public Gram::VulkanShaderPass<RayTracerParams>
 {
 public:
     RayTracePass(const SkySetup& sky, Gram::VulkanDevice& device, const Gram::VulkanShader& shader, Gram::World& world, Gram::MeshStore& store, const std::shared_ptr<Gram::VulkanRenderTarget>& target);
-    
 
 #ifdef GRAM_IMGUI_ENABLED
     void DrawRayTracerUI();
@@ -74,8 +74,10 @@ public:
     std::shared_ptr<Gram::VulkanRenderTarget>& GetOutputAlbedo() { return m_OutputAlbedo; }
     std::shared_ptr<Gram::VulkanRenderTarget>& GetOutputNormal() { return m_OutputNormal; }
     // The lens's settings, for the depth of field post-process (the same camera, simulated afterwards).
-    const CameraControls& GetCameraControls() const { return m_CameraControls; }
-    void SetCameraControls(const CameraControls& camera) { m_CameraControls = camera; m_SceneChanged = true; }   // a scene's own camera
+    const Gram::Camera&    GetCamera()          const { return m_Camera; }
+    const CameraControls&  GetCameraControls()  const { return m_CameraControls; }
+    const Gram::Transform& GetCameraTransform() const { return m_CameraTransform; }
+    void SetCameraControls(const CameraControls& camera) { m_CameraControls = camera; m_SceneChanged = true; }      // a scene's own camera controls
     // The upscaling settings, for the Resample and Sharpen passes after it.
     bool  UsesFsr()       const { return m_Quality.Fsr && m_Quality.RenderScale < 1.0f; }
 
@@ -122,7 +124,9 @@ private:
     uint32_t                m_FrameCounter     = 0;
     std::optional<uint64_t> m_OutputGeneration = std::nullopt;   // m_OutputColor's, at the last Fill: a new one restarts the accumulation
     AccumulationFunction    m_Accumulation;
-    CameraControls m_CameraControls;
+    Gram::Transform         m_CameraTransform   = {};
+    Gram::Camera            m_Camera            = {};
+    CameraControls          m_CameraControls;
 
     BVHTree           m_SphereTree;
     BVHTree           m_TriangleTree;

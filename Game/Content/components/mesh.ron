@@ -1,6 +1,7 @@
 Component(
     name: "Mesh",
     fields: [
-        Field(name: "object", ty: U32)
+        Field(name: "name",   ty: Str(64)),
+        Field(name: "object", ty: U32),
     ],
 )

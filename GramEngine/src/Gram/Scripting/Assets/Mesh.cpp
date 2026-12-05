@@ -1,4 +1,5 @@
 #include "Gram/Common.hpp"
+#include "Gram/Scripting/Math/AABB.hpp"
 #include "Gram/Scripting/Assets/Mesh.hpp"
 
 #include <charconv>
@@ -136,6 +137,9 @@ bool MeshStore::LoadScene(const std::filesystem::path& folder, const std::filesy
             for (size_t i = 2; i < polygon.size(); i++)
             {
                 object.Corners.insert(object.Corners.end(), { polygon[0], polygon[i - 1], polygon[i] });
+                object.Bounds = object.Bounds.Grow(m_Positions[polygon[0].Position]);
+                object.Bounds = object.Bounds.Grow(m_Positions[polygon[i].Position]);
+                object.Bounds = object.Bounds.Grow(m_Positions[polygon[i - 1].Position]);
             }
             continue;
         }

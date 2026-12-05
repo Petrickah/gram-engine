@@ -1,0 +1,13 @@
+Component(
+    // The defaults are the camera of Content/scenes/random-objects/random-objects.blend, the scene loaded at startup,
+    // so the two renders can be compared as they are. From Blender (Z up) to here (Y up, the OBJ export's axes):
+    // position (x, y, z) -> (x, z, -y), pitch = rotation X - 90, yaw = -rotation Z, and FovY from the focal length
+    // on Blender's 36 mm wide sensor: 2 atan(18 / focal * 9/16) for 16:9 (50 mm -> ~23 degrees).
+    name: "Camera",
+    fields: [
+        Field(name: "fov_y",           ty: F32),  // degrees (Blender: 50 mm)
+        Field(name: "f_stop",          ty: F32),  // f/1.4 (wide open, most blur) ... f/22 (almost everything sharp)
+        Field(name: "focus_distance",  ty: F32),  // metres to the sharp plane: the middle of the objects
+        Field(name: "bokeh_scale",     ty: F32),  // artistic: multiplies the physical lens radius (1 = a real camera)
+    ],
+)

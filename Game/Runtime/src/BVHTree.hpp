@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Gram/Scripting/Math/AABB.hpp"
+
 #ifdef GRAM_VULKAN_RENDERER
 
 struct BVHNode;
@@ -9,15 +11,7 @@ struct SphereData;
 class BVHTree
 {
 public:
-    struct AABBBox
-    {
-        glm::vec3 Min = glm::vec3(0.0f, 0.0f, 0.0f);
-        glm::vec3 Max = glm::vec3(0.0f, 0.0f, 0.0f);
-
-        AABBBox Grow(const AABBBox& other)           { return AABBBox { .Min = glm::min(Min, other.Min), .Max = glm::max(Max, other.Max) }; }
-        static BVHTree::AABBBox EmptyBox()           { return { .Min = glm::vec3( std::numeric_limits<float>::max()), .Max = glm::vec3(-std::numeric_limits<float>::max()) }; }
-        static float Area(const BVHTree::AABBBox& b) { const glm::vec3 e = b.Max - b.Min; return 2.0f * (e.x * e.y + e.y * e.z + e.z * e.x); }
-    };
+    using AABBBox = Gram::AABBBox;
 
     struct Primitive
     {
