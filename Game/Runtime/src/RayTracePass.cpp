@@ -80,7 +80,6 @@ RayTracePass::RayTracePass(const SkySetup& sky, Gram::VulkanDevice& device, cons
     CreateBuffer<SphereData>  (device, RayTracerParams::SpheresBinding,   m_SphereCount);
     CreateBuffer<MaterialData>(device, RayTracerParams::MaterialsBinding, m_MaterialCount);
     CreateBuffer<LightData>   (device, RayTracerParams::LightsBinding,    m_LightCount);
-    CreateBuffer<TriangleData>(device, RayTracerParams::TrianglesBinding, m_TriangleCount);
     CreateBuffer<InstanceData>(device, RayTracerParams::InstancesBinding, m_InstanceCount);
 
     // The meshes, once: Vertices, Primitives and Geometries (and, in Task 5.4, each geometry's BLAS in m_Forest).
@@ -89,7 +88,7 @@ RayTracePass::RayTracePass(const SkySetup& sky, Gram::VulkanDevice& device, cons
     // A binary tree over N primitives has at most 2N - 1 nodes: every tree of the forest, at its largest.
     uint64_t staticPrimitives = 0;
     for (const GeometryData& g : m_Geometries) staticPrimitives += g.PrimitiveCount;
-    CreateBuffer<BVHNode>     (device, RayTracerParams::NodesBinding, static_cast<uint32_t>(2 * (m_SphereCount + m_TriangleCount + m_InstanceCount + staticPrimitives)));
+    CreateBuffer<BVHNode>     (device, RayTracerParams::NodesBinding, static_cast<uint32_t>(2 * (m_SphereCount + m_InstanceCount + staticPrimitives)));
 }
 
 // The forest's nodes as the shader's BVHNode: the same 32 bytes, so uploaded as they are, without a copy.
@@ -210,7 +209,6 @@ void RayTracePass::PackGeometries(Gram::VulkanDevice& device)
 
     // After the BLASes: PackScene truncates the forest to this before rebuilding the trees that follow them.
     m_StaticNodeCount = static_cast<uint32_t>(m_Forest.Size());
-    m_SphereTreeStart = m_StaticNodeCount;
     m_TlasStart       = m_StaticNodeCount;
 
     CreateStaticBuffer<VertexData>   (device, RayTracerParams::VerticesBinding,   vertices);
@@ -220,13 +218,12 @@ void RayTracePass::PackGeometries(Gram::VulkanDevice& device)
 }
 
 // The GPU's copy of the scene, rebuilt from the World every frame: one material per sphere, in the
-// same order, so sphere i's material is element i; then one per Mesh entity, which its triangles point at.
+// same order, so sphere i's material is element i; then one per Mesh entity, which its instance points at.
 // Returns whether it differs from the last frame's.
 bool RayTracePass::PackScene()
 {
     std::vector<SphereData>   spheres;
     std::vector<MaterialData> materials;
-    std::vector<TriangleData> triangles;
     std::vector<InstanceData> instances;
 
     m_World.Each<Gram::Sphere>([&](Gram::ObjectID entity, Gram::Sphere& sphere)
@@ -243,7 +240,7 @@ bool RayTracePass::PackScene()
         });
     });
 
-    // Each Mesh entity: its material after the spheres', then its object's triangles, all pointing at it.
+    // Each Mesh entity: its material after the spheres', and an instance of its geometry pointing at it.
     const std::vector<Gram::MeshStore::Object>& objects = m_MeshStore.GetObjects();
     bool full = false;   // a buffer ran out: what's left of the scene isn't drawn
     std::vector<LightData> areaLights;   // the emissive meshes' triangles (kind 2), appended after the other lights
@@ -253,8 +250,7 @@ bool RayTracePass::PackScene()
         if (!material || m.Object >= objects.size()) return;   // nothing to render it with, or no such object
 
         const Gram::Geometry& geometry = objects[m.Object].Geometry;
-        const size_t triangleCount = geometry.PrimitiveCount();
-        if (materials.size() >= m_MaterialCount || triangles.size() + triangleCount > m_TriangleCount)
+        if (materials.size() >= m_MaterialCount || instances.size() >= m_InstanceCount)
         {
             full = true;
             return;
@@ -278,46 +274,25 @@ bool RayTracePass::PackScene()
             * glm::scale(M, t->Scale)
             ;
 
-        const glm::mat3 N = glm::transpose(glm::inverse(glm::mat3(M)));   // for normals
-
-        // The same mesh as an instance of its geometry (the two-level BVH's input; nothing reads it yet). Only a
-        // geometry with a BLAS: one without primitives (an "o" with no faces) has nothing to walk into.
-        if (instances.size() < m_InstanceCount && m_Geometries[m.Object].Root != BVHTree::NoRoot)
+        // The mesh as an instance of its geometry: the TLAS's leaves. Only a geometry with a BLAS: one without
+        // primitives (an "o" with no faces) has nothing to walk into.
+        if (m_Geometries[m.Object].Root != BVHTree::NoRoot)
         {
             instances.push_back(InstanceData { .ObjectToWorld = M, .WorldToObject = glm::inverse(M), .Geometry = m.Object, .Material = materialIndex });
         }
 
+        // An emissive mesh's triangles are also lights, in the world: the only triangles the CPU still moves.
+        if (!emissive) return;
         for (size_t index = 0; index + 2 < geometry.Indices.size(); index += 3)
         {
-            const Gram::Vertex& a = geometry.Vertices[geometry.Indices[index + 0]];
-            const Gram::Vertex& b = geometry.Vertices[geometry.Indices[index + 1]];
-            const Gram::Vertex& c = geometry.Vertices[geometry.Indices[index + 2]];
-
-            const glm::vec3 v1   = M * glm::vec4(a.Position, 1.0f);   // object space (around the pivot) to world
-            const glm::vec3 v2   = M * glm::vec4(b.Position, 1.0f);
-            const glm::vec3 v3   = M * glm::vec4(c.Position, 1.0f);
-            const glm::vec3 flat = glm::normalize(glm::cross(v2 - v1, v3 - v1));
-            const auto normalOf = [&](const Gram::Vertex& v)
-            {
-                return v.Normal == glm::vec3(0.0f) ? flat : v.Normal;   // none in the file: the face's own
-            };
-
-            const glm::vec3 n1 = glm::normalize(N * normalOf(a));
-            const glm::vec3 n2 = glm::normalize(N * normalOf(b));
-            const glm::vec3 n3 = glm::normalize(N * normalOf(c));
-
-            triangles.push_back(TriangleData {
-                .Vertex1  = v1, .Normal1  = n1,
-                .Vertex2  = v2, .Normal2  = n2,
-                .Vertex3  = v3, .Normal3  = n3,
-                .Material = materialIndex,
-            });
-
-            if (emissive) areaLights.push_back(LightData { .Kind = 2, .Radiance = material->Emission, .Position = v1, .Edge1 = v2 - v1, .Edge2 = v3 - v1 });
+            const glm::vec3 v1 = M * glm::vec4(geometry.Vertices[geometry.Indices[index + 0]].Position, 1.0f);
+            const glm::vec3 v2 = M * glm::vec4(geometry.Vertices[geometry.Indices[index + 1]].Position, 1.0f);
+            const glm::vec3 v3 = M * glm::vec4(geometry.Vertices[geometry.Indices[index + 2]].Position, 1.0f);
+            areaLights.push_back(LightData { .Kind = 2, .Radiance = material->Emission, .Position = v1, .Edge1 = v2 - v1, .Edge2 = v3 - v1 });
         }
     });
 
-    if (full) GramWarning("RayTracePass: the scene has more than {} triangles or {} materials, the rest isn't drawn", m_TriangleCount, m_MaterialCount);
+    if (full) GramWarning("RayTracePass: the scene has more than {} meshes or {} materials, the rest isn't drawn", m_InstanceCount, m_MaterialCount);
 
     // Each DirectionalLight: kind 0 in the Lights buffer, everything the shader needs already worked out.
     std::vector<LightData> lights;
@@ -394,43 +369,21 @@ bool RayTracePass::PackScene()
     // Compared with the last frame's array as it came from the World, not with m_Spheres: building the tree
     // reorders the spheres, so a scene that didn't move would look changed every frame.
     const bool spheresChanged   = differs(spheres,   m_PackedSpheres);
-    const bool trianglesChanged = differs(triangles, m_PackedTriangles);
+    const bool instancesChanged = differs(instances, m_PackedInstances);
     const bool materialsChanged = differs(materials, m_Materials);
     const bool lightsChanged    = differs(lights,    m_Lights);
-    const bool rebuild          = std::exchange(m_RebuildTree, false);   // the Build combo: both trees, read once
-    m_PackedTriangles  = triangles;
+    const bool rebuild          = std::exchange(m_RebuildTree, false);   // the Build combo: the spheres' tree and the TLAS, read once
     m_PackedSpheres    = spheres;
+    m_PackedInstances  = instances;
 
-    // The forest after the BLASes: the triangles' tree, then the spheres' (they move more often: bob). Rebuilding
-    // one drops it and everything after it, so a new triangle tree means a new sphere tree too.
-    const bool rebuildTriangles = trianglesChanged || rebuild;
-    const bool rebuildSpheres   = spheresChanged   || rebuild || rebuildTriangles;
-
-    if (rebuildTriangles)
-    {
-        m_Forest.Truncate(m_StaticNodeCount);
-        m_TriangleRoot = BuildTree("triangles", m_Forest, std::span(triangles), m_TreeStrategy,
-            [](const TriangleData& t)
-            {
-                constexpr float epsilon = 1e-4f;   // a flat triangle still gets a box with a volume
-                return Gram::AABBBox
-                {
-                    .Min = glm::min(glm::min(t.Vertex1, t.Vertex2), t.Vertex3) - epsilon,
-                    .Max = glm::max(glm::max(t.Vertex1, t.Vertex2), t.Vertex3) + epsilon,
-                };
-            },
-            [](const TriangleData& t) { return (t.Vertex1 + t.Vertex2 + t.Vertex3) / 3.0f; });
-
-        // Only together with the tree: its leaves point at the triangles in the order BuildTree left them in, and
-        // this frame's `triangles` is in that order only when the tree was just built from it.
-        m_Triangles = std::move(triangles);
-        m_TrianglesVersion++;
-        m_SphereTreeStart = static_cast<uint32_t>(m_Forest.Size());
-    }
+    // The forest after the BLASes (built once): the spheres' tree, then the TLAS, the one that changes most often.
+    // Rebuilding a tree drops it and everything after it, so a new sphere tree means a new TLAS too.
+    const bool rebuildSpheres = spheresChanged || rebuild;
+    const bool rebuildTlas    = instancesChanged || rebuildSpheres;
 
     if (rebuildSpheres)
     {
-        m_Forest.Truncate(m_SphereTreeStart);   // the old sphere tree: it starts where the triangles' ends
+        m_Forest.Truncate(m_StaticNodeCount);   // the old sphere tree, and the TLAS after it
 
         // Huge spheres (the ground) go first and stay out of the tree: one of them would make every box on its
         // way down as big as itself, and nearly every ray would enter them all. They're tested one by one.
@@ -443,14 +396,11 @@ bool RayTracePass::PackScene()
             [](const SphereData& s) { return Gram::AABBBox { .Min = s.Position - s.Radius, .Max = s.Position + s.Radius }; },
             [](const SphereData& s) { return s.Position; });
 
-        m_Spheres   = std::move(spheres);   // as for the triangles: in the tree's order only now
+        m_Spheres   = std::move(spheres);   // only together with the tree: its leaves point at them in its order
         m_TlasStart = static_cast<uint32_t>(m_Forest.Size());   // the TLAS follows the spheres' tree
     }
 
-    const bool instancesChanged = differs(instances, m_PackedInstances);
-    m_PackedInstances = instances;
-
-    if (instancesChanged || rebuildSpheres)
+    if (rebuildTlas)
     {
         // An instance's box in the world: its geometry's object-space box, all 8 corners transformed (a rotation
         // moves min and max anywhere), then their min and max.
@@ -481,19 +431,18 @@ bool RayTracePass::PackScene()
         m_Forest.Truncate(m_TlasStart);
         m_TlasRoot = BuildTree("TLAS", m_Forest, std::span(instances), m_TreeStrategy, boxOf, centroidOf);
         m_Instances = std::move(instances);   // as for the spheres: in the tree's order only now
-        m_NodesVersion++;
     }
 
-    if (rebuildTriangles || rebuildSpheres) m_NodesVersion++;
+    if (rebuildSpheres || rebuildTlas) m_NodesVersion++;
 
     if (lightsChanged) m_Lights = std::move(lights);
 
-    if (materialsChanged)   // never reordered: each sphere and triangle carries its material's index
+    if (materialsChanged)   // never reordered: each sphere and instance carries its material's index
     {
         m_Materials = std::move(materials);
     }
 
-    return spheresChanged || trianglesChanged || materialsChanged || lightsChanged;
+    return spheresChanged || instancesChanged || materialsChanged || lightsChanged;
 }
 
 // Before the base binds the images: the outputs follow the scene's size (a resize recreates them, which the
@@ -589,8 +538,6 @@ void RayTracePass::Fill(RayTracerParams& params, Gram::VulkanPass::Context ctx)
         .DebugWholePath      = m_DebugWholePath ? 1u : 0u,
         .BoxThreshold        = m_BoxThreshold,
         .SphereThreshold     = m_SphereThreshold,
-        .TriangleCount       = static_cast<uint32_t>(m_Triangles.size()),
-        .TriangleRoot        = m_TriangleRoot,
         .LightCount          = static_cast<uint32_t>(m_Lights.size()),
         .SkyStrength         = m_SkyStrength,
         .AccumulatedFrames   = accumulatedFrames,
@@ -616,9 +563,8 @@ bool RayTracePass::OnRecord(vk::CommandBuffer cmd, Gram::VulkanPass::Context ctx
     if(!Upload<MaterialData>(ctx, RayTracerParams::MaterialsBinding, m_Materials))       return false;
     if(!Upload<LightData>   (ctx, RayTracerParams::LightsBinding,    m_Lights))          return false;
     if(!Upload<InstanceData>(ctx, RayTracerParams::InstancesBinding, m_Instances))       return false;
-    // The two big ones only when they changed (this frame in flight's copy is older): the dragon's are 30 MB.
+    // The nodes only when the forest changed (this frame in flight's copy is older): the dragon's BLAS is 7 MB.
     if(!Upload<BVHNode>     (ctx, RayTracerParams::NodesBinding,     AsBVHNodes(m_Forest.GetNodes()), m_NodesVersion))     return false;
-    if(!Upload<TriangleData>(ctx, RayTracerParams::TrianglesBinding, std::span<const TriangleData>(m_Triangles), m_TrianglesVersion)) return false;
 
     const vk::Extent2D extent = m_OutputColor->GetImage().GetExtent();
     cmd.dispatch((extent.width + 7) / 8, (extent.height + 7) / 8, 1);
@@ -645,7 +591,9 @@ void RayTracePass::AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings& se
     if (m_MarkNonFinite) add("mark_non_finite", "on");   // magenta pixels in the capture: not an image to compare
     add("depth_of_field",        m_CameraControls.PostProcessDoF ? "post-process" : "lens");
     add("spheres",               std::to_string(m_Spheres.size()));
-    add("triangles",             std::to_string(m_Triangles.size()));
+    uint64_t triangles = 0;   // every instance's: what the rays can hit, a mesh drawn twice counted twice
+    for (const InstanceData& instance : m_Instances) triangles += m_Geometries[instance.Geometry].PrimitiveCount;
+    add("triangles",             std::to_string(triangles));
     add("lights",                std::to_string(m_Lights.size()));
     add("sky_strength",          std::format("{:.2f}", m_SkyStrength));
     add("sky_sun",               m_SkySun.Found ? (m_UseSkySun ? "on" : "off") : "none");

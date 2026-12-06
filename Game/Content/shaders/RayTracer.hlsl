@@ -6,6 +6,15 @@ struct Ray
     float3 Direction;
 };
 
+// A triangle as HitTriangle tests it: LoadTriangle reads one from Primitives and Vertices, in object space.
+struct Triangle
+{
+    float3 Vertex1; float3 Normal1;
+    float3 Vertex2; float3 Normal2;
+    float3 Vertex3; float3 Normal3;
+    uint   Material;
+};
+
 struct HitRecord
 {
     float3 Position;
@@ -273,7 +282,7 @@ bool HitSurface(float3 center, float radius, float outwardSign, in Ray ray, floa
     return true;
 }
 
-bool HitTriangle(in TriangleData t, in Ray ray, float tmin, float tmax, out HitRecord rec)
+bool HitTriangle(in Triangle t, in Ray ray, float tmin, float tmax, out HitRecord rec)
 {
     g_SphereTests++;
 
@@ -371,8 +380,9 @@ bool Replaces(in HitRecord candidate, in HitRecord closest)
     return candidate.Distance < closest.Distance + g_TieDistance && candidate.FrontFace && !closest.FrontFace;
 }
 
-// Walks one tree of the Nodes buffer, from `root`: its leaves hold triangles or spheres.
-bool HitBVH(uint root, bool triangles, in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord hitRecord)
+// Walks the spheres' tree of the Nodes buffer, from `root` (Params.SphereRoot). The meshes have their own walk, two
+// levels deep (HitInstances): kept apart, each copy of a walk holds one kind of test only (docs/wave-3-kernel-performance.md).
+bool HitBVH(uint root, in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord hitRecord)
 {
     hitRecord = (HitRecord)0;
     const float3 invDirection = SafeInverse(ray.Direction);
@@ -381,7 +391,7 @@ bool HitBVH(uint root, bool triangles, in Ray ray, float tmin, float tmax, bool 
 
     uint top = 0;
     uint stack[g_StackSize];
-    stack[top++] = root;   // Params.SphereRoot or Params.TriangleRoot: the forest in Nodes, one tree per root
+    stack[top++] = root;   // the forest in Nodes: one tree per root
     while (top > 0)
     {
         const BVHNode node = Nodes[stack[--top]];
@@ -391,18 +401,15 @@ bool HitBVH(uint root, bool triangles, in Ray ray, float tmin, float tmax, bool 
         const float reach = hitAnything ? hitClosest + g_TieDistance : hitClosest;
         if (HitBox(node.Min, node.Max, ray.Origin, invDirection, tmin, reach) == g_Miss) continue;
 
-        if (node.Count > 0)    // a leaf: test its primitives, like HitSpheres or HitTriangles does
+        if (node.Count > 0)    // a leaf: test its spheres, like HitSpheres does
         {
             for (uint index = node.First; index < node.First + node.Count; index++)
             {
-                // if/else, not ?: — HLSL 2018 evaluates both sides of a ternary. Both calls then ran, each copying
-                // its `out` record into temp, and HitSphere copies back an unwritten record when it misses: a
-                // triangle's hit, kept in `hit`, ended up with garbage in temp (the dark spot, Mac only: what an
-                // unwritten value holds is up to the driver). HitSphere also read Spheres past their end.
+                // (Until Task 5.4 this walk also held the triangles' tree, the test picked with if/else, not ?:.
+                // HLSL 2018 evaluates both sides of a ternary: both tests ran and a miss's unwritten record was
+                // kept, the dark spot of Task 3.3b.)
                 HitRecord temp;
-                bool hit;
-                if (triangles) hit = HitTriangle(Triangles[index], ray, tmin, reach, temp);
-                else           hit = HitSphere(Spheres[Params.LargeCount + index], ray, tmin, reach, temp);
+                const bool hit = HitSphere(Spheres[Params.LargeCount + index], ray, tmin, reach, temp);
 
                 if (hit && (!hitAnything || Replaces(temp, hitRecord)))
                 {
@@ -464,7 +471,7 @@ bool HitSpheres(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord h
     // tree, from whatever node the root named, reading its triangle leaves as Spheres, past their end.
     if (Params.UseBvh != 0 && Params.SphereRoot != g_NoRoot)
     {
-        if (HitBVH(Params.SphereRoot, false, ray, tmin, hitClosest, anyHit, temp))
+        if (HitBVH(Params.SphereRoot, ray, tmin, hitClosest, anyHit, temp))
         {
             hitAnything = true;
             hitRecord   = temp;
@@ -474,28 +481,154 @@ bool HitSpheres(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord h
     return hitAnything;
 }
 
-bool HitTriangles(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord hitRecord)
+// One triangle of the static geometry (Primitives, Vertices), as HitTriangle takes it. A corner without a normal in
+// the file ((0, 0, 0)) gets the face's flat one. Everything in object space.
+Triangle LoadTriangle(uint primitive, uint material)
 {
-    HitRecord temp;
-    bool hitAnything = false;
-    float hitClosest = tmax;
+    const PrimitiveData p  = Primitives[primitive];
+    const VertexData    v0 = Vertices[p.Vertex0];
+    const VertexData    v1 = Vertices[p.Vertex1];
+    const VertexData    v2 = Vertices[p.Vertex2];
+    const float3 flat = normalize(cross(v1.Position - v0.Position, v2.Position - v0.Position));
 
-    if (Params.UseBvh != 0)
+    Triangle t = (Triangle)0;
+    t.Vertex1 = v0.Position; t.Normal1 = v0.Normal;
+    t.Vertex2 = v1.Position; t.Normal2 = v1.Normal;
+    t.Vertex3 = v2.Position; t.Normal3 = v2.Normal;
+    // all(), not ==: on a float3 == compares each component, and ?: would then pick x, y and z separately.
+    if (all(t.Normal1 == 0.0f)) t.Normal1 = flat;
+    if (all(t.Normal2 == 0.0f)) t.Normal2 = flat;
+    if (all(t.Normal3 == 0.0f)) t.Normal3 = flat;
+    t.Material = material;
+    return t;
+}
+
+// Walks one geometry's BLAS from `root`, in object space: `ray` already moved there by its instance (its direction
+// not normalized, so a distance along it is the world ray's too). A leaf's First is relative to the geometry's
+// primitives, Primitives[firstPrimitive + First...]. The record comes back in object space.
+bool HitBlas(uint root, uint firstPrimitive, uint material, in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord hitRecord)
+{
+    hitRecord = (HitRecord)0;
+    const float3 invDirection = SafeInverse(ray.Direction);
+    bool  hitAnything = false;
+    float hitClosest  = tmax;
+
+    uint top = 0;
+    uint stack[g_StackSize];
+    stack[top++] = root;
+    while (top > 0)
     {
-        hitRecord = (HitRecord)0;
-        if (Params.TriangleRoot == g_NoRoot) return false;   // no triangle tree (a separate if: see HitSpheres)
-        return HitBVH(Params.TriangleRoot, true, ray, tmin, tmax, anyHit, hitRecord);
+        const BVHNode node = Nodes[stack[--top]];
+
+        const float reach = hitAnything ? hitClosest + g_TieDistance : hitClosest;   // as in HitBVH
+        if (HitBox(node.Min, node.Max, ray.Origin, invDirection, tmin, reach) == g_Miss) continue;
+
+        if (node.Count > 0)    // a leaf: its triangles
+        {
+            for (uint index = node.First; index < node.First + node.Count; index++)
+            {
+                HitRecord temp;
+                if (HitTriangle(LoadTriangle(firstPrimitive + index, material), ray, tmin, reach, temp))
+                {
+                    if (!hitAnything || Replaces(temp, hitRecord))
+                    {
+                        hitAnything = true;
+                        hitClosest  = temp.Distance;
+                        hitRecord   = temp;
+                        if (anyHit) return true;   // a shadow ray: anything in the way is enough
+                    }
+                }
+            }
+        }
+        else if (top + 2 <= g_StackSize)   // an interior node: both children, the nearer one popped first
+        {
+            const BVHNode left    = Nodes[node.First];
+            const BVHNode right   = Nodes[node.First + 1];
+            const float   toLeft  = HitBox(left.Min,  left.Max,  ray.Origin, invDirection, tmin, reach);
+            const float   toRight = HitBox(right.Min, right.Max, ray.Origin, invDirection, tmin, reach);
+
+            const bool  leftIsNearer = toLeft <= toRight;
+            const float nearDist = leftIsNearer ? toLeft  : toRight;
+            const float farDist  = leftIsNearer ? toRight : toLeft;
+            const uint  nearNode = leftIsNearer ? node.First : node.First + 1;
+            const uint  farNode  = leftIsNearer ? node.First + 1 : node.First;
+
+            if (farDist  != g_Miss) stack[top++] = farNode;
+            if (nearDist != g_Miss) stack[top++] = nearNode;
+        }
     }
 
-    for (uint index = 0; index < Params.TriangleCount; index++)
+    return hitAnything;
+}
+
+// Every mesh: the TLAS walked in the world, from Params.TlasRoot; at each of its leaves, each instance's BLAS walked
+// with the ray moved into the instance's object space (HitBlas), the hit brought back to the world. Always through
+// the trees: the panel's Use BVH off only sends the spheres through the old loop over all of them.
+bool HitInstances(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord hitRecord)
+{
+    hitRecord = (HitRecord)0;
+    if (Params.TlasRoot == g_NoRoot) return false;   // no meshes (a separate if: see HitSpheres)
+
+    const float3 invDirection = SafeInverse(ray.Direction);
+    bool  hitAnything = false;
+    float hitClosest  = tmax;
+
+    uint top = 0;
+    uint stack[g_StackSize];
+    stack[top++] = Params.TlasRoot;
+    while (top > 0)
     {
-        const float reach = hitAnything ? hitClosest + g_TieDistance : hitClosest;   // the same tie rule as HitBVH's
-        if (HitTriangle(Triangles[index], ray, tmin, reach, temp) && (!hitAnything || Replaces(temp, hitRecord)))
+        const BVHNode node = Nodes[stack[--top]];
+
+        const float reach = hitAnything ? hitClosest + g_TieDistance : hitClosest;   // as in HitBVH
+        if (HitBox(node.Min, node.Max, ray.Origin, invDirection, tmin, reach) == g_Miss) continue;
+
+        if (node.Count > 0)    // a leaf: its instances
         {
-            hitAnything = true;
-            hitClosest  = temp.Distance;
-            hitRecord   = temp;
-            if (anyHit) return true;
+            for (uint index = node.First; index < node.First + node.Count; index++)
+            {
+                const InstanceData instance = Instances[index];
+                const GeometryData geometry = Geometries[instance.Geometry];
+
+                // Into object space. Not normalized: t along it is t along the world ray, so tmin, reach and the
+                // hit's Distance need no conversion.
+                Ray local;
+                local.Origin    = mul(instance.WorldToObject, float4(ray.Origin,    1.0f)).xyz;
+                local.Direction = mul(instance.WorldToObject, float4(ray.Direction, 0.0f)).xyz;
+
+                HitRecord temp;
+                if (HitBlas(geometry.Root, geometry.FirstPrimitive, instance.Material, local, tmin, reach, anyHit, temp))
+                {
+                    // Back to the world: the position along the world ray; the normal by the inverse's transpose (a
+                    // row vector times WorldToObject). FrontFace and MaterialIndex stay as HitTriangle set them.
+                    temp.Position = RayAt(ray, temp.Distance);
+                    temp.Normal   = normalize(mul(temp.Normal, (float3x3)instance.WorldToObject));
+
+                    if (!hitAnything || Replaces(temp, hitRecord))
+                    {
+                        hitAnything = true;
+                        hitClosest  = temp.Distance;
+                        hitRecord   = temp;
+                        if (anyHit) return true;   // a shadow ray: anything in the way is enough
+                    }
+                }
+            }
+        }
+        else if (top + 2 <= g_StackSize)   // an interior node: both children, the nearer one popped first
+        {
+            const BVHNode left    = Nodes[node.First];
+            const BVHNode right   = Nodes[node.First + 1];
+            const float   toLeft  = HitBox(left.Min,  left.Max,  ray.Origin, invDirection, tmin, reach);
+            const float   toRight = HitBox(right.Min, right.Max, ray.Origin, invDirection, tmin, reach);
+
+            const bool  leftIsNearer = toLeft <= toRight;
+            const float nearDist = leftIsNearer ? toLeft  : toRight;
+            const float farDist  = leftIsNearer ? toRight : toLeft;
+            const uint  nearNode = leftIsNearer ? node.First : node.First + 1;
+            const uint  farNode  = leftIsNearer ? node.First + 1 : node.First;
+
+            if (farDist  != g_Miss) stack[top++] = farNode;
+            if (nearDist != g_Miss) stack[top++] = nearNode;
         }
     }
 
@@ -515,7 +648,7 @@ bool HitTriangles(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord
 // path cost more than PrimaryHit's own ray.
 bool HitScene(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord hitRecord)
 {
-    bool hit = HitTriangles(ray, tmin, tmax, anyHit, hitRecord);
+    bool hit = HitInstances(ray, tmin, tmax, anyHit, hitRecord);
     if (hit && anyHit) return true;   // a shadow ray: blocked already
 
     HitRecord sphereHit;

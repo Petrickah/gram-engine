@@ -1,5 +1,7 @@
 # Task 5.4: the two-level BVH, a guide
 
+**Status (2026-12-06):** steps A–D done (A–B by the user, C–D by Claude). What's left is under *Done when*.
+
 What is already in place (the plumbing, 2026-12-06), then the four steps left, each with what to write, where, and how to check it. The goal: moving an object rebuilds only a small tree over the objects (the TLAS), never the triangles. Today, moving anything in the dragon's scene rebuilds the whole 201 127-triangle tree: about 80 ms.
 
 ## What is there now
