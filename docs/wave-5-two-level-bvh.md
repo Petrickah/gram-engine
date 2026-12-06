@@ -131,3 +131,29 @@ Once step C draws the same image:
 - Release, `GRAM_SCENE=cornell-box-dragon`: moving an object costs a TLAS rebuild (well under a millisecond), not 80 ms. Add a rotation to something other than the dragon: its terms forbid animating it (`Content/scenes/cornell-box-dragon/NOTICE.md`).
 - Every scene's capture matches today's within noise: random-objects, cubes, cornell-box-suzanne, cornell-box-dragon, book, furnace.
 - A benchmark recording before and after (`gram benchmark`): the frame time with nothing moving is no worse than the baseline above, or the cost is written down with its reason.
+
+## Results (2026-12-06)
+
+M4 Pro, Release, 1920x1080, 1 sample per frame. The kernel was measured with `GRAM_DISABLE_PASSES=Denoise` (OIDN costs about 80 ms on the Mac and would hide it), on the dragon's scene with nothing moving, RayTracer pass:
+
+| Kernel | ms |
+|---|---|
+| Step D as written | 88.2 |
+| The hit's normals read once, after the closest triangle is known (`IntersectTriangle` keeps distance, barycentrics and side; `TriangleHit` builds the record at the end of `HitBlas`) | 79.9 |
+| The corners' positions in `PrimitiveData` (48 bytes): one read per triangle instead of three through `Vertices` | 74.2 |
+| A TLAS stack of 16 instead of 32 | 74.0 (noise, not kept) |
+
+The random-objects, cubes and cornell-box-suzanne captures are bit-identical before and after both changes.
+
+The benchmarks: 20 s each, recorded with `GRAM_BENCHMARK="20:5.4-two-level-bvh:<note>"` (30 warm-up frames, 1 s intervals, then the window closes; `GRAM_PAUSE=1` for the still runs), graphed by `gram benchmark`. RayTracer / frame ms, before (3117b65, one world-space triangle tree) and after:
+
+| Scene | Before | After |
+|---|---|---|
+| cornell-box-dragon, Suzanne spinning | 66.1 / 93.3 | 68.4 / 69.2 |
+| cornell-box-dragon, still | 71.1 / 71.9 | 74.3 / 75.0 |
+| random-objects, moving | 49.7 / 52.6 | 41.0 / 43.9 |
+| random-objects, still | 59.2 / 62.4 | 51.6 / 54.8 |
+| book, moving | 55.0 / 58.4 | 41.5 / 45.0 |
+| book, still | 57.7 / 61.0 | 42.2 / 45.6 |
+
+Moving Suzanne no longer rebuilds the dragon's 200 000 triangles (the frame 93 → 69 ms). The one case still slower is the dragon's scene with nothing moving, by 3 ms (4%): the price of moving the ray into each instance's space and keeping two stacks. Every other case is faster, the spheres-only book most of all (its walk no longer carries the triangle loop).

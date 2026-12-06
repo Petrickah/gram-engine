@@ -323,6 +323,29 @@ private:
             }
         }
 
+        // GRAM_BENCHMARK="<seconds>:<folder>[:<note>]": the Profiler panel's Record without the editor, for comparing
+        // builds. The scene at a fixed 1920x1080; after a few frames of warm-up (the first ones build the trees and
+        // the pipelines), a recording of <seconds> into benchmarks/<folder>/ next to the executable, then the window
+        // closes. The game plays (Release does from the start), so whatever its systems move moves.
+        if (const char* benchmark = std::getenv("GRAM_BENCHMARK"))
+        {
+            const std::string value  = benchmark;
+            const size_t      first  = value.find(':');
+            const size_t      second = first == std::string::npos ? std::string::npos : value.find(':', first + 1);
+            if (first != std::string::npos)
+            {
+                m_Benchmark = Benchmark {
+                    .Seconds = std::stof(value.substr(0, first)),
+                    .Folder  = value.substr(first + 1, second == std::string::npos ? std::string::npos : second - first - 1),
+                    .Note    = second == std::string::npos ? std::string() : value.substr(second + 1),
+                };
+                m_VulkanRenderer->GetSceneTarget()->SetFixedExtent(vk::Extent2D { 1920, 1080 });
+                GramInfo("GRAM_BENCHMARK: {} s into benchmarks/{}", m_Benchmark->Seconds, m_Benchmark->Folder);
+            }
+        }
+        // GRAM_PAUSE=1: the systems held from the start (Release plays at once), for a recording of a still scene.
+        if (const char* pause = std::getenv("GRAM_PAUSE"); pause && std::string_view(pause) == "1" && m_GameAPI) m_GameAPI->Pause();
+
         // The accumulated color, denoised where OpenImageDenoise is linked (not with mingw), else as it is.
         std::shared_ptr<Gram::VulkanRenderTarget> clean = accumulatePass.GetOutput();
 #ifdef GRAM_OIDN_ENABLED
@@ -460,6 +483,35 @@ private:
         uint64_t                              LastSamples = 0;
     };
     std::optional<Capture> m_Capture;
+
+    // GRAM_BENCHMARK's recording: started after WarmUp frames, the window closed a few frames after it ends (its
+    // capture is saved at the start of the frame after).
+    struct Benchmark
+    {
+        float       Seconds = 10.0f;
+        std::string Folder;
+        std::string Note;
+        uint32_t    Frames  = 0;
+        bool        Started = false;
+        uint32_t    Ended   = 0;    // frames since it stopped
+    };
+    static constexpr uint32_t m_BenchmarkWarmUp = 30;
+    std::optional<Benchmark> m_Benchmark;
+
+    void UpdateBenchmark()
+    {
+        if (!m_Benchmark) return;
+        Benchmark& b = *m_Benchmark;
+        if (!b.Started)
+        {
+            if (++b.Frames < m_BenchmarkWarmUp) return;
+            b.Started = m_VulkanRenderer->StartRecording(m_Workspace / "benchmarks" / b.Folder, 1.0f, b.Seconds, b.Note);
+            if (!b.Started) { GramWarning("GRAM_BENCHMARK: the recording didn't start"); glfwSetWindowShouldClose(GetWindow(), GLFW_TRUE); }
+            return;
+        }
+        if (m_VulkanRenderer->GetRecorder().IsRecording()) return;
+        if (++b.Ended >= 3) glfwSetWindowShouldClose(GetWindow(), GLFW_TRUE);
+    }
     uint64_t               m_AccumulatedSamples = 0;   // per pixel, since the accumulation last restarted
     uint32_t               m_CaptureSamples     = 1024;   // the Display panel's field: 0 = right away
 
@@ -474,6 +526,7 @@ private:
     // From the accumulation's callback (or its bypass), once per frame, after this frame's samples are counted.
     void UpdateCapture()
     {
+        UpdateBenchmark();
         if (!m_Capture) return;
         if (m_Capture->Requested)
         {

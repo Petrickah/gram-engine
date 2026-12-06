@@ -156,9 +156,9 @@ void RayTracePass::PackGeometries(Gram::VulkanDevice& device)
         for (size_t i = 0; i + 2 < geometry.Indices.size(); i += 3)
         {
             primitives.push_back(PrimitiveData {
-                .Vertex0 = firstVertex + geometry.Indices[i + 0],
-                .Vertex1 = firstVertex + geometry.Indices[i + 1],
-                .Vertex2 = firstVertex + geometry.Indices[i + 2],
+                .Position0 = geometry.Vertices[geometry.Indices[i + 0]].Position, .Vertex0 = firstVertex + geometry.Indices[i + 0],
+                .Position1 = geometry.Vertices[geometry.Indices[i + 1]].Position, .Vertex1 = firstVertex + geometry.Indices[i + 1],
+                .Position2 = geometry.Vertices[geometry.Indices[i + 2]].Position, .Vertex2 = firstVertex + geometry.Indices[i + 2],
             });
         }
 

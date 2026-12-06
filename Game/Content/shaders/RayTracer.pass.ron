@@ -84,10 +84,12 @@ Pass(
             Field(name: "normal",   ty: Vec3),   // (0, 0, 0): none in the file, the face's flat normal
             Field(name: "uv",       ty: Vec2),
         ]),
+        // The positions are the vertices' again, next to their indices: the BLAS walk tests a triangle from one read
+        // of 48 bytes, not four (the primitive, then each vertex); the normals are read for the closest hit only.
         Buffer(name: "primitives", element: "PrimitiveData", fields: [
-            Field(name: "vertex0", ty: U32),
-            Field(name: "vertex1", ty: U32),
-            Field(name: "vertex2", ty: U32),
+            Field(name: "position0", ty: Vec3), Field(name: "vertex0", ty: U32),
+            Field(name: "position1", ty: Vec3), Field(name: "vertex1", ty: U32),
+            Field(name: "position2", ty: Vec3), Field(name: "vertex2", ty: U32),
         ]),
         // One per MeshStore object: where its primitives are, and the root of its tree (its BLAS) in Nodes.
         Buffer(name: "geometries", element: "GeometryData", fields: [

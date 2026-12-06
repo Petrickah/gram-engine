@@ -6,15 +6,6 @@ struct Ray
     float3 Direction;
 };
 
-// A triangle as HitTriangle tests it: LoadTriangle reads one from Primitives and Vertices, in object space.
-struct Triangle
-{
-    float3 Vertex1; float3 Normal1;
-    float3 Vertex2; float3 Normal2;
-    float3 Vertex3; float3 Normal3;
-    uint   Material;
-};
-
 struct HitRecord
 {
     float3 Position;
@@ -282,21 +273,26 @@ bool HitSurface(float3 center, float radius, float outwardSign, in Ray ray, floa
     return true;
 }
 
-bool HitTriangle(in Triangle t, in Ray ray, float tmin, float tmax, out HitRecord rec)
+// Möller–Trumbore: where the ray crosses the triangle (p0, p1, p2), if it does between tmin and tmax: its distance,
+// barycentrics (u along p1 - p0, v along p2 - p0) and side. Nothing else: a BLAS tests many triangles for the one
+// it keeps, so the normals are read once, for that one (TriangleHit).
+bool IntersectTriangle(float3 p0, float3 p1, float3 p2, in Ray ray, float tmin, float tmax, out float distance, out float2 uv, out bool frontFace)
 {
     g_SphereTests++;
+    distance  = 0.0f;
+    uv        = 0.0f;
+    frontFace = false;
 
-    const float3 edge1  = t.Vertex2 - t.Vertex1;
-    const float3 edge2  = t.Vertex3 - t.Vertex1;
-    const float3 normal = normalize(cross(edge1, edge2));
+    const float3 edge1 = p1 - p0;
+    const float3 edge2 = p2 - p0;
     const float3 rayCrossEdge2 = cross(ray.Direction, edge2);
     const float  det = dot(edge1, rayCrossEdge2);
-    
+
     if (abs(det) < 1e-8f) return false; // ray parallel to triangle
 
     const float invDet = 1.0f / det;
 
-    const float3 s = ray.Origin - t.Vertex1;
+    const float3 s = ray.Origin - p0;
     const float  u = invDet * dot(s, rayCrossEdge2);
 
     if (u < 0.0f || u > 1.0f) return false; // u: how far along edge1; outside [0, 1], the ray passes beside the triangle
@@ -309,14 +305,9 @@ bool HitTriangle(in Triangle t, in Ray ray, float tmin, float tmax, out HitRecor
     const float root = invDet * dot(edge2, sCrossEdge1); // the distance along the ray to the triangle's plane
     if (root <= tmin || root >= tmax) return false; // behind the ray (or too close), or farther than the closest hit so far
 
-    const float  w      = 1.0f - u - v;
-    const float3 smooth = normalize(w * t.Normal1 + u * t.Normal2 + v * t.Normal3);   // the file's normals, blended
-
-    rec.Distance      = root;
-    rec.Position      = RayAt(ray, rec.Distance);
-    rec.FrontFace     = dot(ray.Direction, normal) < 0.0f;     // the flat normal decides the side: inside or outside
-    rec.Normal        = rec.FrontFace ? smooth : -smooth;      // the smooth one is what Scatter bends light around
-    rec.MaterialIndex = t.Material;
+    distance  = root;
+    uv        = float2(u, v);
+    frontFace = det > 0.0f;   // dot(direction, cross(edge1, edge2)) < 0: det is the same product, the other sign
     return true;
 }
 
@@ -481,9 +472,10 @@ bool HitSpheres(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord h
     return hitAnything;
 }
 
-// One triangle of the static geometry (Primitives, Vertices), as HitTriangle takes it. A corner without a normal in
-// the file ((0, 0, 0)) gets the face's flat one. Everything in object space.
-Triangle LoadTriangle(uint primitive, uint material)
+// The record of a hit on primitive `primitive` (Primitives, Vertices; object space), once a BLAS walk has kept it:
+// the file's normals blended with the barycentrics into the shading normal (a corner without one, (0, 0, 0), gets
+// the face's flat one), turned to the side the ray came from.
+HitRecord TriangleHit(uint primitive, uint material, in Ray ray, float distance, float2 uv, bool frontFace)
 {
     const PrimitiveData p  = Primitives[primitive];
     const VertexData    v0 = Vertices[p.Vertex0];
@@ -491,16 +483,19 @@ Triangle LoadTriangle(uint primitive, uint material)
     const VertexData    v2 = Vertices[p.Vertex2];
     const float3 flat = normalize(cross(v1.Position - v0.Position, v2.Position - v0.Position));
 
-    Triangle t = (Triangle)0;
-    t.Vertex1 = v0.Position; t.Normal1 = v0.Normal;
-    t.Vertex2 = v1.Position; t.Normal2 = v1.Normal;
-    t.Vertex3 = v2.Position; t.Normal3 = v2.Normal;
     // all(), not ==: on a float3 == compares each component, and ?: would then pick x, y and z separately.
-    if (all(t.Normal1 == 0.0f)) t.Normal1 = flat;
-    if (all(t.Normal2 == 0.0f)) t.Normal2 = flat;
-    if (all(t.Normal3 == 0.0f)) t.Normal3 = flat;
-    t.Material = material;
-    return t;
+    float3 n0 = v0.Normal; if (all(n0 == 0.0f)) n0 = flat;
+    float3 n1 = v1.Normal; if (all(n1 == 0.0f)) n1 = flat;
+    float3 n2 = v2.Normal; if (all(n2 == 0.0f)) n2 = flat;
+    const float3 smooth = normalize((1.0f - uv.x - uv.y) * n0 + uv.x * n1 + uv.y * n2);
+
+    HitRecord rec;
+    rec.Distance      = distance;
+    rec.Position      = RayAt(ray, distance);
+    rec.FrontFace     = frontFace;                         // the flat normal decides the side: inside or outside
+    rec.Normal        = frontFace ? smooth : -smooth;      // the smooth one is what Scatter bends light around
+    rec.MaterialIndex = material;
+    return rec;
 }
 
 // Walks one geometry's BLAS from `root`, in object space: `ray` already moved there by its instance (its direction
@@ -510,8 +505,13 @@ bool HitBlas(uint root, uint firstPrimitive, uint material, in Ray ray, float tm
 {
     hitRecord = (HitRecord)0;
     const float3 invDirection = SafeInverse(ray.Direction);
-    bool  hitAnything = false;
-    float hitClosest  = tmax;
+
+    // The closest hit so far, as little as names it: the record is made once, at the end (TriangleHit).
+    bool   hitAnything  = false;
+    float  hitClosest   = tmax;
+    uint   hitPrimitive = 0;
+    float2 hitUV        = 0.0f;
+    bool   hitFront     = false;
 
     uint top = 0;
     uint stack[g_StackSize];
@@ -527,18 +527,30 @@ bool HitBlas(uint root, uint firstPrimitive, uint material, in Ray ray, float tm
         {
             for (uint index = node.First; index < node.First + node.Count; index++)
             {
-                HitRecord temp;
-                if (HitTriangle(LoadTriangle(firstPrimitive + index, material), ray, tmin, reach, temp))
+                const uint          primitive = firstPrimitive + index;
+                const PrimitiveData p         = Primitives[primitive];
+
+                float  distance;
+                float2 uv;
+                bool   front;
+                if (IntersectTriangle(p.Position0, p.Position1, p.Position2, ray, tmin, reach, distance, uv, front))
                 {
-                    if (!hitAnything || Replaces(temp, hitRecord))
+                    // Replaces' rule, on what's kept: clearly nearer wins; a tie goes to the front face.
+                    bool replaces = !hitAnything || distance < hitClosest - g_TieDistance;
+                    if (!replaces && distance < hitClosest + g_TieDistance && front && !hitFront) replaces = true;
+
+                    if (replaces)
                     {
-                        hitAnything = true;
-                        hitClosest  = temp.Distance;
-                        hitRecord   = temp;
-                        if (anyHit) return true;   // a shadow ray: anything in the way is enough
+                        hitAnything  = true;
+                        hitClosest   = distance;
+                        hitPrimitive = primitive;
+                        hitUV        = uv;
+                        hitFront     = front;
+                        if (anyHit) break;   // a shadow ray: anything in the way is enough
                     }
                 }
             }
+            if (anyHit && hitAnything) break;
         }
         else if (top + 2 <= g_StackSize)   // an interior node: both children, the nearer one popped first
         {
@@ -558,6 +570,7 @@ bool HitBlas(uint root, uint firstPrimitive, uint material, in Ray ray, float tm
         }
     }
 
+    if (hitAnything) hitRecord = TriangleHit(hitPrimitive, material, ray, hitClosest, hitUV, hitFront);
     return hitAnything;
 }
 
@@ -600,7 +613,7 @@ bool HitInstances(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord
                 if (HitBlas(geometry.Root, geometry.FirstPrimitive, instance.Material, local, tmin, reach, anyHit, temp))
                 {
                     // Back to the world: the position along the world ray; the normal by the inverse's transpose (a
-                    // row vector times WorldToObject). FrontFace and MaterialIndex stay as HitTriangle set them.
+                    // row vector times WorldToObject). FrontFace and MaterialIndex stay as TriangleHit set them.
                     temp.Position = RayAt(ray, temp.Distance);
                     temp.Normal   = normalize(mul(temp.Normal, (float3x3)instance.WorldToObject));
 
