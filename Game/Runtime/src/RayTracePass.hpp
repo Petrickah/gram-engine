@@ -1,6 +1,6 @@
 #pragma once
 
-#include "BVHTree.hpp"
+#include "Gram/Scripting/Math/BVHTree.hpp"
 #include "SkySun.hpp"
 #include "Gram/Editor/Editor.hpp"
 #include "Gram/Renderer/VulkanDevice.hpp"
@@ -53,6 +53,8 @@ struct SkySetup
 // Registered by RuntimeApplication through VulkanRenderer::AddPass; the engine only runs it.
 // Its descriptors, pipeline, uniform and images are VulkanShaderPass's (from RayTracer.pass.ron); what's left
 // here is the scene: packing the World, the BVH, the storage buffers and the dispatch.
+using Gram::BVHTree;
+
 class RayTracePass : public Gram::VulkanShaderPass<RayTracerParams>
 {
 public:

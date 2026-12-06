@@ -7,6 +7,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 
 GRAM_NAMESPACE_BEGIN
 
@@ -16,16 +17,79 @@ MeshStore::MeshStore()
     m_Materials.push_back({ .Name = "Default" });
 }
 
-// One number of a face's corner ("5" of "5/1/1"), 1-based in the file, made 0-based. A negative one counts back
-// from the last element read so far (-1 = the last). Empty ("5//1") or unreadable = NoIndex.
-static uint32_t ParseIndex(const std::string& text, size_t count)
+namespace
 {
-    long value = 0;
-    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
-    if (text.empty() || error != std::errc() || value == 0) return MeshStore::NoIndex;
+    constexpr uint32_t NoIndex = UINT32_MAX;   // a corner without a UV or a normal ("5//1", "5")
 
-    const long index = value > 0 ? value - 1 : static_cast<long>(count) + value;
-    return index >= 0 && index < static_cast<long>(count) ? static_cast<uint32_t>(index) : MeshStore::NoIndex;
+    // One corner of a triangle as the file gives it: indices into its v/vt/vn lists (0-based). Only while reading.
+    struct Corner
+    {
+        uint32_t Position = NoIndex;
+        uint32_t UV       = NoIndex;
+        uint32_t Normal   = NoIndex;
+
+        bool operator==(const Corner&) const = default;
+    };
+
+    struct CornerHash
+    {
+        size_t operator()(const Corner& c) const
+        {
+            size_t h = c.Position;
+            h = h * 0x9E3779B97F4A7C15ull ^ c.UV;
+            h = h * 0x9E3779B97F4A7C15ull ^ c.Normal;
+            return h;
+        }
+    };
+
+    // What the file says, before it becomes objects.
+    struct ObjFile
+    {
+        std::vector<glm::vec3> Positions;
+        std::vector<glm::vec3> Normals;
+        std::vector<glm::vec2> UVs;
+    };
+
+    // One number of a face's corner ("5" of "5/1/1"), 1-based in the file, made 0-based. A negative one counts back
+    // from the last element read so far (-1 = the last). Empty ("5//1") or unreadable = NoIndex.
+    uint32_t ParseIndex(const std::string& text, size_t count)
+    {
+        long value = 0;
+        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+        if (text.empty() || error != std::errc() || value == 0) return NoIndex;
+
+        const long index = value > 0 ? value - 1 : static_cast<long>(count) + value;
+        return index >= 0 && index < static_cast<long>(count) ? static_cast<uint32_t>(index) : NoIndex;
+    }
+
+    // An object's triangle corners (3 per triangle) as a geometry around its bounds' centre, returned in `pivot`:
+    // one vertex per distinct corner, shared by the triangles that use it.
+    Geometry MakeGeometry(const ObjFile& file, const std::vector<Corner>& corners, glm::vec3& pivot)
+    {
+        AABBBox fileBounds = AABBBox::EmptyBox();
+        for (const Corner& c : corners) fileBounds = fileBounds.Grow(file.Positions[c.Position]);
+        pivot = corners.empty() ? glm::vec3(0.0f) : fileBounds.Center();
+
+        Geometry geometry { .Kind = GeometryKind::Triangles };
+        geometry.Indices.reserve(corners.size());
+
+        std::unordered_map<Corner, uint32_t, CornerHash> vertexOf;
+        for (const Corner& c : corners)
+        {
+            auto [it, added] = vertexOf.try_emplace(c, static_cast<uint32_t>(geometry.Vertices.size()));
+            if (added)
+            {
+                geometry.Vertices.push_back(Vertex {
+                    .Position = file.Positions[c.Position] - pivot,
+                    .Normal   = c.Normal == NoIndex ? glm::vec3(0.0f) : file.Normals[c.Normal],
+                    .UV       = c.UV     == NoIndex ? glm::vec2(0.0f) : file.UVs[c.UV],
+                });
+                geometry.Bounds = geometry.Bounds.Grow(geometry.Vertices.back().Position);
+            }
+            geometry.Indices.push_back(it->second);
+        }
+        return geometry;
+    }
 }
 
 bool MeshStore::LoadScene(const std::filesystem::path& folder, const std::filesystem::path& obj)
@@ -37,18 +101,19 @@ bool MeshStore::LoadScene(const std::filesystem::path& folder, const std::filesy
         return false;
     }
 
+    // This file's objects are appended after an earlier scene's; their corners are kept aside until the end of
+    // the file, when every position they point at has been read.
+    const size_t firstObject = m_Objects.size();
+    std::vector<std::vector<Corner>> corners;   // corners[i]: object firstObject + i's, 3 per triangle
+
     // The object the next faces and "usemtl" belong to: created on demand when the file has none yet.
-    auto current = [this]() -> Object&
+    auto current = [&]() -> size_t
     {
-        if (m_Objects.empty()) m_Objects.push_back({ .Name = "Object" });
-        return m_Objects.back();
+        if (m_Objects.size() == firstObject) { m_Objects.push_back({ .Name = "Object" }); corners.emplace_back(); }
+        return m_Objects.size() - 1 - firstObject;
     };
 
-    // The file numbers its vertices from 1, the store from what's already in it (an earlier scene).
-    const size_t firstPosition = m_Positions.size();
-    const size_t firstUV       = m_UVs.size();
-    const size_t firstNormal   = m_Normals.size();
-
+    ObjFile parsed;
     std::string line;
     while (std::getline(file, line))
     {
@@ -69,6 +134,7 @@ bool MeshStore::LoadScene(const std::filesystem::path& folder, const std::filesy
             std::string name;
             words >> name;
             m_Objects.push_back({ .Name = name });
+            corners.emplace_back();
             continue;
         }
 
@@ -76,7 +142,7 @@ bool MeshStore::LoadScene(const std::filesystem::path& folder, const std::filesy
         {
             glm::vec3 p;
             words >> p.x >> p.y >> p.z;
-            m_Positions.push_back(p);
+            parsed.Positions.push_back(p);
             continue;
         }
 
@@ -84,7 +150,7 @@ bool MeshStore::LoadScene(const std::filesystem::path& folder, const std::filesy
         {
             glm::vec3 n;
             words >> n.x >> n.y >> n.z;
-            m_Normals.push_back(n);
+            parsed.Normals.push_back(n);
             continue;
         }
 
@@ -92,7 +158,7 @@ bool MeshStore::LoadScene(const std::filesystem::path& folder, const std::filesy
         {
             glm::vec2 uv;
             words >> uv.x >> uv.y;
-            m_UVs.push_back(uv);
+            parsed.UVs.push_back(uv);
             continue;
         }
 
@@ -100,7 +166,7 @@ bool MeshStore::LoadScene(const std::filesystem::path& folder, const std::filesy
         {
             std::string name;
             words >> name;
-            current().Material = FindMaterial(name);
+            m_Objects[firstObject + current()].Material = FindMaterial(name);
             continue;
         }
 
@@ -116,12 +182,10 @@ bool MeshStore::LoadScene(const std::filesystem::path& folder, const std::filesy
                 std::getline(parts, uv,       '/');   // "1"  (may be empty: "5//1")
                 std::getline(parts, normal,   '/');   // "1"  (may be missing: "5", "5/1")
 
-                // Indices relative to this file, then offset into the store.
-                const auto offset = [](uint32_t index, size_t first) { return index == NoIndex ? NoIndex : static_cast<uint32_t>(first + index); };
                 polygon.push_back({
-                    .Position = offset(ParseIndex(position, m_Positions.size() - firstPosition), firstPosition),
-                    .UV       = offset(ParseIndex(uv,       m_UVs.size()       - firstUV),       firstUV),
-                    .Normal   = offset(ParseIndex(normal,   m_Normals.size()   - firstNormal),   firstNormal),
+                    .Position = ParseIndex(position, parsed.Positions.size()),
+                    .UV       = ParseIndex(uv,       parsed.UVs.size()),
+                    .Normal   = ParseIndex(normal,   parsed.Normals.size()),
                 });
 
                 if (polygon.back().Position == NoIndex)
@@ -133,20 +197,26 @@ bool MeshStore::LoadScene(const std::filesystem::path& folder, const std::filesy
             }
 
             // A polygon of N corners as a fan of N - 2 triangles: (0, 1, 2), (0, 2, 3)... A triangle is one of them.
-            Object& object = current();
+            std::vector<Corner>& objectCorners = corners[current()];
             for (size_t i = 2; i < polygon.size(); i++)
             {
-                object.Corners.insert(object.Corners.end(), { polygon[0], polygon[i - 1], polygon[i] });
-                object.Bounds = object.Bounds.Grow(m_Positions[polygon[0].Position]);
-                object.Bounds = object.Bounds.Grow(m_Positions[polygon[i].Position]);
-                object.Bounds = object.Bounds.Grow(m_Positions[polygon[i - 1].Position]);
+                objectCorners.insert(objectCorners.end(), { polygon[0], polygon[i - 1], polygon[i] });
             }
             continue;
         }
         // "#", "s", "g", anything else: ignored.
     }
 
-    GramInfo("{}: {} objects, {} positions, {} materials", obj.string(), m_Objects.size(), m_Positions.size(), m_Materials.size() - 1);
+    size_t vertices = 0, triangles = 0;
+    for (size_t i = 0; i < corners.size(); i++)
+    {
+        Object& object = m_Objects[firstObject + i];
+        object.Geometry = MakeGeometry(parsed, corners[i], object.Pivot);
+        vertices  += object.Geometry.Vertices.size();
+        triangles += object.Geometry.PrimitiveCount();
+    }
+
+    GramInfo("{}: {} objects, {} vertices, {} triangles, {} materials", obj.string(), corners.size(), vertices, triangles, m_Materials.size() - 1);
     return true;
 }
 

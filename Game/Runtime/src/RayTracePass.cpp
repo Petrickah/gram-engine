@@ -8,11 +8,11 @@
 #include "Gram/Scripting/ECS/World.hpp"
 
 #include "RayTracePass.hpp"
-#include "BVHTree.hpp"
 #include "Passes.generated.hpp"
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <filesystem>
 #include <glm/ext/matrix_transform.hpp>
 #include <glm/fwd.hpp>
@@ -89,6 +89,50 @@ RayTracePass::RayTracePass(const SkySetup& sky, Gram::VulkanDevice& device, cons
 // The GPU's copy of the scene, rebuilt from the World every frame: one material per sphere, in the
 // same order, so sphere i's material is element i; then one per Mesh entity, which its triangles point at.
 // Returns whether it differs from the last frame's.
+// The engine's node as the shader's: the same 32 bytes. `root` is where this tree starts in the Nodes buffer: an
+// interior node's First (its left child) moves with it, a leaf's (into its primitives' buffer) doesn't.
+static BVHNode ToBVHNode(const Gram::BVHTree::Node& node, uint32_t root)
+{
+    static_assert(sizeof(BVHNode) == sizeof(Gram::BVHTree::Node));
+    static_assert(offsetof(BVHNode, First) == offsetof(Gram::BVHTree::Node, First));
+    static_assert(offsetof(BVHNode, Max)   == offsetof(Gram::BVHTree::Node, Max));
+    static_assert(offsetof(BVHNode, Count) == offsetof(Gram::BVHTree::Node, Count));
+
+    return BVHNode { .Min = node.Min, .First = node.Count == 0 ? node.First + root : node.First, .Max = node.Max, .Count = node.Count };
+}
+
+// Builds a tree over `items` (timed, validated, logged as `what`) and reorders them into its order: position i
+// then holds what the tree's leaves call primitive i. A copy, not a swap in place: reading `items` while
+// writing it would read elements already moved.
+template <typename T, typename BoxOf, typename CentroidOf>
+static Gram::BVHTree BuildTree(const char* what, std::span<T> items, Gram::BVHTree::Strategy strategy, Gram::BVHTree::Stats& stats, BoxOf boxOf, CentroidOf centroidOf)
+{
+    std::vector<Gram::BVHTree::Primitive> primitives;
+    primitives.reserve(items.size());
+    for (uint32_t index = 0; index < items.size(); index++)
+    {
+        primitives.push_back({ .Box = boxOf(items[index]), .Centroid = centroidOf(items[index]), .Index = index });
+    }
+
+    const auto start = std::chrono::steady_clock::now();
+    Gram::BVHTree tree = Gram::BVHTree::Create(primitives, strategy);
+    const auto end   = std::chrono::steady_clock::now();
+
+    std::vector<T> ordered;
+    ordered.reserve(primitives.size());
+    for (const Gram::BVHTree::Primitive& p : primitives) ordered.push_back(items[p.Index]);
+    std::copy(ordered.begin(), ordered.end(), items.begin());
+
+    constexpr uint32_t stackSize = 32;   // RayTracer.hlsl's g_StackSize: keep them equal
+    stats         = tree.Validate(primitives, stackSize);
+    stats.BuildMs = std::chrono::duration<float, std::milli>(end - start).count();
+
+    GramInfo("{}: {} nodes, {} leaves, depth {}, fullest leaf {}", what, stats.Nodes, stats.Leaves, stats.MaxDepth, stats.MaxLeafSize);
+    GramInfo("{}: built in {} ms", what, stats.BuildMs);
+    if (!stats.Error.empty()) GramWarning("{}: invalid tree: {}", what, stats.Error);
+    return tree;
+}
+
 bool RayTracePass::PackScene()
 {
     std::vector<SphereData>   spheres;
@@ -110,9 +154,7 @@ bool RayTracePass::PackScene()
     });
 
     // Each Mesh entity: its material after the spheres', then its object's triangles, all pointing at it.
-    const std::vector<Gram::MeshStore::Object>& objects   = m_MeshStore.GetObjects();
-    const std::vector<glm::vec3>&               positions = m_MeshStore.GetPositions();
-    const std::vector<glm::vec3>&               normals   = m_MeshStore.GetNormals();
+    const std::vector<Gram::MeshStore::Object>& objects = m_MeshStore.GetObjects();
     bool full = false;   // a buffer ran out: what's left of the scene isn't drawn
     std::vector<LightData> areaLights;   // the emissive meshes' triangles (kind 2), appended after the other lights
     m_World.Each<Gram::Mesh>([&](Gram::ObjectID entity, Gram::Mesh& m)
@@ -120,8 +162,8 @@ bool RayTracePass::PackScene()
         const Gram::Material* material = m_World.Get<Gram::Material>(entity);
         if (!material || m.Object >= objects.size()) return;   // nothing to render it with, or no such object
 
-        const Gram::MeshStore::Object& object = objects[m.Object];
-        const size_t triangleCount = object.Corners.size() / 3;
+        const Gram::Geometry& geometry = objects[m.Object].Geometry;
+        const size_t triangleCount = geometry.PrimitiveCount();
         if (materials.size() >= m_MaterialCount || triangles.size() + triangleCount > m_TriangleCount)
         {
             full = true;
@@ -146,23 +188,26 @@ bool RayTracePass::PackScene()
             * glm::scale(M, t->Scale)
             ;
 
-        const glm::vec3 pivot = object.Bounds.Center();
         const glm::mat3 N = glm::transpose(glm::inverse(glm::mat3(M)));   // for normals
         
-        for (size_t index = 0; index + 2 < object.Corners.size(); index += 3)
+        for (size_t index = 0; index + 2 < geometry.Indices.size(); index += 3)
         {
-            const glm::vec3 v1   = M * glm::vec4(positions[object.Corners[index + 0].Position] - pivot, 1.0f);
-            const glm::vec3 v2   = M * glm::vec4(positions[object.Corners[index + 1].Position] - pivot, 1.0f);
-            const glm::vec3 v3   = M * glm::vec4(positions[object.Corners[index + 2].Position] - pivot, 1.0f);
+            const Gram::Vertex& a = geometry.Vertices[geometry.Indices[index + 0]];
+            const Gram::Vertex& b = geometry.Vertices[geometry.Indices[index + 1]];
+            const Gram::Vertex& c = geometry.Vertices[geometry.Indices[index + 2]];
+
+            const glm::vec3 v1   = M * glm::vec4(a.Position, 1.0f);   // object space (around the pivot) to world
+            const glm::vec3 v2   = M * glm::vec4(b.Position, 1.0f);
+            const glm::vec3 v3   = M * glm::vec4(c.Position, 1.0f);
             const glm::vec3 flat = glm::normalize(glm::cross(v2 - v1, v3 - v1));
-            const auto normalOf = [&](const Gram::MeshStore::Corner& c)
+            const auto normalOf = [&](const Gram::Vertex& v)
             {
-                return c.Normal == Gram::MeshStore::NoIndex ? flat : normals[c.Normal];
+                return v.Normal == glm::vec3(0.0f) ? flat : v.Normal;   // none in the file: the face's own
             };
-            
-            const glm::vec3 n1 = glm::normalize(N * normalOf(object.Corners[index + 0]));
-            const glm::vec3 n2 = glm::normalize(N * normalOf(object.Corners[index + 1]));
-            const glm::vec3 n3 = glm::normalize(N * normalOf(object.Corners[index + 2]));
+
+            const glm::vec3 n1 = glm::normalize(N * normalOf(a));
+            const glm::vec3 n2 = glm::normalize(N * normalOf(b));
+            const glm::vec3 n3 = glm::normalize(N * normalOf(c));
 
             triangles.push_back(TriangleData {
                 .Vertex1  = v1, .Normal1  = n1,
@@ -266,75 +311,32 @@ bool RayTracePass::PackScene()
         constexpr float largeRadius = 10.0f;
         auto largeSpheres   = std::partition(spheres.begin(), spheres.end(), [&](const SphereData& s) { return s.Radius > largeRadius; });
         m_LargeSpheresCount = static_cast<uint32_t>(largeSpheres - spheres.begin());
-        const std::span<SphereData> treeSpheres = std::span(spheres).subspan(m_LargeSpheresCount);   // the tree's indices start after them
 
-        std::vector<BVHTree::Primitive> treeSpherePrimitives;
-        for (uint32_t index = 0; index < treeSpheres.size(); index++)
-        {
-            const SphereData& sphere = treeSpheres[index];
-            treeSpherePrimitives.push_back(BVHTree::Primitive
-            {
-                .Box = BVHTree::Bounds(sphere),
-                .Centroid = sphere.Position,
-                .Index = index
-            });
-        }
+        // The tree's indices start after the large ones, which stay first, untouched.
+        m_SphereTree = BuildTree("spheres", std::span(spheres).subspan(m_LargeSpheresCount), m_TreeStrategy, m_SphereTreeStats,
+            [](const SphereData& s) { return Gram::AABBBox { .Min = s.Position - s.Radius, .Max = s.Position + s.Radius }; },
+            [](const SphereData& s) { return s.Position; });
 
-        const auto sphereStart = std::chrono::steady_clock::now();
-        m_SphereTree = BVHTree::Create(treeSpherePrimitives, m_TreeStrategy);
-        const auto sphereEnd   = std::chrono::steady_clock::now();
-
-        // The tree's order: position i holds the sphere primitives[i] came from. A copy, not a swap in place:
-        // reading treeSpheres while writing it would read spheres already moved.
-        std::vector<SphereData> ordered;
-        ordered.reserve(treeSpherePrimitives.size());
-        for (const BVHTree::Primitive& p : treeSpherePrimitives) ordered.push_back(treeSpheres[p.Index]);
-        std::copy(ordered.begin(), ordered.end(), treeSpheres.begin());   // the large ones stay first, untouched
-
-        m_SphereTreeStats         = m_SphereTree.Validate(treeSpherePrimitives);
-        m_SphereTreeStats.BuildMs = std::chrono::duration<float, std::milli>(sphereEnd - sphereStart).count();
-
-        GramInfo("spheres: {} nodes, {} leaves, depth {}, fullest leaf {}", m_SphereTreeStats.Nodes, m_SphereTreeStats.Leaves, m_SphereTreeStats.MaxDepth, m_SphereTreeStats.MaxLeafSize);
-        GramInfo("spheres: built in {} ms", m_SphereTreeStats.BuildMs);
-
-        // Only together with the tree: the nodes point at the spheres in the order Create left them in, and
+        // Only together with the tree: the nodes point at the spheres in the order BuildTree left them in, and
         // this frame's `spheres` is in that order only when the tree was just built from it.
         m_Spheres = std::move(spheres);
     }
 
     if (trianglesChanged || rebuild)
     {
-        std::vector<BVHTree::Primitive> treeTrianglePrimitives;
-        for (uint32_t index = 0; index < triangles.size(); index++)
-        {
-            const TriangleData& t = triangles[index];
-            treeTrianglePrimitives.push_back(BVHTree::Primitive
+        m_TriangleTree = BuildTree("triangles", std::span(triangles), m_TreeStrategy, m_TriangleTreeStats,
+            [](const TriangleData& t)
             {
-                .Box      = BVHTree::Bounds(t),
-                .Centroid = (t.Vertex1 + t.Vertex2 + t.Vertex3) / 3.0f,
-                .Index    = index
-            });
-        }
+                constexpr float epsilon = 1e-4f;   // a flat triangle still gets a box with a volume
+                return Gram::AABBBox
+                {
+                    .Min = glm::min(glm::min(t.Vertex1, t.Vertex2), t.Vertex3) - epsilon,
+                    .Max = glm::max(glm::max(t.Vertex1, t.Vertex2), t.Vertex3) + epsilon,
+                };
+            },
+            [](const TriangleData& t) { return (t.Vertex1 + t.Vertex2 + t.Vertex3) / 3.0f; });
 
-        const auto triangleStart = std::chrono::steady_clock::now();
-        m_TriangleTree = BVHTree::Create(treeTrianglePrimitives, m_TreeStrategy);
-        const auto triangleEnd   = std::chrono::steady_clock::now();
-
-        // The tree's order: position i holds the triangle treeTrianglePrimitives[i] came from (a copy, as for the spheres).
-        std::vector<TriangleData> ordered;
-        ordered.reserve(treeTrianglePrimitives.size());
-        for (const BVHTree::Primitive& p : treeTrianglePrimitives) ordered.push_back(triangles[p.Index]);
-        std::copy(ordered.begin(), ordered.end(), triangles.begin());
-
-        m_TriangleTreeStats         = m_TriangleTree.Validate(treeTrianglePrimitives);
-        m_TriangleTreeStats.BuildMs = std::chrono::duration<float, std::milli>(triangleEnd - triangleStart).count();
-
-        GramInfo("triangles: {} nodes, {} leaves, depth {}, fullest leaf {}", m_TriangleTreeStats.Nodes, m_TriangleTreeStats.Leaves, m_TriangleTreeStats.MaxDepth, m_TriangleTreeStats.MaxLeafSize);
-        GramInfo("triangles: built in {} ms", m_TriangleTreeStats.BuildMs);
-
-        // Only together with the tree: the nodes point at the triangles in the order Create left them in, and
-        // this frame's `triangles` is in that order only when the tree was just built from it.
-        m_Triangles = std::move(triangles);
+        m_Triangles = std::move(triangles);   // as for the spheres: in the tree's order only now
     }
 
     if (lightsChanged) m_Lights = std::move(lights);
@@ -348,13 +350,10 @@ bool RayTracePass::PackScene()
     // node's First is its left child, which moved by TriangleRoot; a leaf's First points into Triangles, which didn't.
     if (spheresChanged || trianglesChanged || rebuild)
     {
-        m_Nodes        = m_SphereTree.GetNodes();
+        m_Nodes.clear();
+        for (const Gram::BVHTree::Node& node : m_SphereTree.GetNodes()) m_Nodes.push_back(ToBVHNode(node, 0));
         m_TriangleRoot = static_cast<uint32_t>(m_Nodes.size());
-        for (BVHNode node : m_TriangleTree.GetNodes())
-        {
-            if (node.Count == 0) node.First += m_TriangleRoot;
-            m_Nodes.push_back(node);
-        }
+        for (const Gram::BVHTree::Node& node : m_TriangleTree.GetNodes()) m_Nodes.push_back(ToBVHNode(node, m_TriangleRoot));
     }
 
     return spheresChanged || trianglesChanged || materialsChanged || lightsChanged;

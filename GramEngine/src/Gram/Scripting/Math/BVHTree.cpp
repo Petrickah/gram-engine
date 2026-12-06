@@ -1,36 +1,14 @@
-#include "BVHTree.hpp"
-#include "Passes.generated.hpp"
-#include <span>
+#include "Gram/Common.hpp"
+#include "Gram/Scripting/Math/BVHTree.hpp"
 
-#ifdef GRAM_VULKAN_RENDERER
+#include <algorithm>
+#include <array>
+#include <format>
+#include <limits>
 
-BVHTree::AABBBox BVHTree::Bounds(const SphereData& sphere)
-{
-    const glm::vec3 c = sphere.Position;
-    const float     r = sphere.Radius;
+GRAM_NAMESPACE_BEGIN
 
-    return BVHTree::AABBBox
-    {
-        .Min = glm::vec3(c.x - r, c.y - r, c.z - r),
-        .Max = glm::vec3(c.x + r, c.y + r, c.z + r),
-    };
-}
-
-BVHTree::AABBBox BVHTree::Bounds(const TriangleData& triangle)
-{
-    const glm::vec3 p1  = triangle.Vertex1;
-    const glm::vec3 p2  = triangle.Vertex2;
-    const glm::vec3 p3  = triangle.Vertex3;
-    const float epsilon = 1e-4f;
-
-    return BVHTree::AABBBox
-    {
-        .Min = glm::min(glm::min(p1, p2), p3) - epsilon,
-        .Max = glm::max(glm::max(p1, p2), p3) + epsilon
-    };
-}
-
-static bool Inside(glm::vec3 innerMin, glm::vec3 innerMax, const BVHNode& outer)
+static bool Inside(glm::vec3 innerMin, glm::vec3 innerMax, const BVHTree::Node& outer)
 {
     return glm::all(glm::lessThanEqual(outer.Min, innerMin)) && glm::all(glm::lessThanEqual(innerMax, outer.Max));
 }
@@ -52,7 +30,7 @@ void BVHTree::Visit(std::span<const Primitive> primitives, std::vector<uint32_t>
 {
     if (!stats.Error.empty()) return;   // a problem was already found elsewhere: stop walking
 
-    const BVHNode& node = m_Nodes[index]; stats.Nodes++;
+    const Node& node = m_Nodes[index]; stats.Nodes++;
 
     if (node.Count > 0)    // a leaf: stop here
     {
@@ -100,7 +78,7 @@ void BVHTree::Visit(std::span<const Primitive> primitives, std::vector<uint32_t>
     Visit(primitives, seen, stats, node.First + 1, depth + 1);
 }
 
-BVHTree::Stats BVHTree::Validate(std::span<const Primitive> primitives) const
+BVHTree::Stats BVHTree::Validate(std::span<const Primitive> primitives, uint32_t stackSize) const
 {
     BVHTree::Stats stats;
     std::vector<uint32_t> seen(primitives.size(), 0);   // seen[i] = how many leaves hold primitive i
@@ -112,10 +90,9 @@ BVHTree::Stats BVHTree::Validate(std::span<const Primitive> primitives) const
         if (seen[primitive] != 1) stats.Error = std::format("primitive {} is in {} leaves", primitive, seen[primitive]);
     }
 
-    constexpr uint32_t ShaderStackSize = 32;   // RayTracer.hlsl's g_StackSize: keep them equal
-    if (stats.Error.empty() && stats.MaxDepth + 1 > ShaderStackSize)
+    if (stats.Error.empty() && stats.MaxDepth + 1 > stackSize)
     {
-        stats.Error = std::format("depth {} needs a stack of {}, the shader has {}", stats.MaxDepth, stats.MaxDepth + 1, ShaderStackSize);
+        stats.Error = std::format("depth {} needs a stack of {}, the traversal has {}", stats.MaxDepth, stats.MaxDepth + 1, stackSize);
     }
 
     return stats;
@@ -218,9 +195,9 @@ bool BVHTree::SahCut(std::span<const Primitive> primitives, size_t first, size_t
     return bestAxis >= 0;   // no cut cheaper than testing everything: keep it a leaf
 }
 
-BVHTree::AABBBox BVHTree::Cover(std::span<const Primitive> primitives, size_t first, size_t count)
+AABBBox BVHTree::Cover(std::span<const Primitive> primitives, size_t first, size_t count)
 {
-    BVHTree::AABBBox aabb = primitives[first].Box;
+    AABBBox aabb = primitives[first].Box;
 
     for (size_t it = first; it < first + count - 1; ++it)
     {
@@ -231,8 +208,5 @@ BVHTree::AABBBox BVHTree::Cover(std::span<const Primitive> primitives, size_t fi
 }
 
 BVHTree::BVHTree(size_t size) { m_Nodes.reserve(size); }
-const std::vector<BVHNode>& BVHTree::GetNodes()  const { return m_Nodes;        }
-const BVHNode& BVHTree::operator[](size_t index) const { return m_Nodes[index]; }
-      BVHNode& BVHTree::operator[](size_t index)       { return m_Nodes[index]; }
 
-#endif // #ifdef GRAM_VULKAN_RENDERER
+GRAM_NAMESPACE_END

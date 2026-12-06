@@ -228,7 +228,7 @@ public:
                 Gram::ObjectID entity = m_World->CreateEntity();
                 m_World->Add<Gram::Mesh>(entity, mesh);
                 m_World->Add<Gram::Material>(entity, ToMaterialComponent(materials[objects[i].Material]));
-                m_World->Add<Gram::Transform>(entity, { .Position = objects[i].Bounds.Center(), .Rotation = glm::vec3(0.0f), .Scale = glm::vec3(1.0f) });
+                m_World->Add<Gram::Transform>(entity, { .Position = objects[i].Pivot, .Rotation = glm::vec3(0.0f), .Scale = glm::vec3(1.0f) });
             }
         }
         

@@ -172,6 +172,7 @@ add_library(GramScripting STATIC
     src/Gram/Scripting/ECS/Component.cpp
     src/Gram/Scripting/ECS/System.cpp
     src/Gram/Scripting/ECS/World.cpp
+    src/Gram/Scripting/Math/BVHTree.cpp
     src/Gram/Scripting/HostAPI.cpp
     src/Gram/Scripting/GameAPI.cpp
 )
