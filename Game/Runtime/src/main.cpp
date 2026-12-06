@@ -123,7 +123,9 @@ static Gram::Camera BookCamera()
     return Gram::Camera
     {
         .FovY          = 20.0f,
+        .FStop         = 1.8f,    // what CameraControls defaulted to before the Camera component (Task 5.3)
         .FocusDistance = 10.0f,
+        .BokehScale    = 1.0f,
     };
 }
 static Gram::Transform BookTransform()
@@ -208,14 +210,16 @@ public:
 
         GramInfo("scene: {}", m_Scene.Name);
         if (m_Scene.Populate) m_Scene.Populate(*m_World);
+
+        // Every scene's camera, whether it comes from a file or from Populate.
+        Gram::ObjectID camera = m_World->CreateEntity();
+        m_World->Add<Gram::Transform>(camera, m_Scene.Transform);
+        m_World->Add<Gram::Camera>(camera, m_Scene.Camera);
+
         if (m_Scene.FromFile && m_MeshStore->LoadScene(spec.m_Workspace / "scenes", std::string(m_Scene.Name) + ".obj"))
         {
             const auto& objects     = m_MeshStore->GetObjects();
             const auto& materials = m_MeshStore->GetMaterials();
-
-            Gram::ObjectID camera = m_World->CreateEntity();
-            m_World->Add<Gram::Transform>(camera, m_Scene.Transform);
-            m_World->Add<Gram::Camera>(camera, m_Scene.Camera);
 
             for (uint32_t i = 0; i < objects.size(); i++)
             {
