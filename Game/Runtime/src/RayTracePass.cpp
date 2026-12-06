@@ -211,6 +211,7 @@ void RayTracePass::PackGeometries(Gram::VulkanDevice& device)
     // After the BLASes: PackScene truncates the forest to this before rebuilding the trees that follow them.
     m_StaticNodeCount = static_cast<uint32_t>(m_Forest.Size());
     m_SphereTreeStart = m_StaticNodeCount;
+    m_TlasStart       = m_StaticNodeCount;
 
     CreateStaticBuffer<VertexData>   (device, RayTracerParams::VerticesBinding,   vertices);
     CreateStaticBuffer<PrimitiveData>(device, RayTracerParams::PrimitivesBinding, primitives);
@@ -279,8 +280,9 @@ bool RayTracePass::PackScene()
 
         const glm::mat3 N = glm::transpose(glm::inverse(glm::mat3(M)));   // for normals
 
-        // The same mesh as an instance of its geometry (the two-level BVH's input; nothing reads it yet).
-        if (instances.size() < m_InstanceCount)
+        // The same mesh as an instance of its geometry (the two-level BVH's input; nothing reads it yet). Only a
+        // geometry with a BLAS: one without primitives (an "o" with no faces) has nothing to walk into.
+        if (instances.size() < m_InstanceCount && m_Geometries[m.Object].Root != BVHTree::NoRoot)
         {
             instances.push_back(InstanceData { .ObjectToWorld = M, .WorldToObject = glm::inverse(M), .Geometry = m.Object, .Material = materialIndex });
         }
@@ -441,11 +443,48 @@ bool RayTracePass::PackScene()
             [](const SphereData& s) { return Gram::AABBBox { .Min = s.Position - s.Radius, .Max = s.Position + s.Radius }; },
             [](const SphereData& s) { return s.Position; });
 
-        m_Spheres = std::move(spheres);   // as for the triangles: in the tree's order only now
+        m_Spheres   = std::move(spheres);   // as for the triangles: in the tree's order only now
+        m_TlasStart = static_cast<uint32_t>(m_Forest.Size());   // the TLAS follows the spheres' tree
+    }
+
+    const bool instancesChanged = differs(instances, m_PackedInstances);
+    m_PackedInstances = instances;
+
+    if (instancesChanged || rebuildSpheres)
+    {
+        // An instance's box in the world: its geometry's object-space box, all 8 corners transformed (a rotation
+        // moves min and max anywhere), then their min and max.
+        auto boxOf = [&geometries = m_Geometries](const InstanceData& instance) -> Gram::AABBBox
+        {
+            const GeometryData& g = geometries[instance.Geometry];
+            Gram::AABBBox box = Gram::AABBBox::EmptyBox();
+
+            for (int corner = 0; corner < 8; corner++)
+            {
+                const glm::vec3 local(
+                    corner & 1 ? g.BoundsMax.x : g.BoundsMin.x,
+                    corner & 2 ? g.BoundsMax.y : g.BoundsMin.y,
+                    corner & 4 ? g.BoundsMax.z : g.BoundsMin.z
+                );
+
+                box = box.Grow(glm::vec3(instance.ObjectToWorld * glm::vec4(local, 1.0f)));
+            }
+            
+            return box;
+        };
+
+        auto centroidOf = [&boxOf](const InstanceData& instance) -> glm::vec3
+        {
+            return boxOf(instance).Center();
+        };
+
+        m_Forest.Truncate(m_TlasStart);
+        m_TlasRoot = BuildTree("TLAS", m_Forest, std::span(instances), m_TreeStrategy, boxOf, centroidOf);
+        m_Instances = std::move(instances);   // as for the spheres: in the tree's order only now
+        m_NodesVersion++;
     }
 
     if (rebuildTriangles || rebuildSpheres) m_NodesVersion++;
-    m_Instances = std::move(instances);   // every frame: small, and what moves
 
     if (lightsChanged) m_Lights = std::move(lights);
 

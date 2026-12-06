@@ -137,6 +137,7 @@ private:
     uint32_t          m_TriangleRoot    = BVHTree::NoRoot;    // the world-space triangles' tree (until the TLAS replaces it)
     uint32_t          m_SphereTreeStart = 0;                  // Nodes[this, ...): the spheres' tree, the last one
     uint32_t          m_SphereRoot      = BVHTree::NoRoot;
+    uint32_t          m_TlasStart       = 0;                  // Nodes[this, ...): the TLAS, the last tree
     uint32_t          m_TlasRoot        = BVHTree::NoRoot;    // the tree over m_Instances (Task 5.4, the user's)
     uint64_t          m_NodesVersion    = 0;                  // bumped whenever the forest changes: Upload copies it only then
     bool              m_UseBvh       = true;
@@ -164,8 +165,9 @@ private:
     uint32_t       m_BoxThreshold      = 64;     // the heat map: box tests for full red
     uint32_t       m_SphereThreshold   = 16;     // ... sphere tests for full blue
     uint32_t       m_LargeSpheresCount = 0;      // Spheres[0, m_LargeCount): outside the tree (the ground)
-    std::vector<SphereData> m_PackedSpheres;     // last frame's spheres in the World's order, before the tree reordered them
+    std::vector<SphereData>   m_PackedSpheres;   // last frame's spheres in the World's order, before the tree reordered them
     std::vector<TriangleData> m_PackedTriangles; // last frame's triangles in the World's order (the Mesh entities'), before the tree reordered them
+    std::vector<InstanceData> m_PackedInstances; // last frame's instances in the World's order, before the tree reordered them
 
     std::vector<MaterialData> m_Materials;
     std::vector<SphereData>   m_Spheres;
