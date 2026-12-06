@@ -8,10 +8,10 @@
 #include "Gram/Scripting/ECS/World.hpp"
 
 #include "RayTracePass.hpp"
+#include "Gram/Scripting/Math/AABB.hpp"
 #include "Passes.generated.hpp"
 
 #include <algorithm>
-#include <chrono>
 #include <cstddef>
 #include <filesystem>
 #include <glm/ext/matrix_transform.hpp>
@@ -92,59 +92,6 @@ RayTracePass::RayTracePass(const SkySetup& sky, Gram::VulkanDevice& device, cons
     CreateBuffer<BVHNode>     (device, RayTracerParams::NodesBinding, static_cast<uint32_t>(2 * (m_SphereCount + m_TriangleCount + m_InstanceCount + staticPrimitives)));
 }
 
-// Every MeshStore object as a geometry the GPU keeps: its vertices (object space) after the ones before it, its
-// triangles as 3 absolute indices into them, and a GeometryData saying where they are. Uploaded once, device-local:
-// nothing here moves; an object is placed in the world by its instance (m_Instances, every frame).
-void RayTracePass::PackGeometries(Gram::VulkanDevice& device)
-{
-    std::vector<VertexData>    vertices;
-    std::vector<PrimitiveData> primitives;
-    m_Geometries.clear();
-
-    for (const Gram::MeshStore::Object& object : m_MeshStore.GetObjects())
-    {
-        const Gram::Geometry& geometry = object.Geometry;
-        const uint32_t firstVertex     = static_cast<uint32_t>(vertices.size());
-        const uint32_t firstPrimitive  = static_cast<uint32_t>(primitives.size());
-
-        for (const Gram::Vertex& v : geometry.Vertices)
-        {
-            vertices.push_back(VertexData { .Position = v.Position, .Radius = v.Radius, .Normal = v.Normal, .Uv = v.UV });
-        }
-
-        // Only triangles come from a file: 3 indices per primitive, made absolute.
-        for (size_t i = 0; i + 2 < geometry.Indices.size(); i += 3)
-        {
-            primitives.push_back(PrimitiveData {
-                .Vertex0 = firstVertex + geometry.Indices[i + 0],
-                .Vertex1 = firstVertex + geometry.Indices[i + 1],
-                .Vertex2 = firstVertex + geometry.Indices[i + 2],
-            });
-        }
-
-        m_Geometries.push_back(GeometryData {
-            .Kind           = static_cast<uint32_t>(geometry.Kind),
-            .Root           = BVHTree::NoRoot,   // Task 5.4: this geometry's BLAS, built here (see docs/wave-5-two-level-bvh.md)
-            .FirstPrimitive = firstPrimitive,
-            .PrimitiveCount = static_cast<uint32_t>(primitives.size()) - firstPrimitive,
-            .BoundsMin      = geometry.Bounds.Min,
-            .BoundsMax      = geometry.Bounds.Max,
-        });
-    }
-
-    // Task 5.4: the BLASes go here, before the upload (building one reorders its geometry's primitives).
-    m_StaticNodeCount = static_cast<uint32_t>(m_Forest.Size());
-    m_SphereTreeStart = m_StaticNodeCount;
-
-    CreateStaticBuffer<VertexData>   (device, RayTracerParams::VerticesBinding,   vertices);
-    CreateStaticBuffer<PrimitiveData>(device, RayTracerParams::PrimitivesBinding, primitives);
-    CreateStaticBuffer<GeometryData> (device, RayTracerParams::GeometriesBinding, m_Geometries);
-    GramInfo("RayTracePass: {} geometries, {} vertices, {} primitives, uploaded once", m_Geometries.size(), vertices.size(), primitives.size());
-}
-
-// The GPU's copy of the scene, rebuilt from the World every frame: one material per sphere, in the
-// same order, so sphere i's material is element i; then one per Mesh entity, which its triangles point at.
-// Returns whether it differs from the last frame's.
 // The forest's nodes as the shader's BVHNode: the same 32 bytes, so uploaded as they are, without a copy.
 static std::span<const BVHNode> AsBVHNodes(const std::vector<Gram::BVHTree::Node>& nodes)
 {
@@ -186,6 +133,94 @@ static uint32_t BuildTree(const char* what, Gram::BVHTree& forest, std::span<T> 
     return root;
 }
 
+// Every MeshStore object as a geometry the GPU keeps: its vertices (object space) after the ones before it, its
+// triangles as 3 absolute indices into them, and a GeometryData saying where they are. Uploaded once, device-local:
+// nothing here moves; an object is placed in the world by its instance (m_Instances, every frame).
+void RayTracePass::PackGeometries(Gram::VulkanDevice& device)
+{
+    std::vector<VertexData>    vertices;
+    std::vector<PrimitiveData> primitives;
+    m_Geometries.clear();
+
+    for (const Gram::MeshStore::Object& object : m_MeshStore.GetObjects())
+    {
+        const Gram::Geometry& geometry = object.Geometry;
+        const uint32_t firstVertex     = static_cast<uint32_t>(vertices.size());
+        const uint32_t firstPrimitive  = static_cast<uint32_t>(primitives.size());
+
+        for (const Gram::Vertex& v : geometry.Vertices)
+        {
+            vertices.push_back(VertexData { .Position = v.Position, .Radius = v.Radius, .Normal = v.Normal, .Uv = v.UV });
+        }
+
+        // Only triangles come from a file: 3 indices per primitive, made absolute.
+        for (size_t i = 0; i + 2 < geometry.Indices.size(); i += 3)
+        {
+            primitives.push_back(PrimitiveData {
+                .Vertex0 = firstVertex + geometry.Indices[i + 0],
+                .Vertex1 = firstVertex + geometry.Indices[i + 1],
+                .Vertex2 = firstVertex + geometry.Indices[i + 2],
+            });
+        }
+
+        m_Geometries.push_back(GeometryData {
+            .Kind           = static_cast<uint32_t>(geometry.Kind),
+            .Root           = BVHTree::NoRoot,   // Task 5.4: this geometry's BLAS, built here (see docs/wave-5-two-level-bvh.md)
+            .FirstPrimitive = firstPrimitive,
+            .PrimitiveCount = static_cast<uint32_t>(primitives.size()) - firstPrimitive,
+            .BoundsMin      = geometry.Bounds.Min,
+            .BoundsMax      = geometry.Bounds.Max,
+        });
+    }
+
+    // One BLAS per geometry, in object space, before the upload: building one reorders its geometry's primitives.
+    for (uint32_t i = 0; i < m_Geometries.size(); i++)
+    {
+        GeometryData& g = m_Geometries[i];
+        const Gram::MeshStore::Object& object = m_MeshStore.GetObjects()[i];
+
+        if (g.PrimitiveCount == 0) continue;
+        const std::span<PrimitiveData> geometry = std::span(primitives).subspan(g.FirstPrimitive, g.PrimitiveCount);
+        const std::string name = std::format("BLAS {}", object.Name);
+
+        g.Root = BuildTree(
+        name.c_str(), m_Forest, geometry, m_TreeStrategy,
+        [&vertices](const PrimitiveData& primitive) -> Gram::AABBBox
+        {
+            glm::vec3 v1 = vertices[primitive.Vertex0].Position;
+            glm::vec3 v2 = vertices[primitive.Vertex1].Position;
+            glm::vec3 v3 = vertices[primitive.Vertex2].Position;
+            glm::vec3 epsilon = glm::vec3(1e-4f);
+
+            return Gram::AABBBox
+            {
+                .Min = glm::min(glm::min(v1, v2), v3) - epsilon,
+                .Max = glm::max(glm::max(v1, v2), v3) + epsilon
+            };
+        },
+        [&vertices](const PrimitiveData& primitive) -> glm::vec3
+        {
+            glm::vec3 v1 = vertices[primitive.Vertex0].Position;
+            glm::vec3 v2 = vertices[primitive.Vertex1].Position;
+            glm::vec3 v3 = vertices[primitive.Vertex2].Position;
+
+            return (v1 + v2 + v3) / 3.0f;
+        });
+    }
+
+    // After the BLASes: PackScene truncates the forest to this before rebuilding the trees that follow them.
+    m_StaticNodeCount = static_cast<uint32_t>(m_Forest.Size());
+    m_SphereTreeStart = m_StaticNodeCount;
+
+    CreateStaticBuffer<VertexData>   (device, RayTracerParams::VerticesBinding,   vertices);
+    CreateStaticBuffer<PrimitiveData>(device, RayTracerParams::PrimitivesBinding, primitives);
+    CreateStaticBuffer<GeometryData> (device, RayTracerParams::GeometriesBinding, m_Geometries);
+    GramInfo("RayTracePass: {} geometries, {} vertices, {} primitives, uploaded once", m_Geometries.size(), vertices.size(), primitives.size());
+}
+
+// The GPU's copy of the scene, rebuilt from the World every frame: one material per sphere, in the
+// same order, so sphere i's material is element i; then one per Mesh entity, which its triangles point at.
+// Returns whether it differs from the last frame's.
 bool RayTracePass::PackScene()
 {
     std::vector<SphereData>   spheres;
