@@ -69,6 +69,16 @@ struct StorageBuffer
     static constexpr bool                 Staged = false;
 };
 
+// A storage buffer written once, at creation: device-local, so the GPU reads it at full speed, and one for every
+// frame in flight (nothing writes it after).
+template<typename T>
+struct StaticStorageBuffer
+{
+    using Type = T;
+    static constexpr vk::BufferUsageFlags Usage  = vk::BufferUsageFlagBits::eStorageBuffer;
+    static constexpr bool                 Staged = true;
+};
+
 class VulkanBuffer : public MoveObject
 {
 public:
@@ -142,7 +152,7 @@ public:
     
 public:
     template<BufferKind Kind> requires Kind::Staged
-    static VulkanBuffer Create(VulkanDevice& device, const std::vector<typename Kind::Type>& data)
+    static VulkanBuffer Create(VulkanDevice& device, std::span<const typename Kind::Type> data)
     {
         using T = typename Kind::Type;
         const vk::DeviceSize size = sizeof(T) * data.size();
@@ -153,6 +163,13 @@ public:
             return (cmd.copyBuffer(stagingBuffer.Get(), deviceBuffer.Get(), vk::BufferCopy { .size = size }), vk::Result::eSuccess);
         }), "error transfering data to GPU", return VulkanBuffer());
         return deviceBuffer;
+    }
+
+    // A braced list ({ v0, v1, ... }) or a vector: std::span takes neither list (until C++26).
+    template<BufferKind Kind> requires Kind::Staged
+    static VulkanBuffer Create(VulkanDevice& device, const std::vector<typename Kind::Type>& data)
+    {
+        return Create<Kind>(device, std::span<const typename Kind::Type>(data));
     }
 
     template<BufferKind Kind> requires (!Kind::Staged)

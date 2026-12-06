@@ -75,6 +75,24 @@ public:
         }
     }
 
+    // One buffer for every set: one nothing writes after its creation, so every frame in flight reads the same.
+    void Write(VulkanDevice& device, uint32_t binding, const VulkanBuffer& buffer, vk::DeviceSize range)
+    {
+        auto logicalDevice = static_cast<vk::Device>(device.GetLogicalDevice());
+        for (uint32_t frameIndex = 0; frameIndex < m_Sets.size(); frameIndex++)
+        {
+            vk::DescriptorBufferInfo bufferInfo { .buffer = buffer.Get(), .offset = 0, .range = range };
+            logicalDevice.updateDescriptorSets(vk::WriteDescriptorSet
+            {
+                .dstSet          = Get(frameIndex),
+                .dstBinding      = binding,
+                .descriptorCount = 1,
+                .descriptorType  = GetType(binding),
+                .pBufferInfo     = &bufferInfo
+            }, {});
+        }
+    }
+
     void Write(VulkanDevice& device, uint32_t binding, const VulkanImage& image, vk::ImageLayout layout = vk::ImageLayout::eShaderReadOnlyOptimal)
     {
         auto logicalDevice = static_cast<vk::Device>(device.GetLogicalDevice());

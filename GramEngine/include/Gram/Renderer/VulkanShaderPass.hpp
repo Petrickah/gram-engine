@@ -30,8 +30,10 @@ private:
     struct BufferSlot
     {
         std::array<VulkanBuffer, vkMaxFramesInFlight> PerFrame;                // one per frame in flight, like the uniform
+        VulkanBuffer                                  Static;                  // or one device-local buffer, written once
         uint32_t                                      Capacity    = 0;         // elements
         const void*                                   ElementType = nullptr;   // the element type it was created for
+        std::array<std::optional<uint64_t>, vkMaxFramesInFlight> Versions {};   // per frame in flight: what its copy holds (Upload's version); none yet
     };
 
 public:
@@ -145,15 +147,43 @@ protected:
         m_Descriptors.Write(device, binding, slot.PerFrame, capacity * sizeof(Element));
     }
 
+    // A device-local buffer holding `data`, uploaded once through a staging buffer and read by every frame in flight;
+    // nothing writes it after (Upload refuses it). Empty data still gets one element: Vulkan has no empty buffer.
     template <typename Element>
-    bool Upload(VulkanPass::Context ctx, uint32_t binding, std::span<const Element> data)
+    bool CreateStaticBuffer(VulkanDevice& device, uint32_t binding, std::span<const Element> data)
+    {
+        const Element none {};
+        const std::span<const Element> contents = data.empty() ? std::span<const Element>(&none, 1) : data;
+
+        BufferSlot& slot = m_Buffers[binding];
+        slot.Static      = VulkanBuffer::Create<StaticStorageBuffer<Element>>(device, contents);
+        slot.Capacity    = static_cast<uint32_t>(data.size());
+        slot.ElementType = &ElementTag<Element>;
+        GramCheck(slot.Static.IsValid(), "{}: binding {}'s static buffer was not created", Params::Shader, binding);
+
+        m_Descriptors.Write(device, binding, slot.Static, contents.size() * sizeof(Element));
+        return true;
+    }
+
+    // Copies `data` into this frame's buffer. With a version (any number that changes whenever the data does), only
+    // when this frame's copy holds an older one: a scene that didn't change isn't copied again, frame after frame.
+    template <typename Element>
+    bool Upload(VulkanPass::Context ctx, uint32_t binding, std::span<const Element> data, std::optional<uint64_t> version = std::nullopt)
     {
         BufferSlot& slot = m_Buffers[binding];
         GramCheck(slot.ElementType == &ElementTag<Element>, "{}: binding {} holds another element type", Params::Shader, binding);
+        GramCheck(!slot.Static.IsValid(), "{}: binding {} is static, written once at creation", Params::Shader, binding);
         GramCheck(data.size() <= slot.Capacity, "{}: binding {} holds a different number of elements", Params::Shader, binding);
 
+        const uint32_t frame = ctx.ActiveFrame.FrameIndex;
+        if (version)
+        {
+            if (slot.Versions[frame] == *version) return true;   // this frame's copy is already that data
+            slot.Versions[frame] = *version;
+        }
+
         if (data.empty()) return true;
-        slot.PerFrame[ctx.ActiveFrame.FrameIndex].template Map<Element, VulkanBuffer::Access::Write>().Write(data.data(), 0, data.size());
+        slot.PerFrame[frame].template Map<Element, VulkanBuffer::Access::Write>().Write(data.data(), 0, data.size());
         return true;
     }
 

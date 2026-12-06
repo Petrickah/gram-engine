@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <format>
 #include <limits>
 
@@ -13,15 +14,54 @@ static bool Inside(glm::vec3 innerMin, glm::vec3 innerMax, const BVHTree::Node& 
     return glm::all(glm::lessThanEqual(outer.Min, innerMin)) && glm::all(glm::lessThanEqual(innerMax, outer.Max));
 }
 
-BVHTree BVHTree::Create(std::span<Primitive> primitives, Strategy strategy)
+uint32_t BVHTree::Add(std::span<Primitive> primitives, Strategy strategy, std::string name)
 {
-    BVHTree tree(2 * primitives.size());
-    tree.m_Strategy = strategy;
-    if (primitives.empty()) return tree;
+    if (primitives.empty()) return NoRoot;
 
-    tree.m_Nodes.emplace_back();
-    tree.Split(primitives, 0, 0, primitives.size());
-    return tree;
+    const auto start = std::chrono::steady_clock::now();
+    m_Strategy = strategy;
+    m_Nodes.reserve(m_Nodes.size() + 2 * primitives.size());   // a binary tree over N primitives has at most 2N - 1 nodes
+
+    const uint32_t root = static_cast<uint32_t>(m_Nodes.size());
+    m_Nodes.emplace_back();
+    Split(primitives, root, 0, primitives.size());
+    const auto end = std::chrono::steady_clock::now();
+
+    Tree tree { .Name = std::move(name), .Root = root, .Stats = Validate(root, primitives) };
+    tree.Stats.BuildMs = std::chrono::duration<float, std::milli>(end - start).count();
+    m_Trees.push_back(std::move(tree));
+    return root;
+}
+
+void BVHTree::Truncate(size_t nodeCount)
+{
+    if (nodeCount >= m_Nodes.size()) return;
+    m_Nodes.resize(nodeCount);
+    std::erase_if(m_Trees, [&](const Tree& tree) { return tree.Root >= nodeCount; });
+}
+
+BVHTree::Stats BVHTree::GetStats() const
+{
+    Stats forest;
+    for (const Tree& tree : m_Trees)
+    {
+        const Stats& s = tree.Stats;
+        forest.Trees       += 1;
+        forest.Primitives  += s.Primitives;
+        forest.Nodes       += s.Nodes;
+        forest.Leaves      += s.Leaves;
+        forest.MaxDepth     = std::max(forest.MaxDepth,    s.MaxDepth);
+        forest.MaxLeafSize  = std::max(forest.MaxLeafSize, s.MaxLeafSize);
+        forest.BuildMs     += s.BuildMs;
+        if (forest.Error.empty() && !s.Error.empty()) forest.Error = std::format("{}: {}", tree.Name, s.Error);
+    }
+
+    // Every node in exactly one tree: the trees' own counts add up to the array.
+    if (forest.Error.empty() && forest.Nodes != m_Nodes.size())
+    {
+        forest.Error = std::format("the trees hold {} nodes, the forest {}", forest.Nodes, m_Nodes.size());
+    }
+    return forest;
 }
 
 // Visits node `index` (at `depth`) and everything under it: counts into `stats`, marks each primitive a leaf
@@ -78,11 +118,12 @@ void BVHTree::Visit(std::span<const Primitive> primitives, std::vector<uint32_t>
     Visit(primitives, seen, stats, node.First + 1, depth + 1);
 }
 
-BVHTree::Stats BVHTree::Validate(std::span<const Primitive> primitives, uint32_t stackSize) const
+BVHTree::Stats BVHTree::Validate(uint32_t root, std::span<const Primitive> primitives) const
 {
-    BVHTree::Stats stats;
+    BVHTree::Stats stats { .Trees = 1, .Primitives = static_cast<uint32_t>(primitives.size()) };
+    const uint32_t stackSize = m_StackSize;
     std::vector<uint32_t> seen(primitives.size(), 0);   // seen[i] = how many leaves hold primitive i
-    if (!m_Nodes.empty()) Visit(primitives, seen, stats, 0, 0);
+    if (root < m_Nodes.size()) Visit(primitives, seen, stats, root, 0);
 
     // Every primitive in exactly one leaf: 0 = lost from the tree, 2 = in two leaves.
     for (size_t primitive = 0; primitive < seen.size() && stats.Error.empty(); primitive++)
@@ -206,7 +247,5 @@ AABBBox BVHTree::Cover(std::span<const Primitive> primitives, size_t first, size
 
     return aabb;
 }
-
-BVHTree::BVHTree(size_t size) { m_Nodes.reserve(size); }
 
 GRAM_NAMESPACE_END

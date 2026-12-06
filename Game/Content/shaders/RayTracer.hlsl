@@ -22,6 +22,7 @@ static uint g_SphereTests = 0;   // ...and sphere tests (its leaves, the ground,
 static const float g_PI          = 3.14159265359;
 static const float g_Miss        = 3.402823466e+38f;
 static const uint  g_StackSize   = 32;
+static const uint  g_NoRoot      = 0xFFFFFFFF;   // a root in Params for a tree that isn't there (BVHTree::NoRoot)
 static const float g_TieDistance = 1e-4f;   // metres: two hits closer than this are a tie (coplanar faces, objects touching)
 static const float g_Epsilon     = 1e-4f;   // a denominator's floor (products of cosines, densities): no unit, unlike g_TieDistance
 
@@ -380,7 +381,7 @@ bool HitBVH(uint root, bool triangles, in Ray ray, float tmin, float tmax, bool 
 
     uint top = 0;
     uint stack[g_StackSize];
-    stack[top++] = root;   // the sphere tree's is 0, the triangle tree's Params.TriangleRoot
+    stack[top++] = root;   // Params.SphereRoot or Params.TriangleRoot: the forest in Nodes, one tree per root
     while (top > 0)
     {
         const BVHNode node = Nodes[stack[--top]];
@@ -412,8 +413,8 @@ bool HitBVH(uint root, bool triangles, in Ray ray, float tmin, float tmax, bool 
                 }
             }
         }
-        // An interior node: its children are at node.First and node.First + 1, absolute indices in Nodes (C++ added
-        // TriangleRoot to the triangle tree's when it put both trees in one buffer).
+        // An interior node: its children are at node.First and node.First + 1, absolute indices in Nodes (the
+        // forest's: BVHTree::Add makes them so).
         else if (top + 2 <= g_StackSize)   // an interior node: walk both children (guarded: the stack is fixed)
         {
             const BVHNode left    = Nodes[node.First];
@@ -459,12 +460,11 @@ bool HitSpheres(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord h
         }
     }
 
-    // The sphere tree is Nodes[0, TriangleRoot): empty when the triangle tree starts at 0.
     // Nested ifs, not &&: HLSL 2018 (-HV 2018) evaluates both sides of && and ||, so HitBVH ran even with no sphere
-    // tree, from node 0 (the triangle tree's root then), reading its triangle leaves as Spheres, past their end.
-    if (Params.UseBvh != 0 && Params.TriangleRoot > 0)
+    // tree, from whatever node the root named, reading its triangle leaves as Spheres, past their end.
+    if (Params.UseBvh != 0 && Params.SphereRoot != g_NoRoot)
     {
-        if (HitBVH(0, false, ray, tmin, hitClosest, anyHit, temp))
+        if (HitBVH(Params.SphereRoot, false, ray, tmin, hitClosest, anyHit, temp))
         {
             hitAnything = true;
             hitRecord   = temp;
@@ -480,11 +480,10 @@ bool HitTriangles(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord
     bool hitAnything = false;
     float hitClosest = tmax;
 
-    // The triangle tree is Nodes[TriangleRoot, NodeCount): empty when it ends where it starts.
     if (Params.UseBvh != 0)
     {
         hitRecord = (HitRecord)0;
-        if (Params.NodeCount == Params.TriangleRoot) return false;   // no triangle tree (a separate if: see HitSpheres)
+        if (Params.TriangleRoot == g_NoRoot) return false;   // no triangle tree (a separate if: see HitSpheres)
         return HitBVH(Params.TriangleRoot, true, ray, tmin, tmax, anyHit, hitRecord);
     }
 

@@ -37,6 +37,11 @@ Pass(
         Field(name: "area_light_power",     ty: F32),    // the emissive triangles' power in all (luminance of the emission x area): picking one
                                                          // of emission Le has the probability luminance(Le) x its area / this (MIS needs it per hit)
         Field(name: "mark_non_finite",      ty: U32),    // 1: a NaN or infinite sample shows magenta until the accumulation restarts
+        // The forest in Nodes: one tree per root, 0xFFFFFFFF = no tree (nothing of that kind in the scene).
+        Field(name: "sphere_root",          ty: U32),    // the spheres' tree (over Spheres[large_count, sphere_count))
+        Field(name: "tlas_root",            ty: U32),    // the tree over Instances (Task 5.4: built by the user; none yet)
+        Field(name: "instance_count",       ty: U32),    // Instances[0, instance_count): one per Mesh entity
+        Field(name: "geometry_count",       ty: U32),    // Geometries[0, geometry_count): one per MeshStore object
     ],
     buffers: [
         Buffer(name: "spheres", element: "SphereData", fields: [
@@ -78,6 +83,35 @@ Pass(
             Field(name: "first", ty: U32),
             Field(name: "max",   ty: Vec3),
             Field(name: "count", ty: U32),
+        ]),
+        // The meshes, uploaded once (device-local): every geometry's vertices in object space, one after another,
+        // and its primitives (3 vertex indices: a triangle), absolute indices into Vertices.
+        Buffer(name: "vertices", element: "VertexData", fields: [
+            Field(name: "position", ty: Vec3),
+            Field(name: "radius",   ty: F32),    // 0 for a triangle's corner
+            Field(name: "normal",   ty: Vec3),   // (0, 0, 0): none in the file, the face's flat normal
+            Field(name: "uv",       ty: Vec2),
+        ]),
+        Buffer(name: "primitives", element: "PrimitiveData", fields: [
+            Field(name: "vertex0", ty: U32),
+            Field(name: "vertex1", ty: U32),
+            Field(name: "vertex2", ty: U32),
+        ]),
+        // One per MeshStore object: where its primitives are, and the root of its tree (its BLAS) in Nodes.
+        Buffer(name: "geometries", element: "GeometryData", fields: [
+            Field(name: "kind",            ty: U32),   // Gram::GeometryKind: 0 triangles, 1 spheres
+            Field(name: "root",            ty: U32),   // its BLAS in Nodes (0xFFFFFFFF: none yet); a leaf's First is relative to first_primitive
+            Field(name: "first_primitive", ty: U32),   // Primitives[first_primitive, + primitive_count)
+            Field(name: "primitive_count", ty: U32),
+            Field(name: "bounds_min",      ty: Vec3),  // object space
+            Field(name: "bounds_max",      ty: Vec3),
+        ]),
+        // One per Mesh entity, every frame: a geometry placed in the world.
+        Buffer(name: "instances", element: "InstanceData", fields: [
+            Field(name: "object_to_world", ty: Mat4),  // the Transform's matrix (positions; normals by its inverse transpose)
+            Field(name: "world_to_object", ty: Mat4),  // its inverse: a ray into object space
+            Field(name: "geometry",        ty: U32),   // Geometries[geometry]
+            Field(name: "material",        ty: U32),   // Materials[material]
         ]),
     ],
     inputs: [

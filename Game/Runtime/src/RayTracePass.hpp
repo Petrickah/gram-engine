@@ -130,8 +130,15 @@ private:
     Gram::Camera            m_Camera            = {};
     CameraControls          m_CameraControls;
 
-    BVHTree           m_SphereTree;
-    BVHTree           m_TriangleTree;
+    // Every tree in one forest, uploaded as the Nodes buffer: [the BLASes, built once][the triangles' tree][the
+    // spheres' tree], the ones that change most often last (Truncate drops a tree and everything after it).
+    BVHTree           m_Forest { 32 };                        // RayTracer.hlsl's g_StackSize: keep them equal
+    uint32_t          m_StaticNodeCount = 0;                  // Nodes[0, this): the BLASes, never truncated
+    uint32_t          m_TriangleRoot    = BVHTree::NoRoot;    // the world-space triangles' tree (until the TLAS replaces it)
+    uint32_t          m_SphereTreeStart = 0;                  // Nodes[this, ...): the spheres' tree, the last one
+    uint32_t          m_SphereRoot      = BVHTree::NoRoot;
+    uint32_t          m_TlasRoot        = BVHTree::NoRoot;    // the tree over m_Instances (Task 5.4, the user's)
+    uint64_t          m_NodesVersion    = 0;                  // bumped whenever the forest changes: Upload copies it only then
     bool              m_UseBvh       = true;
     bool              m_RebuildTree  = false;                    // set by the Build combo: rebuild even if the scene didn't change
     BVHTree::Strategy m_TreeStrategy = BVHTree::Strategy::Sah;
@@ -159,20 +166,24 @@ private:
     uint32_t       m_LargeSpheresCount = 0;      // Spheres[0, m_LargeCount): outside the tree (the ground)
     std::vector<SphereData> m_PackedSpheres;     // last frame's spheres in the World's order, before the tree reordered them
     std::vector<TriangleData> m_PackedTriangles; // last frame's triangles in the World's order (the Mesh entities'), before the tree reordered them
-    BVHTree::Stats m_SphereTreeStats;
-    BVHTree::Stats m_TriangleTreeStats;
 
     std::vector<MaterialData> m_Materials;
     std::vector<SphereData>   m_Spheres;
     std::vector<TriangleData> m_Triangles;
     std::vector<LightData>    m_Lights;             // the DirectionalLight and PointLight entities, as uploaded
-    std::vector<BVHNode>      m_Nodes;              // both trees, as uploaded: the spheres', then the triangles'
-    uint32_t                  m_TriangleRoot = 0;   // where the triangle tree starts in m_Nodes
+    uint64_t                  m_TrianglesVersion = 0;   // bumped whenever m_Triangles changes
+
+    // The MeshStore's geometries, uploaded once by PackGeometries (Vertices and Primitives are device-local), and
+    // this frame's instances of them: one per Mesh entity.
+    std::vector<GeometryData> m_Geometries;
+    std::vector<InstanceData> m_Instances;
+    void PackGeometries(Gram::VulkanDevice& device);
 
     static constexpr uint32_t m_TriangleCount = 262144;   // the Stanford dragon (res 2) alone is 201 031
     static constexpr uint32_t m_SphereCount   = 512;
     static constexpr uint32_t m_MaterialCount = 512;
     static constexpr uint32_t m_LightCount    = 4096;   // suns and points, then every emissive triangle
+    static constexpr uint32_t m_InstanceCount = 4096;
     uint32_t                  m_AreaLightFirst = 0;     // m_Lights[first, + count): the emissive triangles
     uint32_t                  m_AreaLightCount = 0;
     float                     m_AreaLightPower = 0.0f;  // their power in all, the denominator of picking one (Cdf)

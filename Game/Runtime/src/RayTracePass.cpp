@@ -81,31 +81,88 @@ RayTracePass::RayTracePass(const SkySetup& sky, Gram::VulkanDevice& device, cons
     CreateBuffer<MaterialData>(device, RayTracerParams::MaterialsBinding, m_MaterialCount);
     CreateBuffer<LightData>   (device, RayTracerParams::LightsBinding,    m_LightCount);
     CreateBuffer<TriangleData>(device, RayTracerParams::TrianglesBinding, m_TriangleCount);
+    CreateBuffer<InstanceData>(device, RayTracerParams::InstancesBinding, m_InstanceCount);
 
-    // A binary tree over N spheres has at most 2N - 1 nodes.
-    CreateBuffer<BVHNode>     (device, RayTracerParams::NodesBinding,     2 * (m_SphereCount + m_TriangleCount)); 
+    // The meshes, once: Vertices, Primitives and Geometries (and, in Task 5.4, each geometry's BLAS in m_Forest).
+    PackGeometries(device);
+
+    // A binary tree over N primitives has at most 2N - 1 nodes: every tree of the forest, at its largest.
+    uint64_t staticPrimitives = 0;
+    for (const GeometryData& g : m_Geometries) staticPrimitives += g.PrimitiveCount;
+    CreateBuffer<BVHNode>     (device, RayTracerParams::NodesBinding, static_cast<uint32_t>(2 * (m_SphereCount + m_TriangleCount + m_InstanceCount + staticPrimitives)));
+}
+
+// Every MeshStore object as a geometry the GPU keeps: its vertices (object space) after the ones before it, its
+// triangles as 3 absolute indices into them, and a GeometryData saying where they are. Uploaded once, device-local:
+// nothing here moves; an object is placed in the world by its instance (m_Instances, every frame).
+void RayTracePass::PackGeometries(Gram::VulkanDevice& device)
+{
+    std::vector<VertexData>    vertices;
+    std::vector<PrimitiveData> primitives;
+    m_Geometries.clear();
+
+    for (const Gram::MeshStore::Object& object : m_MeshStore.GetObjects())
+    {
+        const Gram::Geometry& geometry = object.Geometry;
+        const uint32_t firstVertex     = static_cast<uint32_t>(vertices.size());
+        const uint32_t firstPrimitive  = static_cast<uint32_t>(primitives.size());
+
+        for (const Gram::Vertex& v : geometry.Vertices)
+        {
+            vertices.push_back(VertexData { .Position = v.Position, .Radius = v.Radius, .Normal = v.Normal, .Uv = v.UV });
+        }
+
+        // Only triangles come from a file: 3 indices per primitive, made absolute.
+        for (size_t i = 0; i + 2 < geometry.Indices.size(); i += 3)
+        {
+            primitives.push_back(PrimitiveData {
+                .Vertex0 = firstVertex + geometry.Indices[i + 0],
+                .Vertex1 = firstVertex + geometry.Indices[i + 1],
+                .Vertex2 = firstVertex + geometry.Indices[i + 2],
+            });
+        }
+
+        m_Geometries.push_back(GeometryData {
+            .Kind           = static_cast<uint32_t>(geometry.Kind),
+            .Root           = BVHTree::NoRoot,   // Task 5.4: this geometry's BLAS, built here (see docs/wave-5-two-level-bvh.md)
+            .FirstPrimitive = firstPrimitive,
+            .PrimitiveCount = static_cast<uint32_t>(primitives.size()) - firstPrimitive,
+            .BoundsMin      = geometry.Bounds.Min,
+            .BoundsMax      = geometry.Bounds.Max,
+        });
+    }
+
+    // Task 5.4: the BLASes go here, before the upload (building one reorders its geometry's primitives).
+    m_StaticNodeCount = static_cast<uint32_t>(m_Forest.Size());
+    m_SphereTreeStart = m_StaticNodeCount;
+
+    CreateStaticBuffer<VertexData>   (device, RayTracerParams::VerticesBinding,   vertices);
+    CreateStaticBuffer<PrimitiveData>(device, RayTracerParams::PrimitivesBinding, primitives);
+    CreateStaticBuffer<GeometryData> (device, RayTracerParams::GeometriesBinding, m_Geometries);
+    GramInfo("RayTracePass: {} geometries, {} vertices, {} primitives, uploaded once", m_Geometries.size(), vertices.size(), primitives.size());
 }
 
 // The GPU's copy of the scene, rebuilt from the World every frame: one material per sphere, in the
 // same order, so sphere i's material is element i; then one per Mesh entity, which its triangles point at.
 // Returns whether it differs from the last frame's.
-// The engine's node as the shader's: the same 32 bytes. `root` is where this tree starts in the Nodes buffer: an
-// interior node's First (its left child) moves with it, a leaf's (into its primitives' buffer) doesn't.
-static BVHNode ToBVHNode(const Gram::BVHTree::Node& node, uint32_t root)
+// The forest's nodes as the shader's BVHNode: the same 32 bytes, so uploaded as they are, without a copy.
+static std::span<const BVHNode> AsBVHNodes(const std::vector<Gram::BVHTree::Node>& nodes)
 {
     static_assert(sizeof(BVHNode) == sizeof(Gram::BVHTree::Node));
+    static_assert(offsetof(BVHNode, Min)   == offsetof(Gram::BVHTree::Node, Min));
     static_assert(offsetof(BVHNode, First) == offsetof(Gram::BVHTree::Node, First));
     static_assert(offsetof(BVHNode, Max)   == offsetof(Gram::BVHTree::Node, Max));
     static_assert(offsetof(BVHNode, Count) == offsetof(Gram::BVHTree::Node, Count));
+    static_assert(std::is_trivially_copyable_v<BVHNode> && std::is_trivially_copyable_v<Gram::BVHTree::Node>);
 
-    return BVHNode { .Min = node.Min, .First = node.Count == 0 ? node.First + root : node.First, .Max = node.Max, .Count = node.Count };
+    return std::span(reinterpret_cast<const BVHNode*>(nodes.data()), nodes.size());
 }
 
-// Builds a tree over `items` (timed, validated, logged as `what`) and reorders them into its order: position i
-// then holds what the tree's leaves call primitive i. A copy, not a swap in place: reading `items` while
-// writing it would read elements already moved.
+// Adds a tree over `items` to `forest`, named `what` (the forest times and validates it; logged here), returns its
+// root and reorders `items` into its order: position i then holds what the tree's leaves call primitive i. A copy,
+// not a swap in place: reading `items` while writing it would read elements already moved.
 template <typename T, typename BoxOf, typename CentroidOf>
-static Gram::BVHTree BuildTree(const char* what, std::span<T> items, Gram::BVHTree::Strategy strategy, Gram::BVHTree::Stats& stats, BoxOf boxOf, CentroidOf centroidOf)
+static uint32_t BuildTree(const char* what, Gram::BVHTree& forest, std::span<T> items, Gram::BVHTree::Strategy strategy, BoxOf boxOf, CentroidOf centroidOf)
 {
     std::vector<Gram::BVHTree::Primitive> primitives;
     primitives.reserve(items.size());
@@ -114,23 +171,19 @@ static Gram::BVHTree BuildTree(const char* what, std::span<T> items, Gram::BVHTr
         primitives.push_back({ .Box = boxOf(items[index]), .Centroid = centroidOf(items[index]), .Index = index });
     }
 
-    const auto start = std::chrono::steady_clock::now();
-    Gram::BVHTree tree = Gram::BVHTree::Create(primitives, strategy);
-    const auto end   = std::chrono::steady_clock::now();
+    const uint32_t root = forest.Add(primitives, strategy, what);
+    if (root == Gram::BVHTree::NoRoot) return root;   // nothing to build a tree over
 
     std::vector<T> ordered;
     ordered.reserve(primitives.size());
     for (const Gram::BVHTree::Primitive& p : primitives) ordered.push_back(items[p.Index]);
     std::copy(ordered.begin(), ordered.end(), items.begin());
 
-    constexpr uint32_t stackSize = 32;   // RayTracer.hlsl's g_StackSize: keep them equal
-    stats         = tree.Validate(primitives, stackSize);
-    stats.BuildMs = std::chrono::duration<float, std::milli>(end - start).count();
-
+    const Gram::BVHTree::Stats& stats = forest.GetTrees().back().Stats;
     GramInfo("{}: {} nodes, {} leaves, depth {}, fullest leaf {}", what, stats.Nodes, stats.Leaves, stats.MaxDepth, stats.MaxLeafSize);
     GramInfo("{}: built in {} ms", what, stats.BuildMs);
     if (!stats.Error.empty()) GramWarning("{}: invalid tree: {}", what, stats.Error);
-    return tree;
+    return root;
 }
 
 bool RayTracePass::PackScene()
@@ -138,6 +191,7 @@ bool RayTracePass::PackScene()
     std::vector<SphereData>   spheres;
     std::vector<MaterialData> materials;
     std::vector<TriangleData> triangles;
+    std::vector<InstanceData> instances;
 
     m_World.Each<Gram::Sphere>([&](Gram::ObjectID entity, Gram::Sphere& sphere)
     {
@@ -189,7 +243,13 @@ bool RayTracePass::PackScene()
             ;
 
         const glm::mat3 N = glm::transpose(glm::inverse(glm::mat3(M)));   // for normals
-        
+
+        // The same mesh as an instance of its geometry (the two-level BVH's input; nothing reads it yet).
+        if (instances.size() < m_InstanceCount)
+        {
+            instances.push_back(InstanceData { .ObjectToWorld = M, .WorldToObject = glm::inverse(M), .Geometry = m.Object, .Material = materialIndex });
+        }
+
         for (size_t index = 0; index + 2 < geometry.Indices.size(); index += 3)
         {
             const Gram::Vertex& a = geometry.Vertices[geometry.Indices[index + 0]];
@@ -304,27 +364,15 @@ bool RayTracePass::PackScene()
     m_PackedTriangles  = triangles;
     m_PackedSpheres    = spheres;
 
-    if (spheresChanged || rebuild)
+    // The forest after the BLASes: the triangles' tree, then the spheres' (they move more often: bob). Rebuilding
+    // one drops it and everything after it, so a new triangle tree means a new sphere tree too.
+    const bool rebuildTriangles = trianglesChanged || rebuild;
+    const bool rebuildSpheres   = spheresChanged   || rebuild || rebuildTriangles;
+
+    if (rebuildTriangles)
     {
-        // Huge spheres (the ground) go first and stay out of the tree: one of them would make every box on its
-        // way down as big as itself, and nearly every ray would enter them all. They're tested one by one.
-        constexpr float largeRadius = 10.0f;
-        auto largeSpheres   = std::partition(spheres.begin(), spheres.end(), [&](const SphereData& s) { return s.Radius > largeRadius; });
-        m_LargeSpheresCount = static_cast<uint32_t>(largeSpheres - spheres.begin());
-
-        // The tree's indices start after the large ones, which stay first, untouched.
-        m_SphereTree = BuildTree("spheres", std::span(spheres).subspan(m_LargeSpheresCount), m_TreeStrategy, m_SphereTreeStats,
-            [](const SphereData& s) { return Gram::AABBBox { .Min = s.Position - s.Radius, .Max = s.Position + s.Radius }; },
-            [](const SphereData& s) { return s.Position; });
-
-        // Only together with the tree: the nodes point at the spheres in the order BuildTree left them in, and
-        // this frame's `spheres` is in that order only when the tree was just built from it.
-        m_Spheres = std::move(spheres);
-    }
-
-    if (trianglesChanged || rebuild)
-    {
-        m_TriangleTree = BuildTree("triangles", std::span(triangles), m_TreeStrategy, m_TriangleTreeStats,
+        m_Forest.Truncate(m_StaticNodeCount);
+        m_TriangleRoot = BuildTree("triangles", m_Forest, std::span(triangles), m_TreeStrategy,
             [](const TriangleData& t)
             {
                 constexpr float epsilon = 1e-4f;   // a flat triangle still gets a box with a volume
@@ -336,24 +384,39 @@ bool RayTracePass::PackScene()
             },
             [](const TriangleData& t) { return (t.Vertex1 + t.Vertex2 + t.Vertex3) / 3.0f; });
 
-        m_Triangles = std::move(triangles);   // as for the spheres: in the tree's order only now
+        // Only together with the tree: its leaves point at the triangles in the order BuildTree left them in, and
+        // this frame's `triangles` is in that order only when the tree was just built from it.
+        m_Triangles = std::move(triangles);
+        m_TrianglesVersion++;
+        m_SphereTreeStart = static_cast<uint32_t>(m_Forest.Size());
     }
+
+    if (rebuildSpheres)
+    {
+        m_Forest.Truncate(m_SphereTreeStart);   // the old sphere tree: it starts where the triangles' ends
+
+        // Huge spheres (the ground) go first and stay out of the tree: one of them would make every box on its
+        // way down as big as itself, and nearly every ray would enter them all. They're tested one by one.
+        constexpr float largeRadius = 10.0f;
+        auto largeSpheres   = std::partition(spheres.begin(), spheres.end(), [&](const SphereData& s) { return s.Radius > largeRadius; });
+        m_LargeSpheresCount = static_cast<uint32_t>(largeSpheres - spheres.begin());
+
+        // The tree's indices start after the large ones, which stay first, untouched.
+        m_SphereRoot = BuildTree("spheres", m_Forest, std::span(spheres).subspan(m_LargeSpheresCount), m_TreeStrategy,
+            [](const SphereData& s) { return Gram::AABBBox { .Min = s.Position - s.Radius, .Max = s.Position + s.Radius }; },
+            [](const SphereData& s) { return s.Position; });
+
+        m_Spheres = std::move(spheres);   // as for the triangles: in the tree's order only now
+    }
+
+    if (rebuildTriangles || rebuildSpheres) m_NodesVersion++;
+    m_Instances = std::move(instances);   // every frame: small, and what moves
 
     if (lightsChanged) m_Lights = std::move(lights);
 
     if (materialsChanged)   // never reordered: each sphere and triangle carries its material's index
     {
         m_Materials = std::move(materials);
-    }
-
-    // Both trees in the one Nodes buffer: the spheres' first, then the triangles' from TriangleRoot. An interior
-    // node's First is its left child, which moved by TriangleRoot; a leaf's First points into Triangles, which didn't.
-    if (spheresChanged || trianglesChanged || rebuild)
-    {
-        m_Nodes.clear();
-        for (const Gram::BVHTree::Node& node : m_SphereTree.GetNodes()) m_Nodes.push_back(ToBVHNode(node, 0));
-        m_TriangleRoot = static_cast<uint32_t>(m_Nodes.size());
-        for (const Gram::BVHTree::Node& node : m_TriangleTree.GetNodes()) m_Nodes.push_back(ToBVHNode(node, m_TriangleRoot));
     }
 
     return spheresChanged || trianglesChanged || materialsChanged || lightsChanged;
@@ -445,7 +508,7 @@ void RayTracePass::Fill(RayTracerParams& params, Gram::VulkanPass::Context ctx)
         .Samples             = m_Quality.Samples,                                                    .SampleScale  = 1.0f / static_cast<float>(m_Quality.Samples),
         .MaxBounces          = m_CameraControls.MaxBounces,                                          .LensRadius   = lensRadius,
         .FocusDistance       = focus,
-        .NodeCount           = static_cast<uint32_t>(m_Nodes.size()),   // both trees: the spheres' [0, TriangleRoot), the triangles' after
+        .NodeCount           = static_cast<uint32_t>(m_Forest.Size()),   // every tree of the forest
         .UseBvh              = m_UseBvh ? 1u : 0u,
         .LargeCount          = m_LargeSpheresCount,
         .DebugView           = m_DebugView,
@@ -465,6 +528,10 @@ void RayTracePass::Fill(RayTracerParams& params, Gram::VulkanPass::Context ctx)
         .AreaLightCount      = m_AreaLightCount,
         .AreaLightPower      = m_AreaLightPower,
         .MarkNonFinite       = m_MarkNonFinite ? 1u : 0u,
+        .SphereRoot          = m_SphereRoot,
+        .TlasRoot            = m_TlasRoot,
+        .InstanceCount       = static_cast<uint32_t>(m_Instances.size()),
+        .GeometryCount       = static_cast<uint32_t>(m_Geometries.size()),
     };
 }
 
@@ -474,8 +541,10 @@ bool RayTracePass::OnRecord(vk::CommandBuffer cmd, Gram::VulkanPass::Context ctx
     if(!Upload<SphereData>  (ctx, RayTracerParams::SpheresBinding,   m_Spheres))         return false;
     if(!Upload<MaterialData>(ctx, RayTracerParams::MaterialsBinding, m_Materials))       return false;
     if(!Upload<LightData>   (ctx, RayTracerParams::LightsBinding,    m_Lights))          return false;
-    if(!Upload<BVHNode>     (ctx, RayTracerParams::NodesBinding,     m_Nodes))           return false;
-    if(!Upload<TriangleData>(ctx, RayTracerParams::TrianglesBinding, m_Triangles))       return false;
+    if(!Upload<InstanceData>(ctx, RayTracerParams::InstancesBinding, m_Instances))       return false;
+    // The two big ones only when they changed (this frame in flight's copy is older): the dragon's are 30 MB.
+    if(!Upload<BVHNode>     (ctx, RayTracerParams::NodesBinding,     AsBVHNodes(m_Forest.GetNodes()), m_NodesVersion))     return false;
+    if(!Upload<TriangleData>(ctx, RayTracerParams::TrianglesBinding, std::span<const TriangleData>(m_Triangles), m_TrianglesVersion)) return false;
 
     const vk::Extent2D extent = m_OutputColor->GetImage().GetExtent();
     cmd.dispatch((extent.width + 7) / 8, (extent.height + 7) / 8, 1);
@@ -507,8 +576,8 @@ void RayTracePass::AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings& se
     add("sky_strength",          std::format("{:.2f}", m_SkyStrength));
     add("sky_sun",               m_SkySun.Found ? (m_UseSkySun ? "on" : "off") : "none");
     add("bvh",                   !m_UseBvh ? "off" : m_TreeStrategy == BVHTree::Strategy::Sah ? "SAH" : "Midpoint");
-    add("bvh_triangle_tree",      std::format("{} nodes, depth {}, fullest leaf {}, {}", m_TriangleTreeStats.Nodes, m_TriangleTreeStats.MaxDepth, m_TriangleTreeStats.MaxLeafSize, m_TriangleTreeStats.Error.empty() ? "valid" : "invalid"));
-    add("bvh_sphere_tree",       std::format("{} nodes, depth {}, fullest leaf {}, {}", m_SphereTreeStats.Nodes, m_SphereTreeStats.MaxDepth, m_SphereTreeStats.MaxLeafSize, m_SphereTreeStats.Error.empty() ? "valid" : "invalid"));
+    const BVHTree::Stats forest = m_Forest.GetStats();
+    add("bvh_forest",            std::format("{} trees, {} nodes, depth {}, fullest leaf {}, {}", forest.Trees, forest.Nodes, forest.MaxDepth, forest.MaxLeafSize, forest.Error.empty() ? "valid" : "invalid"));
 }
 
 #ifdef GRAM_IMGUI_ENABLED
@@ -516,17 +585,38 @@ void RayTracePass::DrawRayTracerUI()
 {
     if (ImGui::CollapsingHeader("BVH", ImGuiTreeNodeFlags_DefaultOpen))
     {
-        const BVHTree::Stats& s = m_SphereTreeStats;
-        ImGui::Text("spheres: %u nodes, %u leaves, depth %u, fullest leaf %u", s.Nodes, s.Leaves, s.MaxDepth, s.MaxLeafSize);
-        ImGui::Text("spheres: built in %.3f ms", s.BuildMs);
-        if (s.Error.empty()) ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.0f), "valid");
-        else                 ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "invalid: %s", s.Error.c_str());
+        // The whole forest, then each tree (as last built: a tree rebuilt every frame shows this frame's).
+        const BVHTree::Stats f = m_Forest.GetStats();
+        ImGui::Text("forest: %u trees, %u primitives, %u nodes, %u leaves", f.Trees, f.Primitives, f.Nodes, f.Leaves);
+        ImGui::Text("deepest %u, fullest leaf %u, built in %.3f ms", f.MaxDepth, f.MaxLeafSize, f.BuildMs);
+        if (f.Error.empty()) ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.0f), "valid");
+        else                 ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "invalid: %s", f.Error.c_str());
 
-        const BVHTree::Stats& t = m_TriangleTreeStats;
-        ImGui::Text("triangles: %u nodes, %u leaves, depth %u, fullest leaf %u", t.Nodes, t.Leaves, t.MaxDepth, t.MaxLeafSize);
-        ImGui::Text("triangles: built in %.3f ms", t.BuildMs);
-        if (t.Error.empty()) ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.0f), "valid");
-        else                 ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "invalid: %s", t.Error.c_str());
+        if (ImGui::TreeNode("Trees"))
+        {
+            if (ImGui::BeginTable("BVH trees", 7, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY, ImVec2(0.0f, 8.0f * ImGui::GetTextLineHeightWithSpacing())))
+            {
+                ImGui::TableSetupScrollFreeze(0, 1);
+                for (const char* column : { "tree", "root", "primitives", "nodes", "depth", "ms", "" }) ImGui::TableSetupColumn(column);
+                ImGui::TableHeadersRow();
+                for (const BVHTree::Tree& tree : m_Forest.GetTrees())
+                {
+                    const BVHTree::Stats& t = tree.Stats;
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn(); ImGui::TextUnformatted(tree.Name.c_str());
+                    ImGui::TableNextColumn(); ImGui::Text("%u", tree.Root);
+                    ImGui::TableNextColumn(); ImGui::Text("%u", t.Primitives);
+                    ImGui::TableNextColumn(); ImGui::Text("%u", t.Nodes);
+                    ImGui::TableNextColumn(); ImGui::Text("%u", t.MaxDepth);
+                    ImGui::TableNextColumn(); ImGui::Text("%.3f", t.BuildMs);
+                    ImGui::TableNextColumn();
+                    if (t.Error.empty()) ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.0f), "valid");
+                    else                 ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s", t.Error.c_str());
+                }
+                ImGui::EndTable();
+            }
+            ImGui::TreePop();
+        }
 
         // Off: every ray tests every sphere (the old loop); on: through the tree. The same image either way.
         int strategy = static_cast<int>(m_TreeStrategy);
