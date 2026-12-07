@@ -3,6 +3,7 @@
 #include "Gram/Logging/GramLogger.hpp"
 #include "Gram/Renderer/Common.hpp"
 #include "Gram/Renderer/PassLayout.hpp"
+#include "Gram/Renderer/VulkanAccelerationStructure.hpp"
 #include "Gram/Renderer/VulkanBuffer.hpp"
 #include "Gram/Renderer/VulkanDescriptors.hpp"
 #include "Gram/Renderer/VulkanPass.hpp"
@@ -39,8 +40,8 @@ private:
 public:
     // outputFormat: what a Raster pass draws into; a Compute pass ignores it.
     VulkanShaderPass(VulkanDevice& device, const VulkanShader& shader, vk::Format outputFormat = vk::Format::eUndefined)
-        : m_Descriptors(VulkanDescriptors::Create(device, Gram::vkMaxFramesInFlight, LayoutBindings(0)))
-        , m_ImageDescriptors(VulkanDescriptors::Create(device, Gram::vkMaxFramesInFlight, LayoutBindings(1)))
+        : m_Descriptors(VulkanDescriptors::Create(device, Gram::vkMaxFramesInFlight, LayoutBindings(device, 0)))
+        , m_ImageDescriptors(VulkanDescriptors::Create(device, Gram::vkMaxFramesInFlight, LayoutBindings(device, 1)))
         , m_Pipeline(CreatePipeline(device, shader, outputFormat, std::array { m_Descriptors.GetLayout(), m_ImageDescriptors.GetLayout() }))
     {
         if constexpr (HasUniform)
@@ -62,6 +63,18 @@ public:
     {
         m_Images[binding].Fixed = &image;
     }
+
+    // A pass whose .pass.ron has acceleration structures has a second shader, Params::RayQueryShader (compiled with
+    // GRAM_RAY_QUERY): its pipeline, with the same layouts, made only on a device with ray queries. Which of the two
+    // records is the derived pass's choice (UseRayQuery), made in OnPrepare.
+    bool SetRayQueryShader(VulkanDevice& device, const VulkanShader& shader)
+    {
+        GramCheck(device.HasRayQuery(), "{}: no ray queries on this device, the ray query variant isn't made", Params::Shader);
+        m_RayQueryPipeline = CreatePipeline(device, shader, vk::Format::eUndefined, std::array { m_Descriptors.GetLayout(), m_ImageDescriptors.GetLayout() });
+        GramCheck(m_RayQueryPipeline.IsValid(), "{}: the ray query variant's pipeline was not created", Params::Shader);
+        return true;
+    }
+    bool HasRayQueryPipeline() const { return m_RayQueryPipeline.IsValid(); }
 
 protected:
     static constexpr uint32_t ImageCount = Params::InputCount + Params::OutputCount;
@@ -101,16 +114,22 @@ protected:
         case PassResource::StorageImage:
             type = vk::DescriptorType::eStorageImage;
             break;
+        case PassResource::AccelerationStructure:
+            type = vk::DescriptorType::eAccelerationStructureKHR;
+            break;
         }
 
         return type;
     }
-    static std::vector<vk::DescriptorSetLayoutBinding> LayoutBindings(uint32_t set) // C
+    // An acceleration structure's binding only on a device with ray queries: without the extension its descriptor
+    // type doesn't exist, and the plain shader variant (no GRAM_RAY_QUERY) doesn't declare it anyway.
+    static std::vector<vk::DescriptorSetLayoutBinding> LayoutBindings(const VulkanDevice& device, uint32_t set) // C
     {
         std::vector<vk::DescriptorSetLayoutBinding> layoutBindings;
         for (const Gram::PassBinding& binding: Params::Bindings)
         {
             if (binding.Set != set) continue;
+            if (binding.Resource == PassResource::AccelerationStructure && !device.HasRayQuery()) continue;
 
             layoutBindings.push_back(vk::DescriptorSetLayoutBinding {
                 .binding = binding.Binding,
@@ -149,14 +168,18 @@ protected:
 
     // A device-local buffer holding `data`, uploaded once through a staging buffer and read by every frame in flight;
     // nothing writes it after (Upload refuses it). Empty data still gets one element: Vulkan has no empty buffer.
+    // `buildInput`: also what an acceleration structure is built from, reached by its address (GetStaticBuffer(binding)
+    // .GetDeviceAddress()); only on a device with ray queries, a plain static buffer otherwise.
     template <typename Element>
-    bool CreateStaticBuffer(VulkanDevice& device, uint32_t binding, std::span<const Element> data)
+    bool CreateStaticBuffer(VulkanDevice& device, uint32_t binding, std::span<const Element> data, bool buildInput = false)
     {
         const Element none {};
         const std::span<const Element> contents = data.empty() ? std::span<const Element>(&none, 1) : data;
 
         BufferSlot& slot = m_Buffers[binding];
-        slot.Static      = VulkanBuffer::Create<StaticStorageBuffer<Element>>(device, contents);
+        slot.Static      = (buildInput && device.HasRayQuery())
+                         ? VulkanBuffer::Create<AccelerationStructureInput<Element>>(device, contents)
+                         : VulkanBuffer::Create<StaticStorageBuffer<Element>>(device, contents);
         slot.Capacity    = static_cast<uint32_t>(data.size());
         slot.ElementType = &ElementTag<Element>;
         GramCheck(slot.Static.IsValid(), "{}: binding {}'s static buffer was not created", Params::Shader, binding);
@@ -164,6 +187,23 @@ protected:
         m_Descriptors.Write(device, binding, slot.Static, contents.size() * sizeof(Element));
         return true;
     }
+
+    // The buffer CreateStaticBuffer made for `binding` (invalid if none): its address, for a build that reads it.
+    const VulkanBuffer& GetStaticBuffer(uint32_t binding) const { return m_Buffers[binding].Static; }
+
+    // Points an acceleration structure binding at `structure`, in every frame's set: call it again whenever the
+    // structure is recreated, and only while no frame in flight uses the sets (after a wait for the queue).
+    bool SetAccelerationStructure(VulkanDevice& device, uint32_t binding, const VulkanAccelerationStructure& structure)
+    {
+        GramCheck(device.HasRayQuery() && structure.IsValid(), "{}: binding {}: no acceleration structure to bind", Params::Shader, binding);
+        m_Descriptors.Write(device, binding, structure.Get());
+        return true;
+    }
+
+    // Which pipeline Record binds: the ray query variant's (when it was made) or the plain one. The variant reads
+    // the acceleration structures, so choose it only once they're bound.
+    void UseRayQuery(bool use) { m_UseRayQuery = use; }
+    bool IsUsingRayQuery() const { return m_UseRayQuery && m_RayQueryPipeline.IsValid(); }
 
     // Copies `data` into this frame's buffer. With a version (any number that changes whenever the data does), only
     // when this frame's copy holds an older one: a scene that didn't change isn't copied again, frame after frame.
@@ -240,8 +280,9 @@ public:
 
         // 4. The pipeline and both sets, for this frame.
         const uint32_t frame = ctx.ActiveFrame.FrameIndex;
-        m_Pipeline.Bind(cmd);
-        m_Pipeline.BindDescriptorSets(cmd, 0, std::array { m_Descriptors.Get(frame), m_ImageDescriptors.Get(frame) });
+        VulkanPipeline& pipeline = IsUsingRayQuery() ? m_RayQueryPipeline : m_Pipeline;
+        pipeline.Bind(cmd);
+        pipeline.BindDescriptorSets(cmd, 0, std::array { m_Descriptors.Get(frame), m_ImageDescriptors.Get(frame) });
 
         // 5. What only this pass knows: the dispatch or the draw.
         return OnRecord(cmd, ctx);
@@ -258,6 +299,8 @@ protected:
     VulkanDescriptors                             m_Descriptors;        // set 0
     VulkanDescriptors                             m_ImageDescriptors;   // set 1
     VulkanPipeline                                m_Pipeline;           // D
+    VulkanPipeline                                m_RayQueryPipeline;   // Params::RayQueryShader's, when SetRayQueryShader made it
+    bool                                          m_UseRayQuery = false;
 };
 
 GRAM_NAMESPACE_END

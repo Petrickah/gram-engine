@@ -21,6 +21,7 @@ enum class PassResource : uint32_t
     Buffer,         // StructuredBuffer<Element>, one per frame in flight
     SampledImage,   // Texture2D + its SamplerState (a combined image sampler)
     StorageImage,   // RWTexture2D, written by a compute shader
+    AccelerationStructure,   // RaytracingAccelerationStructure (a TLAS): only in the layout on a device with ray queries
 };
 
 // A storage image's format (None for anything else).

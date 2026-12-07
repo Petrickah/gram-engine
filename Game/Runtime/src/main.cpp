@@ -263,6 +263,13 @@ private:
         if (!sky.Hdr.empty()) sky.Hdr = spec.m_Workspace / sky.Hdr;   // next to the executable
         RayTracePass& rayTracePass = m_VulkanRenderer->AddPass<RayTracePass>(sky, device, shader, *m_World, *m_MeshStore, m_VulkanRenderer->GetSceneTarget());
         rayTracePass.SetCameraControls(CameraControls { .Caustics = m_Scene.Caustics });
+        if (device.HasRayQuery())   // the GRAM_RAY_QUERY variant: never loaded where it couldn't run (MoltenVK)
+        {
+            const Gram::VulkanShader rayQuery = Gram::VulkanShader::Compute(spec.m_Workspace, RayTracerParams::RayQueryShader, static_cast<vk::Device>(device.GetLogicalDevice()));
+            rayTracePass.SetRayQueryShader(device, rayQuery);
+        }
+        // GRAM_RAY_QUERY=1: the panel's Ray queries without the editor, so a capture or a benchmark can compare the paths.
+        if (const char* rayQuery = std::getenv("GRAM_RAY_QUERY")) rayTracePass.SetRayQuery(std::string_view(rayQuery) == "1");
 
         GramImGuiOnly(rayTracePass.RegisterPanels(m_Editor));
 

@@ -3,6 +3,7 @@
 #include "Gram/Scripting/Math/BVHTree.hpp"
 #include "SkySun.hpp"
 #include "Gram/Editor/Editor.hpp"
+#include "Gram/Renderer/VulkanAccelerationStructure.hpp"
 #include "Gram/Renderer/VulkanDevice.hpp"
 #include "Gram/Renderer/VulkanRenderTarget.hpp"
 #include "Gram/Renderer/VulkanShaderPass.hpp"
@@ -80,6 +81,7 @@ public:
     const CameraControls&  GetCameraControls()  const { return m_CameraControls; }
     const Gram::Transform& GetCameraTransform() const { return m_CameraTransform; }
     void SetCameraControls(const CameraControls& camera) { m_CameraControls = camera; m_SceneChanged = true; }      // a scene's own camera controls
+    void SetRayQuery(bool use) { m_UseRayQuery = use; }   // the meshes through the TLAS when there is one (the panel's Ray queries)
     // The upscaling settings, for the Resample and Sharpen passes after it.
     bool  UsesFsr()       const { return m_Quality.Fsr && m_Quality.RenderScale < 1.0f; }
 
@@ -105,6 +107,10 @@ public:
 
     // What ran, for a benchmark recording's settings (VulkanRenderer::SetBenchmarkSettings).
     void AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings& settings) const;
+
+private:
+    void BuildBlases(Gram::VulkanDevice& device);
+    void BuildTlas(Gram::VulkanDevice& device);
     
 protected:
     bool OnPrepare(Gram::VulkanPass::Context ctx) override;
@@ -135,9 +141,11 @@ private:
     BVHTree           m_Forest { 32 };                        // RayTracer.hlsl's g_StackSize: keep them equal
     uint32_t          m_StaticNodeCount = 0;                  // Nodes[0, this): the BLASes, never truncated
     uint32_t          m_SphereRoot      = BVHTree::NoRoot;
+    bool              m_TlasDirty       = false;
     uint32_t          m_TlasStart       = 0;                  // Nodes[this, ...): the TLAS, the last tree
     uint32_t          m_TlasRoot        = BVHTree::NoRoot;    // the tree over m_Instances
     uint64_t          m_NodesVersion    = 0;                  // bumped whenever the forest changes: Upload copies it only then
+    bool              m_UseRayQuery  = false;                    // the panel's Ray queries: the meshes through the TLAS, when there is one
     bool              m_UseBvh       = true;
     bool              m_RebuildTree  = false;                    // set by the Build combo: rebuild even if the scene didn't change
     BVHTree::Strategy m_TreeStrategy = BVHTree::Strategy::Sah;
@@ -184,6 +192,10 @@ private:
     uint32_t                  m_AreaLightCount = 0;
     float                     m_AreaLightPower = 0.0f;  // their power in all, the denominator of picking one (Cdf)
 
+    // Anything a Hardware RayTracer might need, stays here.
+    std::vector<Gram::VulkanAccelerationStructure> m_Blases;
+    Gram::VulkanAccelerationStructure m_Tlas;
+    Gram::VulkanBuffer m_TlasInstances;
 };
 
 #endif // #ifdef GRAM_VULKAN_RENDERER

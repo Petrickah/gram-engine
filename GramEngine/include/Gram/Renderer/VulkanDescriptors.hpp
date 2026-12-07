@@ -115,6 +115,29 @@ public:
         }
     }
 
+    // A TLAS, in every set: the handle goes through a chained WriteDescriptorSetAccelerationStructureKHR, not an
+    // image or buffer info (descriptorCount still counts the structures). Only while no frame in flight uses the sets.
+    void Write(VulkanDevice& device, uint32_t binding, vk::AccelerationStructureKHR structure)
+    {
+        auto logicalDevice = static_cast<vk::Device>(device.GetLogicalDevice());
+        for (uint32_t setIndex = 0; setIndex < m_Sets.size(); setIndex++)
+        {
+            const vk::WriteDescriptorSetAccelerationStructureKHR structureInfo
+            {
+                .accelerationStructureCount = 1,
+                .pAccelerationStructures    = &structure,
+            };
+
+            logicalDevice.updateDescriptorSets(vk::WriteDescriptorSet {
+                .pNext           = &structureInfo,
+                .dstSet          = *m_Sets[setIndex],
+                .dstBinding      = binding,
+                .descriptorCount = 1,
+                .descriptorType  = GetType(binding),
+            }, {});
+        }
+    }
+
     vk::DescriptorSetLayout GetLayout()               const { return *m_Layout;                           }
     vk::DescriptorSet       Get(uint32_t frameIndex)  const { return *m_Sets[frameIndex];                 }
     vk::DescriptorType      GetType(uint32_t binding) const

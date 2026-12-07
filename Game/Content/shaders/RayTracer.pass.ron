@@ -108,6 +108,9 @@ Pass(
             Field(name: "material",        ty: U32),   // Materials[material]
         ]),
     ],
+    // The TLAS over Instances (Task 5.5): `Scene` in the shader, declared only in the GRAM_RAY_QUERY variant
+    // (RayTracer.rayquery.compute.spv), the one the panel's Ray queries switches to.
+    acceleration_structures: ["scene"],
     inputs: [
         Sampled(name: "skybox"),
     ],

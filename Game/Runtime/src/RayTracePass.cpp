@@ -212,9 +212,12 @@ void RayTracePass::PackGeometries(Gram::VulkanDevice& device)
     m_TlasStart       = m_StaticNodeCount;
 
     CreateStaticBuffer<VertexData>   (device, RayTracerParams::VerticesBinding,   vertices);
-    CreateStaticBuffer<PrimitiveData>(device, RayTracerParams::PrimitivesBinding, primitives);
+    // The primitives are also what each geometry's hardware BLAS is built from (Task 5.5): with ray queries, reached by address.
+    CreateStaticBuffer<PrimitiveData>(device, RayTracerParams::PrimitivesBinding, primitives, /*buildInput*/ true);
     CreateStaticBuffer<GeometryData> (device, RayTracerParams::GeometriesBinding, m_Geometries);
     GramInfo("RayTracePass: {} geometries, {} vertices, {} primitives, uploaded once", m_Geometries.size(), vertices.size(), primitives.size());
+
+    if (device.HasRayQuery()) BuildBlases(device);
 }
 
 // The GPU's copy of the scene, rebuilt from the World every frame: one material per sphere, in the
@@ -429,7 +432,8 @@ bool RayTracePass::PackScene()
         };
 
         m_Forest.Truncate(m_TlasStart);
-        m_TlasRoot = BuildTree("TLAS", m_Forest, std::span(instances), m_TreeStrategy, boxOf, centroidOf);
+        m_TlasDirty = true;
+        m_TlasRoot  = BuildTree("TLAS", m_Forest, std::span(instances), m_TreeStrategy, boxOf, centroidOf);
         m_Instances = std::move(instances);   // as for the spheres: in the tree's order only now
     }
 
@@ -452,6 +456,14 @@ bool RayTracePass::OnPrepare(Gram::VulkanPass::Context ctx)
     GramCheck(m_OutputColor && m_OutputAlbedo && m_OutputNormal && m_OutputDepth && m_Target, "RayTracePass: at least one of the images were nullptr");
 
     if (PackScene()) m_SceneChanged = true;
+
+    if (m_TlasDirty && ctx.Device.HasRayQuery()) BuildTlas(ctx.Device);
+
+    // The ray query variant only with a TLAS bound: a scene without meshes (book, furnace) stays on the plain one,
+    // whose shader doesn't declare `Scene`. A change of path restarts the accumulation (two paths, one image).
+    const bool rayQuery = m_UseRayQuery && m_Tlas.IsValid() && HasRayQueryPipeline();
+    if (rayQuery != IsUsingRayQuery()) m_SceneChanged = true;
+    UseRayQuery(rayQuery);
 
     m_OutputColor->RequestExtent(m_Target->GetImage().GetExtent(), m_Quality.RenderScale);
     m_OutputColor->ApplyRequestedExtent();
@@ -579,7 +591,7 @@ void RayTracePass::AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings& se
     auto add = [&settings](std::string key, std::string value) { settings.push_back({ std::move(key), std::move(value) }); };
     const vk::Extent2D extent = m_OutputColor ? m_OutputColor->GetImage().GetExtent() : vk::Extent2D {};
 
-    add("ray_tracing_path",      "compute");   // the only one until RayQuery (Task 5.5): the BVH walked by the shader
+    add("ray_tracing_path",      IsUsingRayQuery() ? "compute, ray query" : "compute");   // the meshes through the TLAS (Task 5.5), or the BVH walked by the shader
     add("ray_tracer_resolution", std::format("{}x{}", extent.width, extent.height));
     add("render_scale",          std::format("{:.0f}%", m_Quality.RenderScale * 100.0f));
     add("fsr",                   UsesFsr() ? std::format("on, sharpening {:.2f}", m_Quality.Sharpening) : "off");
@@ -600,6 +612,179 @@ void RayTracePass::AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings& se
     add("bvh",                   !m_UseBvh ? "off" : m_TreeStrategy == BVHTree::Strategy::Sah ? "SAH" : "Midpoint");
     const BVHTree::Stats forest = m_Forest.GetStats();
     add("bvh_forest",            std::format("{} trees, {} nodes, depth {}, fullest leaf {}, {}", forest.Trees, forest.Nodes, forest.MaxDepth, forest.MaxLeafSize, forest.Error.empty() ? "valid" : "invalid"));
+}
+
+void RayTracePass::BuildBlases(Gram::VulkanDevice &device)
+{
+    vk::Device logical = static_cast<vk::Device>(device.GetLogicalDevice());
+
+    const vk::detail::DispatchLoaderDynamic &dispatch = device.GetDispatch();
+    const vk::DeviceAddress primitives = GetStaticBuffer(RayTracerParams::PrimitivesBinding).GetDeviceAddress();
+
+    // Triangles
+    for (uint32_t index = 0; index < m_Geometries.size(); index++)
+    {
+        const GeometryData& g = m_Geometries[index];
+        if (g.PrimitiveCount == 0) { m_Blases.emplace_back(); continue; }
+
+        vk::AccelerationStructureGeometryKHR asGeometry
+        {
+            .geometryType  = vk::GeometryTypeKHR::eTriangles,
+            .geometry      = {
+                .triangles = {
+                    .vertexFormat = vk::Format::eR32G32B32Sfloat,
+                    .vertexData   = { .deviceAddress = primitives + g.FirstPrimitive * sizeof(PrimitiveData) },
+                    .vertexStride = 16,
+                    .maxVertex    = 3 * g.PrimitiveCount - 1,
+                    .indexType    = vk::IndexType::eNoneKHR
+                }
+            },
+            .flags = vk::GeometryFlagBitsKHR::eOpaque
+        };
+
+        vk::AccelerationStructureBuildGeometryInfoKHR asBuildGeometryInfo
+        {
+            .type          = vk::AccelerationStructureTypeKHR::eBottomLevel,
+            .flags         = vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastTrace,
+            .mode          = vk::BuildAccelerationStructureModeKHR::eBuild,
+            .geometryCount = 1,
+            .pGeometries   = &asGeometry
+        };
+
+        const vk::AccelerationStructureBuildSizesInfoKHR sizes = logical.getAccelerationStructureBuildSizesKHR(vk::AccelerationStructureBuildTypeKHR::eDevice, asBuildGeometryInfo, g.PrimitiveCount, dispatch);
+        Gram::VulkanAccelerationStructure blas = Gram::VulkanAccelerationStructure::Create(device, vk::AccelerationStructureTypeKHR::eBottomLevel, sizes.accelerationStructureSize);
+        GramCheckVoid(blas.IsValid(), "{}: {} triangles, BLAS invalid", m_MeshStore.GetObjects()[index].Name, g.PrimitiveCount);
+
+        Gram::VulkanBuffer scratch = Gram::VulkanBuffer::Create(device, sizes.buildScratchSize + device.GetRayTracingProperties().ScratchOffsetAlignment, vk::MemoryPropertyFlagBits::eDeviceLocal, Gram::vkScratchBufferUsage);
+
+        asBuildGeometryInfo.dstAccelerationStructure  = blas.Get();
+        asBuildGeometryInfo.scratchData.deviceAddress = (scratch.GetDeviceAddress() + device.GetRayTracingProperties().ScratchOffsetAlignment - 1) & ~(device.GetRayTracingProperties().ScratchOffsetAlignment - 1);
+    
+        vk::AccelerationStructureBuildRangeInfoKHR asBuildRangeInfo
+        {
+            .primitiveCount = g.PrimitiveCount
+        };
+
+        const vk::AccelerationStructureBuildRangeInfoKHR* ranges = &asBuildRangeInfo;
+        const vk::Result built = device.Submit([&](vk::CommandBuffer cmd)
+        {
+            cmd.buildAccelerationStructuresKHR(1, &asBuildGeometryInfo, &ranges, dispatch);
+            return vk::Result::eSuccess;
+        });
+        GramCheckVoid(built == vk::Result::eSuccess, "{}: {} triangles, the BLAS build failed ({})", m_MeshStore.GetObjects()[index].Name, g.PrimitiveCount, vk::to_string(built));
+
+        GramInfo("{}: {} triangles, BLAS {:.1f} MB, scratch {:.1f} MB", m_MeshStore.GetObjects()[index].Name, g.PrimitiveCount, sizes.accelerationStructureSize / 1048576.0, sizes.buildScratchSize / 1048576.0);
+
+        m_Blases.push_back(std::move(blas));
+    }
+}
+
+void RayTracePass::BuildTlas(Gram::VulkanDevice &device)
+{
+    auto mat = [](glm::mat4 M) -> vk::TransformMatrixKHR
+    {
+        vk::TransformMatrixKHR transform;
+        for (uint32_t r = 0; r < 3; r++)
+        {
+            for (uint32_t c = 0; c < 4; c++)
+            {
+                transform.matrix[r][c] = M[c][r];
+            }
+        }
+        return transform;
+    };
+
+    vk::Device logical = static_cast<vk::Device>(device.GetLogicalDevice());
+
+    const vk::detail::DispatchLoaderDynamic &dispatch = device.GetDispatch();
+
+    m_TlasDirty = false;   // built now, or nothing to build: either way not again until the instances change
+
+    // The old TLAS and its instances are destroyed below, and every frame's set is rewritten: the frame still in
+    // flight may be reading them (the ray query variant traces against it). Waiting for the queue first is the
+    // simplest correct thing; a rebuild inside the frame's command buffer (step 2.4) will remove this stall.
+    GramCheckVoid(logical.waitIdle() == vk::Result::eSuccess, "TLAS: waiting for the device failed");
+
+    std::vector<vk::AccelerationStructureInstanceKHR> instancesVector;
+    for (uint32_t index = 0; index < m_Instances.size(); index++)
+    {
+        // An empty geometry has no BLAS (address 0): its instance is left out. The custom index stays the position
+        // in m_Instances, so the ones that remain still find their data.
+        if (!m_Blases[m_Instances[index].Geometry].IsValid()) continue;
+
+        instancesVector.push_back({
+            .transform                              = mat(m_Instances[index].ObjectToWorld),
+            .instanceCustomIndex                    = index,
+            .mask                                   = 0xFF,
+            .instanceShaderBindingTableRecordOffset = 0,
+            .flags                                  = static_cast<VkGeometryInstanceFlagsKHR>(vk::GeometryInstanceFlagBitsKHR::eTriangleFacingCullDisable),
+            .accelerationStructureReference         = m_Blases[m_Instances[index].Geometry].GetDeviceAddress()
+        });
+    }
+
+    // A scene without meshes (book, furnace): no TLAS; the shader must not trace against one (step 3 checks IsValid).
+    if (instancesVector.empty())
+    {
+        m_Tlas          = {};
+        m_TlasInstances = {};
+        return;
+    }
+
+    // 1. The input: the instances, in a device-local buffer the build reads by address.
+    m_TlasInstances = Gram::VulkanBuffer::Create<Gram::AccelerationStructureInput<vk::AccelerationStructureInstanceKHR>>(device, instancesVector);
+    GramCheckVoid(m_TlasInstances.IsValid(), "TLAS: the instances' buffer couldn't be made");
+
+    // 2. Its description.
+    vk::AccelerationStructureGeometryKHR asGeometry
+    {
+        .geometryType = vk::GeometryTypeKHR::eInstances,
+        .geometry     = { .instances = { .arrayOfPointers = false, .data = { .deviceAddress = m_TlasInstances.GetDeviceAddress() } } },
+        .flags        = vk::GeometryFlagBitsKHR::eOpaque
+    };
+    
+    vk::AccelerationStructureBuildGeometryInfoKHR asBuildGeometryInfo
+    {
+        .type          = vk::AccelerationStructureTypeKHR::eTopLevel,
+        .flags         = vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastTrace,
+        .mode          = vk::BuildAccelerationStructureModeKHR::eBuild,
+        .geometryCount = 1,
+        .pGeometries   = &asGeometry
+    };
+    
+    // 3. The sizes: the count is the instances actually in the buffer.
+    const uint32_t instanceCount = static_cast<uint32_t>(instancesVector.size());
+    const vk::AccelerationStructureBuildSizesInfoKHR sizes = logical.getAccelerationStructureBuildSizesKHR(vk::AccelerationStructureBuildTypeKHR::eDevice, asBuildGeometryInfo, instanceCount, dispatch);
+
+    // 4. The structure and the scratch (its own buffer, alive until the build is done: Submit waits for it).
+    m_Tlas = Gram::VulkanAccelerationStructure::Create(device, vk::AccelerationStructureTypeKHR::eTopLevel, sizes.accelerationStructureSize);
+    GramCheckVoid(m_Tlas.IsValid(), "TLAS: {} instances, TLAS invalid", instanceCount);
+
+    const vk::DeviceSize alignment = device.GetRayTracingProperties().ScratchOffsetAlignment;
+    const Gram::VulkanBuffer scratch = Gram::VulkanBuffer::Create(device, sizes.buildScratchSize + alignment, vk::MemoryPropertyFlagBits::eDeviceLocal, Gram::vkScratchBufferUsage);
+    GramCheckVoid(scratch.IsValid(), "TLAS: the scratch buffer couldn't be made");
+
+    // 5. Where it goes, and where it works.
+    asBuildGeometryInfo.dstAccelerationStructure  = m_Tlas.Get();
+    asBuildGeometryInfo.scratchData.deviceAddress = (scratch.GetDeviceAddress() + alignment - 1) & ~(alignment - 1);
+
+    // 6. The range: every instance in the buffer.
+    vk::AccelerationStructureBuildRangeInfoKHR asBuildRangeInfo
+    {
+        .primitiveCount = instanceCount
+    };
+
+    const vk::AccelerationStructureBuildRangeInfoKHR* ranges = &asBuildRangeInfo;
+    const vk::Result built = device.Submit([&](vk::CommandBuffer cmd)
+    {
+        cmd.buildAccelerationStructuresKHR(1, &asBuildGeometryInfo, &ranges, dispatch);
+        return vk::Result::eSuccess;
+    });
+    GramCheckVoid(built == vk::Result::eSuccess, "TLAS: {} instances, the build failed ({})", instanceCount, vk::to_string(built));
+
+    // The shader's `Scene`: every frame's set points at the new TLAS (no frame uses them now, see the wait above).
+    SetAccelerationStructure(device, RayTracerParams::SceneBinding, m_Tlas);
+
+    GramInfo("TLAS: {} instances, TLAS {:.1f} KB, scratch {:.1f} KB, at 0x{:x}", instanceCount, sizes.accelerationStructureSize / 1024.0, sizes.buildScratchSize / 1024.0, m_Tlas.GetDeviceAddress());
 }
 
 #ifdef GRAM_IMGUI_ENABLED
@@ -647,6 +832,14 @@ void RayTracePass::DrawRayTracerUI()
             m_TreeStrategy = static_cast<BVHTree::Strategy>(strategy);
             m_RebuildTree  = true;
         }
+
+        // The meshes through the hardware's TLAS (RayQuery, the shader's GRAM_RAY_QUERY variant) instead of the
+        // forest's walk; only where the device has ray queries. OnPrepare restarts the accumulation when it switches.
+        ImGui::BeginDisabled(!HasRayQueryPipeline());
+        ImGui::Checkbox("Ray queries", &m_UseRayQuery);
+        ImGui::EndDisabled();
+        if (!HasRayQueryPipeline()) ImGui::SetItemTooltip("This device has no ray queries");
+        else if (m_UseRayQuery && !IsUsingRayQuery()) { ImGui::SameLine(); ImGui::TextDisabled("(no meshes: compute)"); }
 
         if (ImGui::Checkbox("Use BVH", &m_UseBvh)) m_SceneChanged = true;
         ImGui::SameLine();

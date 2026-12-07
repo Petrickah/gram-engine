@@ -68,20 +68,33 @@ endfunction()
 # for its own content), after add_subdirectory(GramEngine). Compiles <source> (a .hlsl path, relative
 # to the caller's CMakeLists or absolute: the game keeps its shaders in Content/), built before <target>.
 # One .hlsl file holds one stage (CSMain), so <name>.hlsl compiles to <name>.compute.spv.
+# With RAY_QUERY (gram generates it for a pass with acceleration structures), the same source compiles again with
+# GRAM_RAY_QUERY defined, shader model 6.5 (RayQuery's), into <name>.rayquery.compute.spv: a second variant, so
+# the plain one never carries the RayQuery capability a device without ray queries (MoltenVK) refuses.
 function(gram_add_hlsl_compute_shader target source)
+    cmake_parse_arguments(PARSE_ARGV 2 arg "RAY_QUERY" "" "")
     get_filename_component(source ${source} ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
     get_filename_component(name ${source} NAME_WE)
     gram_hlsl_headers(headers ${source})
     set(dir ${CMAKE_BINARY_DIR}/shaders)
-    set(compute ${dir}/${name}.compute.spv)
+    if(arg_RAY_QUERY)
+        set(variant ${name}.rayquery)
+        set(flags -T cs_6_5 -D GRAM_RAY_QUERY=1)
+    else()
+        set(variant ${name})
+        set(flags -T cs_6_0)
+    endif()
+    set(compute ${dir}/${variant}.compute.spv)
     add_custom_command(
         OUTPUT  ${compute}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${dir}
-        COMMAND ${GRAM_DXC_EXECUTABLE} -fspv-target-env=vulkan1.3 -spirv -HV 2018 -T cs_6_0 -E CSMain ${source} -Fo ${compute}
+        COMMAND ${GRAM_DXC_EXECUTABLE} -fspv-target-env=vulkan1.3 -spirv -HV 2018 ${flags} -E CSMain ${source} -Fo ${compute}
         DEPENDS ${source} ${headers}
-        COMMENT "Compiling shader ${name}.hlsl to SPIR-V"
+        COMMENT "Compiling shader ${variant} (${name}.hlsl) to SPIR-V"
         VERBATIM
     )
+    string(REPLACE "." "_" variant_target ${variant})
+    set(name ${variant_target})
     add_custom_target(${target}_${name}_spirv DEPENDS ${compute})
     add_dependencies(${target} ${target}_${name}_spirv)
     gram_copy_next_to(${target} shaders ${compute})

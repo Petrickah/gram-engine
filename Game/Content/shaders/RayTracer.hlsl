@@ -648,6 +648,42 @@ bool HitInstances(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord
     return hitAnything;
 }
 
+#ifdef GRAM_RAY_QUERY
+bool HitInstancesInline(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord hitRecord)
+{
+    bool hitAnything = false;
+    hitRecord = (HitRecord)0;
+    RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+
+    RayDesc rayDesc;
+    rayDesc.Origin    = ray.Origin;
+    rayDesc.Direction = ray.Direction;
+    rayDesc.TMin      = tmin;
+    rayDesc.TMax      = tmax;
+
+    const uint flags = anyHit ? RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH : RAY_FLAG_NONE;
+    q.TraceRayInline(Scene, flags, 0xFF, rayDesc);
+    while (q.Proceed()) { /* Nothing to decide; using Opaque Geometry */ };     // In Scene traversal
+
+    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+    {
+        const InstanceData instance = Instances [q.CommittedInstanceID()];
+        const GeometryData geometry = Geometries[instance.Geometry];
+        const uint   hitMaterial    = instance.Material;
+        const uint   hitPrimitive   = geometry.FirstPrimitive + q.CommittedPrimitiveIndex();
+        const float  hitDistance    = q.CommittedRayT();
+        const bool   hitFront       = q.CommittedTriangleFrontFace();
+        const float2 hitUV          = q.CommittedTriangleBarycentrics();
+
+        hitRecord = TriangleHit(hitPrimitive, hitMaterial, ray, hitDistance, hitUV, hitFront);
+        hitRecord.Normal = normalize(mul(hitRecord.Normal, (float3x3)instance.WorldToObject));
+        hitAnything = true;
+    }
+
+    return hitAnything;
+}
+#endif
+
 // Everything a ray can hit, closest first: the triangles, then the spheres only closer than the triangle found.
 // anyHit (a shadow ray, which only asks whether anything is in the way): the first hit found, no closer one sought.
 // RayColor's rays, its shadow rays and PrimaryHit's pinhole ray (the depth output, the heat map) go through it.
@@ -661,7 +697,12 @@ bool HitInstances(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord
 // path cost more than PrimaryHit's own ray.
 bool HitScene(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord hitRecord)
 {
+#ifdef GRAM_RAY_QUERY
+    bool hit = HitInstancesInline(ray, tmin, tmax, anyHit, hitRecord);
+#else
     bool hit = HitInstances(ray, tmin, tmax, anyHit, hitRecord);
+#endif
+
     if (hit && anyHit) return true;   // a shadow ray: blocked already
 
     HitRecord sphereHit;

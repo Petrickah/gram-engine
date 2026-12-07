@@ -5,11 +5,18 @@
 //! compiling every pass's shader (`Shaders.generated.cmake`, next to the `Cargo.toml`).
 //!
 //! What a pass binds, and where (the same convention on both sides):
-//! - set 0: the uniform at binding 0 (when it has fields), then each structured buffer;
+//! - set 0: the uniform at binding 0 (when it has fields), then each structured buffer, then each
+//!   acceleration structure;
 //! - set 1: each sampled input (a combined image sampler), then each storage output.
 //!
 //! Every struct (the uniform, a buffer's element) is laid out by GPU rules with explicit padding, so the
 //! C++ and HLSL sides are the same bytes whatever layout rules the shader compiler applies.
+//!
+//! A compute pass with acceleration structures (`acceleration_structures: ["scene"]`, a
+//! `RaytracingAccelerationStructure` each) compiles its shader twice: as it is, and with `GRAM_RAY_QUERY`
+//! defined (`<name>.rayquery.compute.spv`, shader model 6.5). Their declarations exist only under
+//! `GRAM_RAY_QUERY`, so the plain variant has neither the descriptor nor the RayQuery capability and runs on a
+//! device without ray queries (MoltenVK). The C++ side gets `RayQueryShader`, the variant's name.
 
 use std::fmt::Write;
 use std::io;
@@ -26,6 +33,7 @@ struct Pass {
     #[serde(default)] shader: Option<String>,   // calea .hlsl relativă la Content/; implicit <name>.hlsl lângă .ron
     #[serde(default)] uniform: Vec<Field>,
     #[serde(default)] buffers: Vec<Buffer>,
+    #[serde(default)] acceleration_structures: Vec<String>,
     #[serde(default)] inputs: Vec<Input>,
     #[serde(default)] outputs: Vec<Output>,
 }
@@ -201,17 +209,24 @@ fn emit_hlsl_struct(out: &mut String, name: &str, fields: &[Field]) {
 
 /// Where each resource of a pass is bound: the uniform, the buffers (set 0), the inputs and the outputs
 /// (set 1), by the convention in this module's documentation.
-struct Bindings { uniform: Option<u32>, buffers: Vec<u32>, inputs: Vec<u32>, outputs: Vec<u32> }
+struct Bindings { uniform: Option<u32>, buffers: Vec<u32>, acceleration_structures: Vec<u32>, inputs: Vec<u32>, outputs: Vec<u32> }
 
 impl Bindings {
     fn of(pass: &Pass) -> Self {
         let uniform = (!pass.uniform.is_empty()).then_some(0);
         let first_buffer = if uniform.is_some() { 1 } else { 0 };
         let buffers = (0..pass.buffers.len() as u32).map(|i| first_buffer + i).collect();
+        let first_structure = first_buffer + pass.buffers.len() as u32;
+        let acceleration_structures = (0..pass.acceleration_structures.len() as u32).map(|i| first_structure + i).collect();
         let inputs  = (0..pass.inputs.len() as u32).collect();
         let outputs = (0..pass.outputs.len() as u32).map(|i| pass.inputs.len() as u32 + i).collect();
-        Bindings { uniform, buffers, inputs, outputs }
+        Bindings { uniform, buffers, acceleration_structures, inputs, outputs }
     }
+}
+
+/// The name of a pass's ray query variant, when it has one (a compute pass with acceleration structures).
+fn ray_query_shader(pass: &Pass) -> Option<String> {
+    (matches!(pass.stage, Stage::Compute) && !pass.acceleration_structures.is_empty()).then(|| format!("{}.rayquery", pass.name))
 }
 
 fn input_name(input: &Input) -> &str { match input { Input::Sampled { name, .. } => name } }
@@ -231,11 +246,17 @@ fn emit_cpp(out: &mut String, pass: &Pass) {
         format!("static constexpr uint32_t InputCount  = {};   // set 1, from binding 0: sampled images", pass.inputs.len()),
         format!("static constexpr uint32_t OutputCount = {};   // set 1, after the inputs: storage images", pass.outputs.len()),
     ];
+    if let Some(shader) = ray_query_shader(pass) {
+        members.insert(1, format!("static constexpr const char* RayQueryShader = \"{shader}\";   // compiled with GRAM_RAY_QUERY"));
+    }
     if let Some(binding) = bindings.uniform {
         members.push(format!("static constexpr uint32_t UniformBinding = {binding};   // set 0"));
     }
     for (buffer, binding) in pass.buffers.iter().zip(&bindings.buffers) {
         members.push(format!("static constexpr uint32_t {}Binding = {binding};   // set 0", pascal_case(&buffer.name)));
+    }
+    for (structure, binding) in pass.acceleration_structures.iter().zip(&bindings.acceleration_structures) {
+        members.push(format!("static constexpr uint32_t {}Binding = {binding};   // set 0, only with ray queries", pascal_case(structure)));
     }
     for (input, binding) in pass.inputs.iter().zip(&bindings.inputs) {
         members.push(format!("static constexpr uint32_t {}Binding = {binding};   // set 1", pascal_case(input_name(input))));
@@ -256,6 +277,9 @@ fn emit_cpp(out: &mut String, pass: &Pass) {
     if let Some(binding) = bindings.uniform { row(0, binding, "Uniform", "None", "Params"); }
     for (buffer, binding) in pass.buffers.iter().zip(&bindings.buffers) {
         row(0, *binding, "Buffer", "None", &pascal_case(&buffer.name));
+    }
+    for (structure, binding) in pass.acceleration_structures.iter().zip(&bindings.acceleration_structures) {
+        row(0, *binding, "AccelerationStructure", "None", &pascal_case(structure));
     }
     for (input, binding) in pass.inputs.iter().zip(&bindings.inputs) {
         row(1, *binding, "SampledImage", "None", &pascal_case(input_name(input)));
@@ -295,6 +319,13 @@ fn emit_hlsl(pass: &Pass, path: &Path) -> String {
     }
     for (buffer, binding) in pass.buffers.iter().zip(&bindings.buffers) {
         writeln!(out, "[[vk::binding({binding}, 0)]] StructuredBuffer<{}> {};", buffer.element, pascal_case(&buffer.name)).unwrap();
+    }
+    if !pass.acceleration_structures.is_empty() {
+        writeln!(out, "#ifdef GRAM_RAY_QUERY").unwrap();
+        for (structure, binding) in pass.acceleration_structures.iter().zip(&bindings.acceleration_structures) {
+            writeln!(out, "[[vk::binding({binding}, 0)]] RaytracingAccelerationStructure {};", pascal_case(structure)).unwrap();
+        }
+        writeln!(out, "#endif").unwrap();
     }
     for (input, binding) in pass.inputs.iter().zip(&bindings.inputs) {
         let Input::Sampled { name, ty } = input;
@@ -355,6 +386,9 @@ pub fn generate(files: &[SchemaFile]) -> io::Result<GeneratedPasses> {
             Stage::Compute => "gram_add_hlsl_compute_shader",
         };
         writeln!(cmake, "    {function}(${{target}} ${{GRAM_CONTENT_DIR}}/{})", slash(&shader)).unwrap();
+        if ray_query_shader(&pass).is_some() {
+            writeln!(cmake, "    gram_add_hlsl_compute_shader(${{target}} ${{GRAM_CONTENT_DIR}}/{} RAY_QUERY)", slash(&shader)).unwrap();
+        }
     }
     writeln!(cmake, "endfunction()").unwrap();
 
@@ -461,6 +495,29 @@ mod tests {
         ].join("\n");
         assert!(generated.cpp.contains(&expected), "{}", generated.cpp);
         assert!(generated.cpp.contains("#include \"Gram/Renderer/PassLayout.hpp\""));
+    }
+
+    #[test]
+    fn acceleration_structures_follow_the_buffers_and_add_a_ray_query_variant() {
+        let generated = generate(&[pass_file(r#"Pass(name: "Test", stage: Compute,
+            uniform: [Field(name: "count", ty: U32)],
+            buffers: [Buffer(name: "spheres", element: "SphereData", fields: [Field(name: "radius", ty: F32)])],
+            acceleration_structures: ["scene"],
+            outputs: [Storage(name: "result", format: Rgba32f)])"#)]).unwrap();
+        let (_, hlsl) = &generated.hlsl[0];
+
+        assert!(hlsl.contains("#ifdef GRAM_RAY_QUERY\n[[vk::binding(2, 0)]] RaytracingAccelerationStructure Scene;\n#endif"), "{hlsl}");
+        assert!(generated.cpp.contains("static constexpr const char* RayQueryShader = \"Test.rayquery\";"));
+        assert!(generated.cpp.contains("static constexpr uint32_t SceneBinding = 2;"));
+        assert!(generated.cpp.contains(".Binding = 2, .Resource = Gram::PassResource::AccelerationStructure"));
+        assert!(generated.cmake.contains("gram_add_hlsl_compute_shader(${target} ${GRAM_CONTENT_DIR}/shaders/Test.hlsl RAY_QUERY)"));
+    }
+
+    #[test]
+    fn a_pass_without_acceleration_structures_has_no_variant() {
+        let generated = generate(&[pass_file(r#"Pass(name: "Test", stage: Compute, uniform: [Field(name: "count", ty: U32)])"#)]).unwrap();
+        assert!(!generated.cpp.contains("RayQueryShader"));
+        assert!(!generated.cmake.contains("RAY_QUERY"));
     }
 
     #[test]
