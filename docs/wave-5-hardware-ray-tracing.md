@@ -45,3 +45,18 @@ On the RTX 5060 Ti (driver 610.88) the log reads: ray queries enabled, ray traci
 - **The plumbing** (Claude): `acceleration_structures: ["scene"]` in `.pass.ron` (set 0, after the buffers; `PassResource::AccelerationStructure`; the HLSL declaration only under `#ifdef GRAM_RAY_QUERY`), and a compute pass with one compiles twice: `<name>.compute.spv` and `<name>.rayquery.compute.spv` (`-D GRAM_RAY_QUERY=1`, `cs_6_5`), so the plain variant runs where ray queries don't (the Mac). `VulkanShaderPass`: the binding only in the layout with ray queries, `SetRayQueryShader` (a second pipeline, same layouts), `SetAccelerationStructure`, `UseRayQuery`. `RayTracePass`: the panel's *Ray queries* (BVH header), `GRAM_RAY_QUERY=1` without the editor, the variant used only when a TLAS exists (book and furnace stay on compute), `ray_tracing_path` = `compute, ray query`.
 - **The query** (`HitInstancesInline`, user): `RayQuery<RAY_FLAG_FORCE_OPAQUE>`, `RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH` for shadow rays, then `Instances[CommittedInstanceID()]`, `Geometries[instance.Geometry].FirstPrimitive + CommittedPrimitiveIndex()`, `TriangleHit` with the world ray and the barycentrics, the normal into the world by `WorldToObject`. Spheres still walk their own tree. The default facing matched the software path (no `eTriangleFlipFacing` needed).
 - **Checked**: `cornell-box-dragon`, 256 samples, Debug (validation on), RTX 5060 Ti: both paths the same image to the eye, validation quiet; 113.2 → 29.9 ms a frame (`capture_frame_ms`). Release numbers in step 8.
+
+### The first ray query benchmarks (user, 2026-12-07)
+
+Recorded from the Profiler panel until 4096 samples per pixel: `random-objects` (3359 triangles, no spheres, the HDR sky and its sun), RTX 5060 Ti (driver 610.88), **Debug**, 1920x1080 fixed, 100% (no FSR), V-Sync off, 1 sample per frame, bounces 6 in all (diffuse 4, glossy 4, transmission 6), caustics off, depth of field as a post-process. Means over the whole recording (`benchmarks/2026-12-07_14-*` next to the Debug build):
+
+| Path | Denoise | RayTracer ms | Frame ms | FPS | 4096 samples in |
+|---|---|---|---|---|---|
+| compute (software BVH) | off | 32.57 | 35.00 | 29.0 | 141.1 s |
+| compute, ray query | off | **2.84** | **5.76** | **173.8** | 23.1 s |
+| compute, ray query | OIDN (CUDA, fast, async) | 4.37 | 19.76 | 50.6 | 80.6 s |
+
+- The kernel is **11.5x faster** with ray queries (32.6 → 2.8 ms), the frame 6x (35.0 → 5.8 ms): the ray tracer is no longer most of the frame. What's left is the passes after it: DepthOfField's post-process 1.2 ms (a fifth of the frame), the others 0.15–0.4 ms each. The ~175 FPS ceiling is their sum, not a cap.
+- The meshes were most of the cost: on this scene the software walk of the two-level BVH costs ~30 ms that the hardware does in under 3. On the dragon (256 spp captures, Debug) the gain was 3.8x (113 → 30 ms a frame), its frame holding more shading per ray (an area light, glass).
+- With OIDN the frame is 19.8 ms. The Vulkan timestamps don't see the denoiser itself (it runs on CUDA, outside the command buffer); its cost shows as the frame time over the passes' sum (~13 ms) and as the passes around it slowed by sharing the GPU (RayTracer 2.8 → 4.4 ms, Sharpen 0.3 → 2.1 ms). The denoiser is now the most expensive part of a frame: the next thing to look at for the DoD's 30 FPS with a moving scene (5.6/5.7), not the ray tracer.
+- Debug numbers (validation layers on, unoptimized CPU side); Release in step 8. The software path with OIDN wasn't recorded.

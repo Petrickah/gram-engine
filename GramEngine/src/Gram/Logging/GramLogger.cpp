@@ -137,6 +137,9 @@ static std::shared_ptr<spdlog::logger> CreateListLogger(const std::string& name,
 
 void LoggerEntryPoint(bool loggingEnabled)
 {
+    // Once per process: an application made again (a restart) keeps the loggers, and the editor its messages.
+    if (s_GramLogger) return;
+
     try
     {
         // The pattern lives on the sink, not the logger: set_pattern on a logger overwrites it on

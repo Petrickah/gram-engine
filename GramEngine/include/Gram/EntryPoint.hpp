@@ -34,26 +34,32 @@ GRAM_NAMESPACE_BEGIN
 extern std::shared_ptr<Gram::Application> CreateApplication(int argc, char** argv);
 GRAM_NAMESPACE_END
 
+// The application, made again for as long as it asks for a restart (Application::RequestRestart): each one is
+// destroyed (window, renderer, World) before the next is made.
+inline int RunApplications(int argc, char** argv)
+{
+    bool restart = false;
+    do
+    {
+        std::shared_ptr<Gram::Application> app = Gram::CreateApplication(argc, argv);
+        if (!app) return 1;
+
+        app->Run();
+        restart = app->IsRestartRequested();
+    }
+    while (restart);
+
+    return 0;
+}
+
 #ifdef GRAM_WINMAIN_ENTRY
 int APIENTRY WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow)
 {
-    if (std::shared_ptr<Gram::Application> app = Gram::CreateApplication(__argc, __argv))
-    {
-        app->Run();
-        return 0;
-    }
-
-    return 1;
+    return RunApplications(__argc, __argv);
 }
 #else
 int main(int argc, char** argv)
 {
-    if (std::shared_ptr<Gram::Application> app = Gram::CreateApplication(argc, argv))
-    {
-        app->Run();
-        return 0;
-    }
-
-    return 1;
+    return RunApplications(argc, argv);
 }
 #endif

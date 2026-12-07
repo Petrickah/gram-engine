@@ -288,6 +288,12 @@ void GLFWApplication::SetWindowMode(GLFWApplicationWindowMode windowMode, GLFWAp
     }
 }
 
+void GLFWApplication::RequestRestart()
+{
+    Application::RequestRestart();
+    glfwSetWindowShouldClose(m_GLFWwindow, GLFW_TRUE);   // the frame being drawn finishes, then Run returns
+}
+
 bool GLFWApplication::Run()
 {
     while (!glfwWindowShouldClose(m_GLFWwindow))

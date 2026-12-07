@@ -45,6 +45,7 @@ public:
 
     virtual ~GLFWApplication() override;
     virtual bool Run() override;
+    void RequestRestart() override;   // closes the window: Run returns, the entry point makes the application again
 
     GLFWwindow* GetWindow() const { return m_GLFWwindow; }
     const GLFWApplicationSpecification& GetAppSpec() const { return m_AppSpec; }

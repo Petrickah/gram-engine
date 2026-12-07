@@ -22,6 +22,8 @@
 #include <cstdlib>
 #include <optional>
 #include <cstddef>
+#include <filesystem>
+#include <fstream>
 #include <imgui.h>
 #include <memory>
 #include <random>
@@ -175,17 +177,38 @@ static const std::array<SceneSetup, 6> s_Scenes
                  .Sky       = { .Hdr = "textures/autumn_field_puresky_4k.hdr" }, .Caustics = false, .FromFile  = false, .Populate = PopulateBook },
 };
 
-// The scene's name from the command line (`gram run -- --scene furnace`), set by CreateApplication before the
-// application exists; else GRAM_SCENE; else the first scene.
-static std::string s_SceneArgument;
+// Which scene loads, first found: the one just picked in the Display panel (the application is made again for it,
+// RequestRestart); the command line's (`gram run -- --scene furnace`, set by CreateApplication before the application
+// exists); GRAM_SCENE; the last one picked in the panel, remembered in last-scene.txt next to the executable; the first.
+static std::string           s_EditorScene;
+static std::string           s_SceneArgument;
+static std::filesystem::path s_Workspace;
+static constexpr const char* g_LastSceneFile = "last-scene.txt";
+
+static std::string ReadLastScene()
+{
+    std::ifstream file(s_Workspace / g_LastSceneFile);
+    std::string name;
+    std::getline(file, name);
+    return name;
+}
+
+static void WriteLastScene(std::string_view name)
+{
+    std::ofstream file(s_Workspace / g_LastSceneFile, std::ios::trunc);
+    file << name << '\n';
+    if (!file) GramWarning("couldn't remember the scene in {}", (s_Workspace / g_LastSceneFile).string());
+}
 
 static const SceneSetup& ChooseScene()
 {
-    std::string name = s_SceneArgument;
+    std::string name = s_EditorScene;
+    if (name.empty()) name = s_SceneArgument;
     if (name.empty())
     {
         if (const char* variable = std::getenv("GRAM_SCENE")) name = variable;
     }
+    if (name.empty()) name = ReadLastScene();
     if (!name.empty())
     {
         for (const SceneSetup& scene : s_Scenes) if (scene.Name == name) return scene;
@@ -266,9 +289,9 @@ private:
         if (device.HasRayQuery())   // the GRAM_RAY_QUERY variant: never loaded where it couldn't run (MoltenVK)
         {
             const Gram::VulkanShader rayQuery = Gram::VulkanShader::Compute(spec.m_Workspace, RayTracerParams::RayQueryShader, static_cast<vk::Device>(device.GetLogicalDevice()));
-            rayTracePass.SetRayQueryShader(device, rayQuery);
+            rayTracePass.SetRayQuery(rayTracePass.SetRayQueryShader(device, rayQuery));   // the default where it runs
         }
-        // GRAM_RAY_QUERY=1: the panel's Ray queries without the editor, so a capture or a benchmark can compare the paths.
+        // GRAM_RAY_QUERY=0/1: the panel's Ray queries without the editor, so a capture or a benchmark can compare the paths.
         if (const char* rayQuery = std::getenv("GRAM_RAY_QUERY")) rayTracePass.SetRayQuery(std::string_view(rayQuery) == "1");
 
         GramImGuiOnly(rayTracePass.RegisterPanels(m_Editor));
@@ -593,6 +616,30 @@ private:
     // The scene's resolution (the viewport's own, or a fixed one shown letterboxed) and V-Sync.
     void DrawDisplayUI()
     {
+        // Another scene: the application is made again for it (window, renderer, World), in this process, and the
+        // choice is remembered for the next launch. Everything set in the panels starts over with it.
+        if (ImGui::CollapsingHeader("Scene", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            // No label of its own: the header already says it, and the same "Scene" would be the header's ID too.
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::BeginCombo("##SceneCombo", m_Scene.Name.data()))
+            {
+                for (const SceneSetup& scene : s_Scenes)
+                {
+                    const bool current = scene.Name == m_Scene.Name;
+                    if (ImGui::Selectable(scene.Name.data(), current) && !current)
+                    {
+                        s_EditorScene = scene.Name;
+                        WriteLastScene(scene.Name);
+                        RequestRestart();
+                    }
+                    if (current) ImGui::SetItemDefaultFocus();
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip("Loads it now (the window opens again), and at the next launch");
+        }
+
         if (ImGui::CollapsingHeader("Viewport Settings", ImGuiTreeNodeFlags_DefaultOpen))
         {
             const std::shared_ptr<Gram::VulkanRenderTarget>& scene = m_VulkanRenderer->GetSceneTarget();
@@ -699,6 +746,8 @@ std::shared_ptr<Gram::Application> Gram::CreateApplication(int argc, char** argv
 {
     const bool  enableLogging  = true;
     const char* executableFile = argc > 0 ? argv[0] : nullptr;
+
+    s_Workspace = Gram::GetExecutableDirectory(executableFile);   // where last-scene.txt is, read by ChooseScene
 
     // --scene <name> (or --scene=<name>): which of s_Scenes to load.
     for (int i = 1; i < argc; i++)
