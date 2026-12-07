@@ -17,7 +17,8 @@ enum class PassStage : uint32_t
 };
 
 // A ray tracing library's entry point and its stage: <Name>Params::Entries, in the .pass.ron's order.
-enum class PassShaderStage : uint32_t { RayGen, Miss, ClosestHit, AnyHit, Intersection };
+enum class PassShaderStage  : uint32_t { RayGen, Miss, ClosestHit, AnyHit, Intersection };
+enum class PassShaderRegion : uint32_t { RayGenRegion, MissRegion, HitRegion, CallableRegion, RegionCount };
 
 struct PassEntry
 {

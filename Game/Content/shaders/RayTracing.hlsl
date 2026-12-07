@@ -1,5 +1,6 @@
 #include "RayTracing.generated.hlsli"
 #include "PathTracing.hlsli"
+#include "Spheres.hlsli"
 
 // The ray tracing pipeline's shaders (Task 5.5 step 6, the user's): raygen with RayColor's loop, a miss for the sky,
 // a closest hit filling the payload, HitScene through TraceRay. Until then, placeholders the build compiles: raygen

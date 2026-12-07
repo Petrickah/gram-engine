@@ -26,10 +26,18 @@ public:
         std::span<const vk::DescriptorSetLayout> setLayouts
     );
 
+    static VulkanPipeline RayTracing(
+        const VulkanDevice&                                     device,
+        const VulkanShader&                                     shader,
+        std::span<const vk::DescriptorSetLayout>                setLayouts,
+        std::span<const vk::RayTracingShaderGroupCreateInfoKHR> groups
+    );
+
     VulkanPipeline() = default;
     void Bind(vk::CommandBuffer cmd) const { cmd.bindPipeline(m_BindPoint, *m_Pipeline); }
     void BindDescriptorSets(vk::CommandBuffer cmd, uint32_t firstSet, std::span<const vk::DescriptorSet> sets) const { cmd.bindDescriptorSets(m_BindPoint, *m_Layout, firstSet, sets, {}); }
     bool IsValid() const { return m_Pipeline && m_Layout; }
+    vk::Pipeline Get() const { return *m_Pipeline; }   // the handle, for what asks about the pipeline (a ray tracing one's group handles)
 
 private:
     VulkanPipeline(vk::UniquePipelineLayout layout, vk::UniquePipeline pipeline, vk::PipelineBindPoint bindPoint);

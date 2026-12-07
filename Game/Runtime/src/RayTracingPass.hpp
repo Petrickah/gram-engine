@@ -38,7 +38,13 @@ protected:
 private:
     RayTracingScene&       m_Scene;
     RayTracingScene::Bound m_Bound;
+    Gram::VulkanBuffer     m_ShaderBindingTable;
     Gram::VulkanShader     m_Shader;   // RayTracing.raytracing.spv: one module, a stage per entry, in Entries' order
+
+    vk::StridedDeviceAddressRegionKHR m_RayGenRegion   = {};
+    vk::StridedDeviceAddressRegionKHR m_MissRegion     = {};
+    vk::StridedDeviceAddressRegionKHR m_HitRegion      = {};
+    vk::StridedDeviceAddressRegionKHR m_CallableRegion = {};
 };
 
 #endif // #ifdef GRAM_VULKAN_RENDERER

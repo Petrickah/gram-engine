@@ -136,6 +136,40 @@ VulkanPipeline VulkanPipeline::Compute(
     return VulkanPipeline(std::move(layout.value), std::move(pipeline.value), vk::PipelineBindPoint::eCompute);
 }
 
+VulkanPipeline VulkanPipeline::RayTracing(
+    const VulkanDevice&                                     device,
+    const VulkanShader&                                     shader,
+    std::span<const vk::DescriptorSetLayout>                setLayouts,
+    std::span<const vk::RayTracingShaderGroupCreateInfoKHR> groups)
+{
+    GramCheck_(shader.IsValid() && shader.size() > 0, return VulkanPipeline({}, {}, vk::PipelineBindPoint::eRayTracingKHR), "shader loading failed");
+
+    vk::PipelineLayoutCreateInfo pipelineLayoutInfo
+    {
+        .setLayoutCount          = static_cast<uint32_t>(setLayouts.size()),
+        .pSetLayouts             = setLayouts.data(),
+    };
+
+    auto logicalDevice = static_cast<vk::Device>(device.GetLogicalDevice());
+    auto layout = logicalDevice.createPipelineLayoutUnique(pipelineLayoutInfo);
+    GramCheck_(layout.result == vk::Result::eSuccess && layout.has_value(), return VulkanPipeline({}, {}, vk::PipelineBindPoint::eRayTracingKHR), "pipeline layout creation failed: {}", vk::to_string(layout.result));
+
+    vk::RayTracingPipelineCreateInfoKHR pipelineInfo
+    {
+        .stageCount = shader.size(),
+        .pStages    = shader.data(),
+        .groupCount = static_cast<uint32_t>(groups.size()),
+        .pGroups    = groups.data(),
+        .maxPipelineRayRecursionDepth = 1,
+        .layout     = *layout.value,
+    };
+
+    auto pipeline = logicalDevice.createRayTracingPipelineKHR(VK_NULL_HANDLE, VK_NULL_HANDLE, pipelineInfo, nullptr, device.GetDispatch());
+    GramCheck_(pipeline.result == vk::Result::eSuccess && pipeline.has_value(), return VulkanPipeline({}, {}, vk::PipelineBindPoint::eRayTracingKHR), "pipeline creation failed: {}", vk::to_string(pipeline.result));
+
+    return VulkanPipeline(std::move(layout.value), vk::UniquePipeline(pipeline.value, logicalDevice), vk::PipelineBindPoint::eRayTracingKHR);
+}
+
 VulkanPipeline::VulkanPipeline(vk::UniquePipelineLayout layout, vk::UniquePipeline pipeline, vk::PipelineBindPoint bindPoint)
     : m_BindPoint(bindPoint)
     , m_Layout(std::move(layout))

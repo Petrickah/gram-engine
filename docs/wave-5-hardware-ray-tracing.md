@@ -19,7 +19,7 @@ The acceleration structures (a BLAS per geometry, a TLAS over the instances) are
 | 3 | `RayQuery` in `HitScene` (the compute kernel, `ray_tracing_path` = `compute, ray query`); captures against the software walk | user (plumbing: Claude) — **done 2026-12-07** |
 | 4 | The shading code shared: everything but `HitScene` and the entry point moved to `PathTracing.hlsli`, the compute kernel measured unchanged (inlining is sensitive: `wave-3-kernel-performance.md`) | Claude — **done 2026-12-07** |
 | 5 | The pass description and build: `stage: RayTracing` in `.pass.ron` with its entry points, an `AccelerationStructure(name)` resource in the generator, `gram_add_hlsl_raytracing_shader` (dxc `-T lib_6_x`, `-fspv-target-env=vulkan1.2`), a `VulkanRayTracingPass<Params>` next to `VulkanShaderPass` | Claude — **done 2026-12-07** (the generic pass extended rather than a new class, below) |
-| 6 | The pipeline: shader groups, the shader binding table, `traceRaysKHR`; the shaders (raygen with `RayColor`'s loop, iterative, recursion depth 1; a small payload: distance, instance, primitive, barycentrics, side; closest hit filling it; a miss for the sky and one for shadow rays, traced with `ACCEPT_FIRST_HIT_AND_END_SEARCH \| SKIP_CLOSEST_HIT_SHADER`) | user |
+| 6 | The pipeline: shader groups, the shader binding table, `traceRaysKHR`; the shaders (raygen with `RayColor`'s loop, iterative, recursion depth 1; a small payload: distance, instance, primitive, barycentrics, side; closest hit filling it; a miss for the sky and one for shadow rays, traced with `ACCEPT_FIRST_HIT_AND_END_SEARCH \| SKIP_CLOSEST_HIT_SHADER`) | user — **in progress**: 6.1–6.3 done 2026-12-07 (below) |
 | 7 | The game: the scene's buffers out of `RayTracePass` into one object both passes bind; the same outputs, so Accumulate and Denoise don't change; a combo picks the path; `ray_tracing_path` = `ray tracing pipeline` | Claude — **done 2026-12-07**, before step 6 (below) |
 | 8 | Checks: the same 4096-sample capture on every path (only noise apart), the validation layers quiet, `GRAM_BENCHMARK` on `cornell-box-dragon` on every path | both |
 
@@ -98,3 +98,31 @@ The hardware paths never walk the meshes' software trees, and on the dragon they
 A software tree reorders its geometry's primitives, and the hardware BLAS is built from that buffer (`PrimitiveIndex()` reads it in the order given). So choosing `compute` later packs everything again: it waits for the queue, rebuilds the buffers, BLASes, forest and TLAS, and bumps `m_ResourceGeneration`, which makes every pass's `Bind` bind the buffers again. The first choice packs at once, in `SelectPath`, before any frame, as the constructor did. A later one is packed by the next `Record`, never while a frame is being recorded with the old buffers. The trees are never dropped, so going back and forth costs one pack.
 
 Checked: the dragon on `ray-query` packs in 35 ms instead of 1.78 s (Debug). Captures at 32 samples, Denoise off, against the previous commit: random-objects identical byte for byte on both paths, and the dragon on `ray-query` too (the primitives in file order rather than tree order change nothing there). The dragon on `compute` already had two outcomes from run to run before this change (`216e…` and `664d…` on four runs of the previous commit, so the accumulation probably restarts on a frame that depends on timing); the new version gives the same two. A switch from `ray-query` to `compute` at frame 20 repacks, rebuilds the TLAS and draws the same image (other noise: the seed is the frame index); validation quiet.
+
+## Step 6 (in progress, user)
+
+### 6.1–6.3: the pipeline, the shader binding table, `traceRaysKHR` (done, 2026-12-07)
+
+On the `pipeline` path the placeholder raygen's magenta fills the screen, and the validation layers stay quiet.
+
+- **6.1, the pipeline**: `VulkanPipeline::RayTracing(device, shader, setLayouts, groups)` takes the library's stages, the pass's two set layouts and `maxPipelineRayRecursionDepth = 1`. It calls `createRayTracingPipelineKHR` through `GetDispatch()` and wraps the result in a `vk::UniquePipeline`; `VulkanPipeline::Get()` gives the handle. `RayTracingPass`'s constructor makes one group per entry of `RayTracingParams::Entries`: `eGeneral` for `RayGen` and `Miss`, `eTrianglesHitGroup` for `ClosestHit`.
+- **6.2, the shader binding table**: `getRayTracingShaderGroupHandlesKHR` returns the group handles packed, `ShaderGroupHandleSize` bytes each. They are copied into one host-visible buffer (`vkShaderBindingTableUsage`) in four regions (`PassShaderRegion`: raygen, miss, hit, callable).
+  - While making the groups, the constructor counts each region's groups, and for every group it keeps its region and its position in it.
+  - A record's stride is the handle size aligned to `ShaderGroupHandleAlignment`.
+  - A region's size is its count times that stride, aligned to `ShaderGroupBaseAlignment`, and each region starts where the previous one ends.
+  - Raygen has one record, and its stride must equal its size.
+  - Group `g`'s handle sits at `g * handleSize` in what the driver returned, and goes to `offset[region] + position * stride`.
+  - Each `vk::StridedDeviceAddressRegionKHR` is `{ buffer address + offset, stride, size }`; the callable region is empty.
+- **6.3**: `OnRecord` calls `traceRaysKHR(raygen, miss, hit, callable, width, height, 1)` over `m_Scene.GetExtent()`.
+
+Why a table: a compute dispatch runs one function, but for a traced ray the hardware picks the shader during traversal, from these addresses.
+- A miss record is found at `miss.address + MissShaderIndex * stride`.
+- A hit group's record is found at `hit.address + stride * (the instance's SBT offset + RayContributionToHitGroupIndex + geometry index * MultiplierForGeometryContributionToHitGroupIndex)`.
+- `TraceRay` is given these indices. With one shader per region every index is 0. They matter with a second ray type (a shadow miss) or a second hit group (6b, the spheres as procedural AABBs).
+
+A group is not an entry. A hit group may hold a closest hit together with an any hit or an intersection shader, so one group per entry only works while the library has no `AnyHit` or `Intersection`.
+
+### Next: the shaders (6.4–6.5)
+
+- **6.4**: the raygen traces the primary ray through `TraceRay` with a payload, and `Result` shows the closest hit's normal.
+- **6.5**: `HitScene` through `TraceRay`, with the spheres' walk from `Spheres.hlsli`, then `RayColor`'s whole loop. `Spheres.hlsli` has been shared with the compute kernel since 2026-12-07, and the compute SPIR-V is identical.
