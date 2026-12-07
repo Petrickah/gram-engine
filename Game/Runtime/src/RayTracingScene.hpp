@@ -71,7 +71,7 @@ public:
     // Points every scene binding of `pass` at the scene's resources: the buffers and images now, the TLAS whenever it
     // was rebuilt (call it from the pass's OnPrepare every frame: it only writes what changed since the last call for
     // that pass, the scene having waited for the queue before rebuilding). `bound` is the pass's own record of it.
-    struct Bound { bool Resources = false; uint64_t TlasGeneration = 0; };
+    struct Bound { uint64_t Resources = 0; uint64_t TlasGeneration = 0; };   // 0: nothing bound yet
     template <typename Pass>
     void Bind(Pass& pass, Gram::VulkanDevice& device, Bound& bound) const;
 
@@ -87,7 +87,9 @@ public:
     // The ray tracers: one entry of the panel's Path combo each. `select(true)` makes it the one that draws (enable its
     // pass), `select(false)` stops it; `describe` is the benchmark setting `ray_tracing_path` while it's chosen. The
     // caller picks the first with SelectPath, once every path is added (none draws until then).
-    void AddPath(std::string key, std::string label, std::function<void(bool selected)> select, std::function<std::string()> describe);
+    // `softwareMeshes`: the path walks the meshes through the forest (the compute kernel without ray queries), so
+    // their software trees are built when it's first chosen; the hardware paths only need the BLASes and the TLAS.
+    void AddPath(std::string key, std::string label, std::function<void(bool selected)> select, std::function<std::string()> describe, bool softwareMeshes = false);
     bool SelectPath(std::string_view key);   // by key ("compute", "ray-query", "pipeline"); false: no such path
     void RestartAccumulation() { m_SceneChanged = true; }
 
@@ -143,13 +145,14 @@ public:
 
 private:
     bool PackScene();
-    void PackGeometries(Gram::VulkanDevice& device);
+    void PackGeometries(Gram::VulkanDevice& device, bool softwareMeshes);
     void BuildBlases(Gram::VulkanDevice& device);
     void BuildTlas(Gram::VulkanDevice& device);
     void UpdateParams();
     void Upload(uint32_t frame);
 
 private:
+    Gram::VulkanDevice&                       m_Device;   // for the first PackGeometries, from SelectPath before any frame
     Gram::World&                              m_World;
     Gram::MeshStore&                          m_MeshStore;
     std::shared_ptr<Gram::VulkanRenderTarget> m_Target;
@@ -175,6 +178,7 @@ private:
         std::string                       Label;
         std::function<void(bool)>         Select;
         std::function<std::string()>      Describe;
+        bool                              SoftwareMeshes = false;
     };
     std::vector<Path> m_Paths;
     static constexpr size_t NoPath = SIZE_MAX;
@@ -187,7 +191,11 @@ private:
     uint32_t          m_SphereRoot      = BVHTree::NoRoot;
     bool              m_TlasDirty       = false;
     uint32_t          m_TlasStart       = 0;                  // Nodes[this, ...): the TLAS, the last tree
-    uint32_t          m_TlasRoot        = BVHTree::NoRoot;    // the tree over m_Instances
+    uint32_t          m_TlasRoot        = BVHTree::NoRoot;    // the tree over m_Instances (only with the meshes' trees)
+    // Whether the meshes' software trees (their BLASes and the TLAS of the forest) are built: only once a path that
+    // walks them is chosen (none yet: nothing packed). Never dropped: choosing that path again costs nothing.
+    std::optional<bool> m_SoftwareMeshes;
+    uint64_t            m_ResourceGeneration = 0;            // bumped by every PackGeometries: the passes bind the buffers again
     uint64_t          m_NodesVersion    = 0;                  // bumped whenever the forest changes: Upload copies it only then
     bool              m_RebuildTree  = false;                    // set by the Build combo: rebuild even if the scene didn't change
     BVHTree::Strategy m_TreeStrategy = BVHTree::Strategy::Sah;
@@ -257,7 +265,7 @@ void RayTracingScene::Bind(Pass& pass, Gram::VulkanDevice& device, Bound& bound)
 {
     using Params = typename Pass::ParamsType;
 
-    if (!bound.Resources)
+    if (bound.Resources == 0)
     {
         // Set 1: the base writes the images' descriptors in its Record, again whenever a target is recreated.
         if (m_Skybox.IsValid()) pass.SetImage(Params::SkyboxBinding, m_Skybox);
@@ -265,7 +273,11 @@ void RayTracingScene::Bind(Pass& pass, Gram::VulkanDevice& device, Bound& bound)
         pass.SetImage(Params::AlbedoBinding, m_OutputAlbedo);
         pass.SetImage(Params::NormalBinding, m_OutputNormal);
         pass.SetImage(Params::DepthBinding,  m_OutputDepth);
+    }
 
+    // The buffers, again whenever the meshes were packed again (PackGeometries waited for the queue first).
+    if (bound.Resources != m_ResourceGeneration)
+    {
         // Set 0: the per-frame buffers, then the meshes' (one for every frame).
         pass.BindBuffers(device, Params::SpheresBinding,   m_SphereBuffers,   m_SphereCount   * sizeof(SphereData));
         pass.BindBuffers(device, Params::MaterialsBinding, m_MaterialBuffers, m_MaterialCount * sizeof(MaterialData));
@@ -275,7 +287,7 @@ void RayTracingScene::Bind(Pass& pass, Gram::VulkanDevice& device, Bound& bound)
         pass.BindBuffer (device, Params::VerticesBinding,   m_VertexBuffer,    m_VertexRange);
         pass.BindBuffer (device, Params::PrimitivesBinding, m_PrimitiveBuffer, m_PrimitiveRange);
         pass.BindBuffer (device, Params::GeometriesBinding, m_GeometryBuffer,  m_GeometryRange);
-        bound.Resources = true;
+        bound.Resources = m_ResourceGeneration;
     }
 
     // The TLAS, once built and whenever rebuilt since (Record waited for the queue first: no frame uses the sets).

@@ -12,6 +12,7 @@
 #include "RayTracingScene.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <filesystem>
 #include <glm/ext/matrix_transform.hpp>
@@ -59,7 +60,8 @@ static Gram::VulkanImage LoadSky(Gram::VulkanDevice& device, const SkySetup& sky
 static std::span<const BVHNode> AsBVHNodes(const std::vector<Gram::BVHTree::Node>& nodes);
 
 RayTracingScene::RayTracingScene(const SkySetup& sky, Gram::VulkanDevice& device, Gram::World& world, Gram::MeshStore& store, const std::shared_ptr<Gram::VulkanRenderTarget>& target)
-    : m_World(world)
+    : m_Device(device)
+    , m_World(world)
     , m_MeshStore(store)
     , m_Target(target)
     , m_Skybox(LoadSky(device, sky, m_SkySun))
@@ -76,14 +78,7 @@ RayTracingScene::RayTracingScene(const SkySetup& sky, Gram::VulkanDevice& device
     m_LightBuffers    = Gram::VulkanBuffer::Create<Gram::StorageBuffer<LightData>>   (device, m_LightCount);
     m_InstanceBuffers = Gram::VulkanBuffer::Create<Gram::StorageBuffer<InstanceData>>(device, m_InstanceCount);
 
-    // The meshes, once: Vertices, Primitives and Geometries, each geometry's software tree in m_Forest and its BLAS.
-    PackGeometries(device);
-
-    // A binary tree over N primitives has at most 2N - 1 nodes: every tree of the forest, at its largest.
-    uint64_t staticPrimitives = 0;
-    for (const GeometryData& g : m_Geometries) staticPrimitives += g.PrimitiveCount;
-    m_NodeCapacity = static_cast<uint32_t>(2 * (m_SphereCount + m_InstanceCount + staticPrimitives));
-    m_NodeBuffers  = Gram::VulkanBuffer::Create<Gram::StorageBuffer<BVHNode>>(device, m_NodeCapacity);
+    // The meshes are packed by the first Record, once the paths are known: their software trees only if one needs them.
 }
 
 // A static, device-local buffer holding `data` (one element when empty: Vulkan has no empty buffer), and the range its
@@ -103,6 +98,10 @@ static Gram::VulkanBuffer CreateStatic(Gram::VulkanDevice& device, std::span<con
 bool RayTracingScene::Record(vk::CommandBuffer, Gram::VulkanPass::Context ctx)
 {
     GramCheck(m_OutputColor && m_OutputAlbedo && m_OutputNormal && m_OutputDepth && m_Target, "RayTracingScene: at least one of the images were nullptr");
+
+    // The meshes: packed the first time, and again, with their software trees, once a path that walks them is chosen.
+    const bool softwareMeshes = m_PathIndex < m_Paths.size() && m_Paths[m_PathIndex].SoftwareMeshes;
+    if (!m_SoftwareMeshes || (softwareMeshes && !*m_SoftwareMeshes)) PackGeometries(ctx.Device, softwareMeshes);
 
     if (PackScene()) m_SceneChanged = true;
 
@@ -140,9 +139,9 @@ void RayTracingScene::Upload(uint32_t frame)
     }
 }
 
-void RayTracingScene::AddPath(std::string key, std::string label, std::function<void(bool selected)> select, std::function<std::string()> describe)
+void RayTracingScene::AddPath(std::string key, std::string label, std::function<void(bool selected)> select, std::function<std::string()> describe, bool softwareMeshes)
 {
-    m_Paths.push_back(Path { .Key = std::move(key), .Label = std::move(label), .Select = std::move(select), .Describe = std::move(describe) });
+    m_Paths.push_back(Path { .Key = std::move(key), .Label = std::move(label), .Select = std::move(select), .Describe = std::move(describe), .SoftwareMeshes = softwareMeshes });
 }
 
 bool RayTracingScene::SelectPath(std::string_view key)
@@ -160,6 +159,11 @@ bool RayTracingScene::SelectPath(std::string_view key)
         if (other != index) m_Paths[other].Select(false);
     }
     m_Paths[index].Select(true);
+
+    // The first choice, before any frame: packed now, as the constructor used to, so the first frames (and a capture's
+    // noise) don't depend on how long it takes. A later one is packed by the next Record: no frame being recorded
+    // must lose the buffers it already uses.
+    if (!m_SoftwareMeshes) PackGeometries(m_Device, m_Paths[index].SoftwareMeshes);
     m_PathIndex    = index;
     m_SceneChanged = true;   // another way of drawing: the image starts over
     return true;
@@ -209,8 +213,30 @@ static uint32_t BuildTree(const char* what, Gram::BVHTree& forest, std::span<T> 
 // Every MeshStore object as a geometry the GPU keeps: its vertices (object space) after the ones before it, its
 // triangles as 3 absolute indices into them, and a GeometryData saying where they are. Uploaded once, device-local:
 // nothing here moves; an object is placed in the world by its instance (m_Instances, every frame).
-void RayTracingScene::PackGeometries(Gram::VulkanDevice& device)
+//
+// `softwareMeshes`: also each geometry's software tree in m_Forest, for the compute kernel's walk. Building one
+// reorders its geometry's primitives, which the hardware BLAS is built from (PrimitiveIndex() reads Primitives in
+// the order it was given), so adding the trees later means packing everything again: the buffers, the BLASes, the
+// forest and the TLAS, and every pass binding the buffers again (m_ResourceGeneration).
+void RayTracingScene::PackGeometries(Gram::VulkanDevice& device, bool softwareMeshes)
 {
+    const auto start = std::chrono::steady_clock::now();
+
+    // Packed before: the frames in flight may still read the buffers, the BLASes and the TLAS replaced here.
+    if (m_SoftwareMeshes)
+    {
+        GramCheckVoid(static_cast<vk::Device>(device.GetLogicalDevice()).waitIdle() == vk::Result::eSuccess, "RayTracingScene: waiting for the device failed");
+    }
+    m_SoftwareMeshes = softwareMeshes;
+    m_Forest.Truncate(0);
+    m_Blases.clear();
+    m_Tlas          = {};
+    m_TlasInstances = {};
+    m_PackedSpheres.clear();     // PackScene builds the spheres' tree and the TLAS again, after the new BLASes
+    m_PackedInstances.clear();
+    m_RebuildTree    = true;
+    m_SceneChanged   = true;
+
     std::vector<VertexData>    vertices;
     std::vector<PrimitiveData> primitives;
     m_Geometries.clear();
@@ -247,7 +273,7 @@ void RayTracingScene::PackGeometries(Gram::VulkanDevice& device)
     }
 
     // One BLAS per geometry, in object space, before the upload: building one reorders its geometry's primitives.
-    for (uint32_t i = 0; i < m_Geometries.size(); i++)
+    for (uint32_t i = 0; softwareMeshes && i < m_Geometries.size(); i++)
     {
         GeometryData& g = m_Geometries[i];
         const Gram::MeshStore::Object& object = m_MeshStore.GetObjects()[i];
@@ -289,9 +315,20 @@ void RayTracingScene::PackGeometries(Gram::VulkanDevice& device)
     // The primitives are also what each geometry's hardware BLAS is built from (Task 5.5): with ray queries, reached by address.
     m_PrimitiveBuffer = CreateStatic<PrimitiveData>(device, primitives,   m_PrimitiveRange, /*buildInput*/ true);
     m_GeometryBuffer  = CreateStatic<GeometryData> (device, m_Geometries, m_GeometryRange);
-    GramInfo("RayTracingScene: {} geometries, {} vertices, {} primitives, uploaded once", m_Geometries.size(), vertices.size(), primitives.size());
+    // A binary tree over N primitives has at most 2N - 1 nodes: every tree of the forest, at its largest. Without the
+    // meshes' trees, only the spheres' and the TLAS's (the dragon's alone is 7 MB per frame in flight).
+    uint64_t staticPrimitives = 0;
+    if (softwareMeshes) for (const GeometryData& g : m_Geometries) staticPrimitives += g.PrimitiveCount;
+    m_NodeCapacity = static_cast<uint32_t>(2 * (m_SphereCount + m_InstanceCount + staticPrimitives));
+    m_NodeBuffers  = Gram::VulkanBuffer::Create<Gram::StorageBuffer<BVHNode>>(device, m_NodeCapacity);
+    m_NodesUploaded = {};
 
     if (device.HasRayQuery()) BuildBlases(device);
+
+    m_ResourceGeneration++;
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    GramInfo("RayTracingScene: {} geometries, {} vertices, {} primitives, {}, packed in {:.1f} ms", m_Geometries.size(), vertices.size(), primitives.size(),
+             softwareMeshes ? "with their software trees" : "without software trees", ms);
 }
 
 // The GPU's copy of the scene, rebuilt from the World every frame: one material per sphere, in the
@@ -351,9 +388,9 @@ bool RayTracingScene::PackScene()
             * glm::scale(M, t->Scale)
             ;
 
-        // The mesh as an instance of its geometry: the TLAS's leaves. Only a geometry with a BLAS: one without
+        // The mesh as an instance of its geometry: the TLAS's leaves. Only a geometry with triangles: one without
         // primitives (an "o" with no faces) has nothing to walk into.
-        if (m_Geometries[m.Object].Root != BVHTree::NoRoot)
+        if (m_Geometries[m.Object].PrimitiveCount > 0)
         {
             instances.push_back(InstanceData { .ObjectToWorld = M, .WorldToObject = glm::inverse(M), .Geometry = m.Object, .Material = materialIndex });
         }
@@ -505,9 +542,10 @@ bool RayTracingScene::PackScene()
             return boxOf(instance).Center();
         };
 
+        // The forest's TLAS only for the meshes' walk; the hardware's (BuildTlas) doesn't care about the order.
         m_Forest.Truncate(m_TlasStart);
         m_TlasDirty = true;
-        m_TlasRoot  = BuildTree("TLAS", m_Forest, std::span(instances), m_TreeStrategy, boxOf, centroidOf);
+        m_TlasRoot  = m_SoftwareMeshes.value_or(false) ? BuildTree("TLAS", m_Forest, std::span(instances), m_TreeStrategy, boxOf, centroidOf) : BVHTree::NoRoot;
         m_Instances = std::move(instances);   // as for the spheres: in the tree's order only now
     }
 

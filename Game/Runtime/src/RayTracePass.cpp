@@ -16,7 +16,7 @@ void RayTracePass::AddPaths(RayTracingScene& scene)
 {
     scene.AddPath("compute", "Compute (software BVH)",
                   [this](bool selected) { if (selected) m_WantRayQuery = false; SetEnabled(selected); },
-                  [this] { return Describe(); });
+                  [this] { return Describe(); }, /*softwareMeshes*/ true);   // the meshes through the forest
 
     if (!HasRayQueryPipeline()) return;   // no ray queries on this device: the forest only
     scene.AddPath("ray-query", "Compute (ray queries)",
