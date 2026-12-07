@@ -14,6 +14,8 @@
 #include "Passes.generated.hpp"
 #include "PostProcessPass.hpp"
 #include "RayTracePass.hpp"
+#include "RayTracingPass.hpp"
+#include "RayTracingScene.hpp"
 #include "DenoisePass.hpp"
 // #include "TrianglePass.hpp"
 
@@ -119,7 +121,7 @@ static void PopulateBook(Gram::World& world)
 }
 
 // The book's camera: from (13, 2, 3) looking at the origin, vfov 20 degrees, focused at 10. Pitch and yaw are the
-// inverse of how RayTracePass::Fill turns them into the forward vector.
+// inverse of how RayTracingScene::UpdateParams turns them into the forward vector.
 static Gram::Camera BookCamera()
 {
     return Gram::Camera
@@ -259,8 +261,8 @@ public:
             }
         }
         
-        // No lights of our own: the scenes are lit by their sky (an HDR's sun becomes a light by itself, RayTracePass,
-        // SkySun.hpp) and their emissive meshes (area lights, packed by RayTracePass).
+        // No lights of our own: the scenes are lit by their sky (an HDR's sun becomes a light by itself, RayTracingScene,
+        // SkySun.hpp) and their emissive meshes (area lights, packed by RayTracingScene).
 
         m_GreetingEntity = m_World->CreateEntity();
         GramInfo("Greeting Entity: Index {}, Generation {}", m_GreetingEntity.Index, m_GreetingEntity.Generation);
@@ -281,23 +283,48 @@ private:
 
         Gram::VulkanDevice& device = m_VulkanRenderer->GetDevice();
 
-        const Gram::VulkanShader shader = Gram::VulkanShader::Compute(spec.m_Workspace, RayTracerParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
         SkySetup sky = m_Scene.Sky;
         if (!sky.Hdr.empty()) sky.Hdr = spec.m_Workspace / sky.Hdr;   // next to the executable
-        RayTracePass& rayTracePass = m_VulkanRenderer->AddPass<RayTracePass>(sky, device, shader, *m_World, *m_MeshStore, m_VulkanRenderer->GetSceneTarget());
-        rayTracePass.SetCameraControls(CameraControls { .Caustics = m_Scene.Caustics });
-        if (device.HasRayQuery())   // the GRAM_RAY_QUERY variant: never loaded where it couldn't run (MoltenVK)
+
+        // The scene first: its Record packs the World, builds the TLAS and uploads this frame's buffers, once, for
+        // whichever ray tracer then draws it (the panel's Path).
+        RayTracingScene& scene = m_VulkanRenderer->AddPass<RayTracingScene>(sky, device, *m_World, *m_MeshStore, m_VulkanRenderer->GetSceneTarget());
+        scene.SetCameraControls(CameraControls { .Caustics = m_Scene.Caustics });
+
+#ifdef GRAM_COMPUTE_RAY_TRACER
+        // The compute kernel (optional, GRAM_COMPUTE_RAY_TRACER): the software BVH, and its GRAM_RAY_QUERY variant,
+        // never loaded where it couldn't run (MoltenVK).
+        const Gram::VulkanShader compute = Gram::VulkanShader::Compute(spec.m_Workspace, RayTracerParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
+        RayTracePass& computePass = m_VulkanRenderer->AddPass<RayTracePass>(device, compute, scene);
+        if (device.HasRayQuery())
         {
             const Gram::VulkanShader rayQuery = Gram::VulkanShader::Compute(spec.m_Workspace, RayTracerParams::RayQueryShader, static_cast<vk::Device>(device.GetLogicalDevice()));
-            rayTracePass.SetRayQuery(rayTracePass.SetRayQueryShader(device, rayQuery));   // the default where it runs
+            computePass.SetRayQueryShader(device, rayQuery);
         }
-        // GRAM_RAY_QUERY=0/1: the panel's Ray queries without the editor, so a capture or a benchmark can compare the paths.
-        if (const char* rayQuery = std::getenv("GRAM_RAY_QUERY")) rayTracePass.SetRayQuery(std::string_view(rayQuery) == "1");
+        computePass.AddPaths(scene);
+        GramImGuiOnly(computePass.RegisterPanels(m_Editor));
+#endif // #ifdef GRAM_COMPUTE_RAY_TRACER
 
-        GramImGuiOnly(rayTracePass.RegisterPanels(m_Editor));
+        // The ray tracing pipeline, where the device has one (Task 5.5 step 6 makes it draw).
+        if (device.HasRayTracingPipeline())
+        {
+            Gram::VulkanShader library = Gram::VulkanShader::RayTracing(spec.m_Workspace, RayTracingParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()), RayTracingParams::Entries);
+            m_VulkanRenderer->AddPass<RayTracingPass>(device, std::move(library), scene).AddPaths(scene);
+        }
+
+        // Which one draws: GRAM_RAY_TRACING_PATH=compute|ray-query|pipeline (the panel's Path without the editor), or
+        // GRAM_RAY_QUERY=0/1 as before; else ray queries where they run, then the forest, then the pipeline.
+        std::vector<std::string> paths { "ray-query", "compute", "pipeline" };
+        if (const char* rayQuery = std::getenv("GRAM_RAY_QUERY")) paths.insert(paths.begin(), std::string_view(rayQuery) == "1" ? "ray-query" : "compute");
+        if (const char* path = std::getenv("GRAM_RAY_TRACING_PATH")) paths.insert(paths.begin(), path);
+        const auto chosen = std::ranges::find_if(paths, [&scene](const std::string& key) { return scene.SelectPath(key); });
+        if (chosen == paths.end()) GramWarning("no ray tracer for the scene on this device: build with GRAM_COMPUTE_RAY_TRACER");
+        else if (chosen != paths.begin()) GramInfo("ray tracing path: {} ({} isn't available here)", *chosen, paths.front());
+
+        GramImGuiOnly(scene.RegisterPanels(m_Editor));
 
         const Gram::VulkanShader accumulate = Gram::VulkanShader::Graphics(spec.m_Workspace, AccumulateParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
-        auto& accumulatePass = m_VulkanRenderer->AddPass<PostProcessPass<AccumulateParams>>(device, accumulate, std::vector { rayTracePass.GetOutputColor() }, vk::Format::eR32G32B32A32Sfloat, [this, &rayTracePass](const PostProcessPass<AccumulateParams>::Context& ctx)
+        auto& accumulatePass = m_VulkanRenderer->AddPass<PostProcessPass<AccumulateParams>>(device, accumulate, std::vector { scene.GetOutputColor() }, vk::Format::eR32G32B32A32Sfloat, [this, &scene](const PostProcessPass<AccumulateParams>::Context& ctx)
         {
             // This frame's place in the average was decided by the ray tracer (below), recorded before this pass. A
             // cleared output (its first frame, a resize) can only start from 0: the same restart, already seen there.
@@ -307,13 +334,13 @@ private:
                 m_AccumulationFrame  = 0;
                 m_AccumulatedSamples = 0;
             }
-            m_AccumulatedSamples += rayTracePass.GetSamplesPerFrame();   // this frame's, averaged in by this pass
+            m_AccumulatedSamples += scene.GetSamplesPerFrame();   // this frame's, averaged in by this pass
             UpdateCapture();
             return AccumulateParams { .FrameCount = m_AccumulationFrame };
         });
         // The count is decided in the ray tracer's Fill, before either pass records: the shader averages the albedo and
         // normal outputs over the same frames as Accumulate does the color (the denoiser's guides, as clean as it).
-        rayTracePass.SetAccumulation([this, &accumulatePass](bool restart) -> uint32_t
+        scene.SetAccumulation([this, &accumulatePass](bool restart) -> uint32_t
         {
             if (!accumulatePass.IsEnabled())
             {
@@ -330,9 +357,9 @@ private:
         // For the benchmark: a recording restarts the accumulation and can run until a sample count.
         // Accumulate disabled (the Profiler panel): every image is one frame's samples, no more, and a capture
         // waiting on a sample count still gets there.
-        accumulatePass.SetOnBypass([this, &rayTracePass]
+        accumulatePass.SetOnBypass([this, &scene]
         {
-            m_AccumulatedSamples = rayTracePass.GetSamplesPerFrame();
+            m_AccumulatedSamples = scene.GetSamplesPerFrame();
             UpdateCapture();
         });
         m_VulkanRenderer->SetAccumulation({ .Restart = [this] { RestartAccumulation(); }, .Samples = [this] { return m_AccumulatedSamples; } });
@@ -379,20 +406,20 @@ private:
         // The accumulated color, denoised where OpenImageDenoise is linked (not with mingw), else as it is.
         std::shared_ptr<Gram::VulkanRenderTarget> clean = accumulatePass.GetOutput();
 #ifdef GRAM_OIDN_ENABLED
-        DenoisePass& denoisePass = m_VulkanRenderer->AddPass<DenoisePass>(device, std::array { accumulatePass.GetOutput(), rayTracePass.GetOutputAlbedo(), rayTracePass.GetOutputNormal() }, vk::Format::eR32G32B32A32Sfloat);
+        DenoisePass& denoisePass = m_VulkanRenderer->AddPass<DenoisePass>(device, std::array { accumulatePass.GetOutput(), scene.GetOutputAlbedo(), scene.GetOutputNormal() }, vk::Format::eR32G32B32A32Sfloat);
         clean = denoisePass.GetOutputColor();
         GramImGuiOnly(denoisePass.RegisterPanels(m_Editor));
-        m_VulkanRenderer->SetBenchmarkSettings([this, &rayTracePass, &denoisePass](Gram::BenchmarkRecorder::Settings& settings)
+        m_VulkanRenderer->SetBenchmarkSettings([this, &scene, &denoisePass](Gram::BenchmarkRecorder::Settings& settings)
         {
             settings.push_back({ "scene", std::string(m_Scene.Name) });
-            rayTracePass.AppendBenchmarkSettings(settings);
+            scene.AppendBenchmarkSettings(settings);
             denoisePass.AppendBenchmarkSettings(settings);
         });
 #else
-        m_VulkanRenderer->SetBenchmarkSettings([this, &rayTracePass](Gram::BenchmarkRecorder::Settings& settings)
+        m_VulkanRenderer->SetBenchmarkSettings([this, &scene](Gram::BenchmarkRecorder::Settings& settings)
         {
             settings.push_back({ "scene", std::string(m_Scene.Name) });
-            rayTracePass.AppendBenchmarkSettings(settings);
+            scene.AppendBenchmarkSettings(settings);
             settings.push_back({ "denoiser", "none (OpenImageDenoise not linked)" });
         });
 #endif // #ifdef GRAM_OIDN_ENABLED
@@ -401,12 +428,12 @@ private:
         // After the accumulation (it blurs the clean image), before Resample (at the depth output's resolution).
         // Set 1: binding 0 = the accumulated color, binding 1 = the ray tracer's depth (metres along the camera's axis).
         const Gram::VulkanShader dof = Gram::VulkanShader::Graphics(spec.m_Workspace, DepthOfFieldParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
-        auto& dofPass = m_VulkanRenderer->AddPass<PostProcessPass<DepthOfFieldParams>>(device, dof, std::vector { clean, rayTracePass.GetOutputDepth() }, vk::Format::eR32G32B32A32Sfloat, [&world = m_World, &rayTracePass](const PostProcessPass<DepthOfFieldParams>::Context& ctx)
+        auto& dofPass = m_VulkanRenderer->AddPass<PostProcessPass<DepthOfFieldParams>>(device, dof, std::vector { clean, scene.GetOutputDepth() }, vk::Format::eR32G32B32A32Sfloat, [&world = m_World, &scene](const PostProcessPass<DepthOfFieldParams>::Context& ctx)
         {
-            const CameraControls& c = rayTracePass.GetCameraControls();
-            const Gram::Camera& cam = rayTracePass.GetCamera();
+            const CameraControls& c = scene.GetCameraControls();
+            const Gram::Camera& cam = scene.GetCamera();
 
-            // The same lens as the ray tracer's (RayTracePass::Record): a full-frame sensor, the focal length
+            // The same lens as the ray tracer's (RayTracingScene::UpdateParams): a full-frame sensor, the focal length
             // its FOV needs, the aperture's diameter A = f / N. A point at depth d is focused behind the sensor,
             // so it lands as a disc of diameter A * f * |d - s| / (d * (s - f)) on it (s = focus distance);
             // divided by the sensor's height, times the image's height in pixels, it's in pixels.
@@ -431,10 +458,10 @@ private:
         // and Sharpen (FSR 1 expects [0, 1]). Its settings are the Ray Tracer panel's; disabled in the Profiler,
         // it's a copy: the image clipped at 1, as before it existed.
         const Gram::VulkanShader toneMapping = Gram::VulkanShader::Graphics(spec.m_Workspace, ToneMappingParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
-        auto& toneMap = m_VulkanRenderer->AddPass<PostProcessPass<ToneMappingParams>>(device, toneMapping, std::vector { dofPass.GetOutput() }, vk::Format::eR32G32B32A32Sfloat, [&rayTracePass](const PostProcessPass<ToneMappingParams>::Context&)
+        auto& toneMap = m_VulkanRenderer->AddPass<PostProcessPass<ToneMappingParams>>(device, toneMapping, std::vector { dofPass.GetOutput() }, vk::Format::eR32G32B32A32Sfloat, [&scene](const PostProcessPass<ToneMappingParams>::Context&)
         {
-            const RayTracePass::ToneMappingControls& t = rayTracePass.GetToneMapping();
-            return ToneMappingParams {   // RayTracePass::ToneCurve's numbers
+            const RayTracingScene::ToneMappingControls& t = scene.GetToneMapping();
+            return ToneMappingParams {   // RayTracingScene::ToneCurve's numbers
                 .Curve      = static_cast<uint32_t>(t.Curve),
                 .Exposure   = t.Exposure,
                 .Contrast   = t.Contrast,
@@ -445,7 +472,7 @@ private:
         // Resample: from the ray tracer's resolution to the screen's, into an image of the scene's size. Over
         // 100% it averages (SSAA); under, it magnifies, bilinearly or with FSR 1's EASU.
         const Gram::VulkanShader resample = Gram::VulkanShader::Graphics(spec.m_Workspace, ResampleParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
-        auto& resamplePass = m_VulkanRenderer->AddPass<PostProcessPass<ResampleParams>>(device, resample, std::vector { toneMap.GetOutput() }, vk::Format::eR32G32B32A32Sfloat, m_VulkanRenderer->GetSceneTarget(), [&rayTracePass](const PostProcessPass<ResampleParams>::Context& ctx)
+        auto& resamplePass = m_VulkanRenderer->AddPass<PostProcessPass<ResampleParams>>(device, resample, std::vector { toneMap.GetOutput() }, vk::Format::eR32G32B32A32Sfloat, m_VulkanRenderer->GetSceneTarget(), [&scene](const PostProcessPass<ResampleParams>::Context& ctx)
         {
             const glm::vec2 in  = glm::vec2(ctx.InputExtent.width,  ctx.InputExtent.height);
             const glm::vec2 out = glm::vec2(ctx.OutputExtent.width, ctx.OutputExtent.height);
@@ -455,7 +482,7 @@ private:
             return ResampleParams {
                 .TexelSize   = 1.0f / in,
                 .ScaleFactor = in.x / out.x,
-                .Mode        = rayTracePass.UsesFsr() ? 1u : 0u,
+                .Mode        = scene.UsesFsr() ? 1u : 0u,
                 .EasuCon0    = glm::vec4(in.x / out.x, in.y / out.y, 0.5f * in.x / out.x - 0.5f, 0.5f * in.y / out.y - 0.5f),
                 .EasuCon1    = glm::vec4( 1.0f / in.x,  1.0f / in.y, 1.0f / in.x, -1.0f / in.y),
                 .EasuCon2    = glm::vec4(-1.0f / in.x,  2.0f / in.y, 1.0f / in.x,  2.0f / in.y),
@@ -465,11 +492,11 @@ private:
 
         // Sharpen: FSR 1's RCAS on the magnified image, into the scene; a plain copy without FSR.
         const Gram::VulkanShader sharpen = Gram::VulkanShader::Graphics(spec.m_Workspace, SharpenParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
-        m_VulkanRenderer->AddPass<PostProcessPass<SharpenParams>>(device, sharpen, std::vector { resamplePass.GetOutput() }, m_VulkanRenderer->GetSceneTarget(), [&rayTracePass](const PostProcessPass<SharpenParams>::Context&)
+        m_VulkanRenderer->AddPass<PostProcessPass<SharpenParams>>(device, sharpen, std::vector { resamplePass.GetOutput() }, m_VulkanRenderer->GetSceneTarget(), [&scene](const PostProcessPass<SharpenParams>::Context&)
         {
             return SharpenParams {
-                .Sharpness = std::exp2(-rayTracePass.GetSharpening()),   // stops below the strongest → RCAS's linear strength
-                .Enabled   = rayTracePass.UsesFsr() ? 1u : 0u,
+                .Sharpness = std::exp2(-scene.GetSharpening()),   // stops below the strongest → RCAS's linear strength
+                .Enabled   = scene.UsesFsr() ? 1u : 0u,
             };
         });
 

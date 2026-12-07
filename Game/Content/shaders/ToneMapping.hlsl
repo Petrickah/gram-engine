@@ -169,7 +169,7 @@ float4 PSMain(in VSOutput input) : SV_TARGET
     float3 color = Color.Sample(ColorSampler, input.TexCoord).rgb * exp2(Params.Exposure);
     color = 0.18f * pow(max(color, 1e-10f) / 0.18f, Params.Contrast);
 
-    // if/else on Params.Curve: 0 none (saturate), 1 Reinhard, 2 ACES, 3 AgX — RayTracePass::ToneCurve's order
+    // if/else on Params.Curve: 0 none (saturate), 1 Reinhard, 2 ACES, 3 AgX — RayTracingScene::ToneCurve's order
     if (Params.Curve == 0) return float4(SetSaturation(saturate(color), Params.Saturation), 1.0f);
     if (Params.Curve == 1) return float4(SetSaturation(Reinhard(color), Params.Saturation), 1.0f);
     if (Params.Curve == 2) return float4(SetSaturation(Aces(color), Params.Saturation), 1.0f);

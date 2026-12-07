@@ -38,6 +38,7 @@ private:
     };
 
 public:
+    using ParamsType = Params;   // the generated uniform and bindings this pass was made from
     // outputFormat: what a Raster pass draws into; a Compute pass ignores it. A RayTracing pass gets no pipeline here:
     // its shader groups are its own (the derived pass makes it from GetSetLayouts and assigns m_Pipeline), as its
     // shader binding table and its traceRaysKHR in OnRecord are.
@@ -65,6 +66,27 @@ public:
     {
         m_Images[binding].Fixed = &image;
     }
+
+    // A set 0 binding pointed at buffers someone else owns and fills (a scene two passes draw): one per frame in flight,
+    // or one for every frame. Only the descriptor: Upload and GetStaticBuffer don't know them. Call it while no frame
+    // in flight uses the sets (at creation, or after a wait for the queue).
+    void BindBuffers(VulkanDevice& device, uint32_t binding, std::span<const VulkanBuffer> perFrame, vk::DeviceSize range)
+    {
+        m_Descriptors.Write(device, binding, perFrame, range);
+    }
+    void BindBuffer(VulkanDevice& device, uint32_t binding, const VulkanBuffer& buffer, vk::DeviceSize range)
+    {
+        m_Descriptors.Write(device, binding, buffer, range);
+    }
+    // Points an acceleration structure binding at `structure`, in every frame's set: call it again whenever the
+    // structure is recreated, and only while no frame in flight uses the sets (after a wait for the queue).
+    bool SetAccelerationStructure(VulkanDevice& device, uint32_t binding, const VulkanAccelerationStructure& structure)
+    {
+        GramCheck(device.HasRayQuery() && structure.IsValid(), "{}: binding {}: no acceleration structure to bind", Params::Shader, binding);
+        m_Descriptors.Write(device, binding, structure.Get());
+        return true;
+    }
+
 
     // A pass whose .pass.ron has acceleration structures has a second shader, Params::RayQueryShader (compiled with
     // GRAM_RAY_QUERY): its pipeline, with the same layouts, made only on a device with ray queries. Which of the two
@@ -210,15 +232,6 @@ protected:
 
     // The buffer CreateStaticBuffer made for `binding` (invalid if none): its address, for a build that reads it.
     const VulkanBuffer& GetStaticBuffer(uint32_t binding) const { return m_Buffers[binding].Static; }
-
-    // Points an acceleration structure binding at `structure`, in every frame's set: call it again whenever the
-    // structure is recreated, and only while no frame in flight uses the sets (after a wait for the queue).
-    bool SetAccelerationStructure(VulkanDevice& device, uint32_t binding, const VulkanAccelerationStructure& structure)
-    {
-        GramCheck(device.HasRayQuery() && structure.IsValid(), "{}: binding {}: no acceleration structure to bind", Params::Shader, binding);
-        m_Descriptors.Write(device, binding, structure.Get());
-        return true;
-    }
 
     // Which pipeline Record binds: the ray query variant's (when it was made) or the plain one. The variant reads
     // the acceleration structures, so choose it only once they're bound.

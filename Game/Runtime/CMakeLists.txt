@@ -14,7 +14,17 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../GramEngine ${CMAKE_CURRENT_BI
 # gram:dep:GramEngine end
 # --- end gram dependencies ---
 
-add_executable(Runtime src/main.cpp src/TrianglePass.cpp src/RayTracePass.cpp src/SkySun.cpp src/DenoisePass.cpp)
+# The compute ray tracer (RayTracePass, RayTracer.hlsl: the software BVH and its ray query variant), the scene's first
+# path since Wave 2. Optional since Task 5.5 step 7: the ray tracing pipeline (RayTracingPass) is the main one, where
+# the device has it; without this option a device with no ray tracing pipeline (the Mac) draws no scene until Wave 6's
+# rasterizer. ON until the pipeline renders and the paths are compared (steps 6 and 8).
+option(GRAM_COMPUTE_RAY_TRACER "Build the compute ray tracer (software BVH and ray queries)" ON)
+
+add_executable(Runtime src/main.cpp src/TrianglePass.cpp src/RayTracingScene.cpp src/RayTracingPass.cpp src/SkySun.cpp src/DenoisePass.cpp)
+if(GRAM_COMPUTE_RAY_TRACER)
+    target_sources(Runtime PRIVATE src/RayTracePass.cpp)
+    target_compile_definitions(Runtime PRIVATE GRAM_COMPUTE_RAY_TRACER)
+endif()
 # Content/ holds the game's generated component header (Components.generated.hpp).
 target_include_directories(Runtime PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../Content)
 target_precompile_headers(Runtime PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../GramEngine/include/Gram/Application/Common.hpp)
