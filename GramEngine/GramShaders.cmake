@@ -99,3 +99,26 @@ function(gram_add_hlsl_compute_shader target source)
     add_dependencies(${target} ${target}_${name}_spirv)
     gram_copy_next_to(${target} shaders ${compute})
 endfunction()
+
+# gram_add_hlsl_raytracing_shader(<target> <source>): a ray tracing pipeline's shaders, every entry point of
+# <source> (raygen, miss, closest hit... named by [shader("...")] attributes, listed in the pass's .pass.ron) compiled
+# as one library, shader model 6.3's lib profile, into <name>.raytracing.spv. Called like the others, by the module
+# that owns the shader (gram generates the call for a `stage: RayTracing` pass).
+function(gram_add_hlsl_raytracing_shader target source)
+    get_filename_component(source ${source} ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
+    get_filename_component(name ${source} NAME_WE)
+    gram_hlsl_headers(headers ${source})
+    set(dir ${CMAKE_BINARY_DIR}/shaders)
+    set(library ${dir}/${name}.raytracing.spv)
+    add_custom_command(
+        OUTPUT  ${library}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${dir}
+        COMMAND ${GRAM_DXC_EXECUTABLE} -fspv-target-env=vulkan1.3 -spirv -HV 2018 -T lib_6_3 ${source} -Fo ${library}
+        DEPENDS ${source} ${headers}
+        COMMENT "Compiling shader ${name}.hlsl (ray tracing) to SPIR-V"
+        VERBATIM
+    )
+    add_custom_target(${target}_${name}_raytracing_spirv DEPENDS ${library})
+    add_dependencies(${target} ${target}_${name}_raytracing_spirv)
+    gram_copy_next_to(${target} shaders ${library})
+endfunction()

@@ -38,7 +38,9 @@ private:
     };
 
 public:
-    // outputFormat: what a Raster pass draws into; a Compute pass ignores it.
+    // outputFormat: what a Raster pass draws into; a Compute pass ignores it. A RayTracing pass gets no pipeline here:
+    // its shader groups are its own (the derived pass makes it from GetSetLayouts and assigns m_Pipeline), as its
+    // shader binding table and its traceRaysKHR in OnRecord are.
     VulkanShaderPass(VulkanDevice& device, const VulkanShader& shader, vk::Format outputFormat = vk::Format::eUndefined)
         : m_Descriptors(VulkanDescriptors::Create(device, Gram::vkMaxFramesInFlight, LayoutBindings(device, 0)))
         , m_ImageDescriptors(VulkanDescriptors::Create(device, Gram::vkMaxFramesInFlight, LayoutBindings(device, 1)))
@@ -135,14 +137,28 @@ protected:
                 .binding = binding.Binding,
                 .descriptorType = ToDescriptorType(binding.Resource),
                 .descriptorCount = 1,
-                .stageFlags = Params::Stage == Gram::PassStage::Compute
-                            ? vk::ShaderStageFlagBits::eCompute
-                            : vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment
+                .stageFlags = ShaderStages
             });
         }
 
         return layoutBindings;
     }
+    // Every stage that may read a binding: the descriptor layouts' stageFlags.
+    static constexpr vk::ShaderStageFlags ShaderStages =
+        Params::Stage == PassStage::Compute    ? vk::ShaderStageFlags(vk::ShaderStageFlagBits::eCompute) :
+        Params::Stage == PassStage::RayTracing ? vk::ShaderStageFlagBits::eRaygenKHR | vk::ShaderStageFlagBits::eMissKHR | vk::ShaderStageFlagBits::eClosestHitKHR
+                                               | vk::ShaderStageFlagBits::eAnyHitKHR | vk::ShaderStageFlagBits::eIntersectionKHR
+                                               : vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
+
+    // Where the shader reads its images and writes its storage outputs: the barriers' destination stage.
+    static constexpr vk::PipelineStageFlags2 ShaderPipelineStage =
+        Params::Stage == PassStage::Compute    ? vk::PipelineStageFlags2(vk::PipelineStageFlagBits2::eComputeShader) :
+        Params::Stage == PassStage::RayTracing ? vk::PipelineStageFlags2(vk::PipelineStageFlagBits2::eRayTracingShaderKHR)
+                                               : vk::PipelineStageFlags2(vk::PipelineStageFlagBits2::eFragmentShader);
+
+    // Both sets' layouts, in set order: what a pipeline layout for this pass is made from (a RayTracing pass's own).
+    std::array<vk::DescriptorSetLayout, 2> GetSetLayouts() const { return { m_Descriptors.GetLayout(), m_ImageDescriptors.GetLayout() }; }
+
     static VulkanPipeline CreatePipeline(VulkanDevice& device, const VulkanShader& shader, vk::Format outputFormat, std::span<const vk::DescriptorSetLayout> layouts)
     {
         if constexpr (Params::Stage == PassStage::Compute)
@@ -152,6 +168,10 @@ protected:
         else if constexpr (Params::Stage == PassStage::Raster)
         {
             return VulkanPipeline::Graphics(device, shader, layouts, outputFormat, VertexBuffer::VertexInputInfo);
+        }
+        else
+        {
+            return VulkanPipeline();   // RayTracing: made by the derived pass, from its own shader groups
         }
     }
 
@@ -235,8 +255,10 @@ public:
 
         // 2. Set 1: point each binding at its image (again when the image was recreated), then bring the image
         //    into the layout the shader uses it in.
-        constexpr auto readStage = Params::Stage == PassStage::Compute ? vk::PipelineStageFlagBits2::eComputeShader
-                                                                       : vk::PipelineStageFlagBits2::eFragmentShader;
+        // Storage images are written by compute shaders, or by a ray tracing pipeline's.
+        constexpr vk::PipelineStageFlags2 readStage  = ShaderPipelineStage;
+        constexpr vk::PipelineStageFlags2 writeStage = Params::Stage == PassStage::RayTracing ? ShaderPipelineStage
+                                                                                              : vk::PipelineStageFlags2(vk::PipelineStageFlagBits2::eComputeShader);
         for (uint32_t i = 0; i < m_Images.size(); i++)
         {
             ImageSlot& slot = m_Images[i];
@@ -266,8 +288,8 @@ public:
                 slot.Generation = slot.Target->GetGeneration();
             }
 
-            if (storage) image.Transition(cmd, layout, vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderStorageWrite);
-            else         image.Transition(cmd, layout, readStage,                                  vk::AccessFlagBits2::eShaderSampledRead);
+            if (storage) image.Transition(cmd, layout, writeStage, vk::AccessFlagBits2::eShaderStorageWrite);
+            else         image.Transition(cmd, layout, readStage,  vk::AccessFlagBits2::eShaderSampledRead);
         }
 
         // 3. Set 0's uniform: the derived pass fills it, the base copies it into this frame's buffer.
@@ -281,6 +303,7 @@ public:
         // 4. The pipeline and both sets, for this frame.
         const uint32_t frame = ctx.ActiveFrame.FrameIndex;
         VulkanPipeline& pipeline = IsUsingRayQuery() ? m_RayQueryPipeline : m_Pipeline;
+        GramCheck(pipeline.IsValid(), "{}: no pipeline to record with", Params::Shader);
         pipeline.Bind(cmd);
         pipeline.BindDescriptorSets(cmd, 0, std::array { m_Descriptors.Get(frame), m_ImageDescriptors.Get(frame) });
 

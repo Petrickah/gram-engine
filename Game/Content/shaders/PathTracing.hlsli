@@ -231,7 +231,7 @@ uint InitRandom(uint2 pixel, uint width, uint frame)
 }
 
 
-Ray CalculateRay(in RayTracerParams cam, uint2 pixel, uint2 size)
+Ray CalculateRay(in PassParams cam, uint2 pixel, uint2 size)
 {
     const float2 jitter = float2(RandomFloat(g_Seed), RandomFloat(g_Seed));
     float2  pixelSample = (pixel + jitter) / float2(size) * 2.0f - 1.0f;
@@ -769,7 +769,7 @@ float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal)
     return radiance;
 }
 
-bool PrimaryHit(in RayTracerParams cam, uint2 pixel, uint2 size, out Ray ray, out HitRecord hit)
+bool PrimaryHit(in PassParams cam, uint2 pixel, uint2 size, out Ray ray, out HitRecord hit)
 {
     float2 ndc = (pixel + 0.5f) / float2(size) * 2.0f - 1.0f;
     ndc.y = -ndc.y;

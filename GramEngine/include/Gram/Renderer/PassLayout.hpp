@@ -13,6 +13,16 @@ enum class PassStage : uint32_t
 {
     Raster,    // VSMain + PSMain: a fullscreen quad drawn into the output
     Compute,   // CSMain: a dispatch over the output
+    RayTracing,   // a ray tracing pipeline's library: the Entries below, traced over the output (vkCmdTraceRaysKHR)
+};
+
+// A ray tracing library's entry point and its stage: <Name>Params::Entries, in the .pass.ron's order.
+enum class PassShaderStage : uint32_t { RayGen, Miss, ClosestHit, AnyHit, Intersection };
+
+struct PassEntry
+{
+    const char*     Name;    // the [shader("...")] function's name
+    PassShaderStage Stage;
 };
 
 enum class PassResource : uint32_t

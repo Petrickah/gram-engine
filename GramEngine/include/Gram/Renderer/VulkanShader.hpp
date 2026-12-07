@@ -1,5 +1,9 @@
 #pragma once
 
+#include "Gram/Renderer/PassLayout.hpp"
+
+#include <span>
+
 #ifdef GRAM_VULKAN_RENDERER
 GRAM_NAMESPACE_BEGIN
 
@@ -12,6 +16,10 @@ public:
 
     static VulkanShader Graphics(const std::filesystem::path &workspace, const std::string& filename, const vk::Device& device);
     static VulkanShader Compute(const std::filesystem::path &workspace, const std::string& filename, const vk::Device& device);
+    // A ray tracing library, <filename>.raytracing.spv: one module, one stage per entry point, in `entries`' order (so
+    // stage i of data() is entries[i], what a shader group names). The entries' names must outlive the shader: a
+    // generated <Name>Params::Entries is static.
+    static VulkanShader RayTracing(const std::filesystem::path &workspace, const std::string& filename, const vk::Device& device, std::span<const PassEntry> entries);
 
 private:
     VulkanShader(const std::filesystem::path &workspace, const std::string& filename, const vk::Device& device, const StagesMap& stages);

@@ -1,0 +1,14 @@
+// The ray tracing pipeline's pass (Task 5.5): the same scene as the compute kernel's, drawn by raygen, miss and closest
+// hit shaders instead of one dispatch. `shares`: RayTracer.pass.ron's uniform, buffers, TLAS and images, at the same
+// bindings and names, so PathTracing.hlsli reads them unchanged. Its entry points, in the order the shader stages are
+// made (VulkanShader::RayTracing): what the shader groups name.
+Pass(
+    name: "RayTracing",
+    stage: RayTracing,
+    shares: "RayTracer",
+    entries: [
+        RayGen("RayGen"),
+        Miss("Miss"),
+        ClosestHit("ClosestHit"),
+    ],
+)

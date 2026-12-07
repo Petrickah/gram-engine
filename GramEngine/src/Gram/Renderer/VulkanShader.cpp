@@ -31,6 +31,41 @@ VulkanShader VulkanShader::Compute(const std::filesystem::path &workspace, const
     });
 }
 
+VulkanShader VulkanShader::RayTracing(const std::filesystem::path &workspace, const std::string &filename, const vk::Device &device, std::span<const PassEntry> entries)
+{
+    // The library is one file and one module: loaded as a single "stage", then its create infos replaced by one
+    // per entry point, all on that module.
+    constexpr const char* library = "RayTracingLibrary";
+    VulkanShader shader(workspace, filename, device, { { library, { "raytracing.spv", vk::ShaderStageFlagBits::eRaygenKHR } } });
+    if (!shader.IsValid()) return shader;
+
+    auto toStage = [](PassShaderStage stage)
+    {
+        switch (stage)
+        {
+        case PassShaderStage::RayGen:       return vk::ShaderStageFlagBits::eRaygenKHR;
+        case PassShaderStage::Miss:         return vk::ShaderStageFlagBits::eMissKHR;
+        case PassShaderStage::ClosestHit:   return vk::ShaderStageFlagBits::eClosestHitKHR;
+        case PassShaderStage::AnyHit:       return vk::ShaderStageFlagBits::eAnyHitKHR;
+        case PassShaderStage::Intersection: return vk::ShaderStageFlagBits::eIntersectionKHR;
+        }
+        return vk::ShaderStageFlagBits::eRaygenKHR;
+    };
+
+    const vk::ShaderModule module = shader.GetShaderModule(library);
+    shader.m_ShaderStageCreateInfos.clear();
+    for (const PassEntry& entry : entries)
+    {
+        shader.m_ShaderStageCreateInfos.push_back(vk::PipelineShaderStageCreateInfo {
+            .stage  = toStage(entry.Stage),
+            .module = module,
+            .pName  = entry.Name,
+        });
+    }
+
+    return shader;
+}
+
 bool VulkanShader::TryLoadShaderProgram(const vk::Device& device, const std::filesystem::path &workspace, std::string_view filename)
 {
     // const auto&, not const std::pair<std::string, …>&: the map's elements are pair<const std::string, …>,

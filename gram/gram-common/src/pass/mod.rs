@@ -17,6 +17,12 @@
 //! defined (`<name>.rayquery.compute.spv`, shader model 6.5). Their declarations exist only under
 //! `GRAM_RAY_QUERY`, so the plain variant has neither the descriptor nor the RayQuery capability and runs on a
 //! device without ray queries (MoltenVK). The C++ side gets `RayQueryShader`, the variant's name.
+//!
+//! A `RayTracing` pass is a ray tracing pipeline's library (`<name>.raytracing.spv`, `-T lib_6_3`): its
+//! `entries` (`RayGen("RayGen")`, `Miss(...)`, `ClosestHit(...)`...) become `Entries` on the C++ side, its
+//! acceleration structures are always declared. With `shares: "RayTracer"` it binds another pass's resources
+//! as they are (the same names, the same bindings), so the shading code both include reads the same thing;
+//! every pass's header also names its uniform's type `PassParams`, for that code.
 
 use std::fmt::Write;
 use std::io;
@@ -31,6 +37,12 @@ struct Pass {
     name: String,
     stage: Stage,
     #[serde(default)] shader: Option<String>,   // calea .hlsl relativă la Content/; implicit <name>.hlsl lângă .ron
+    /// A `RayTracing` pass's shaders: every entry point of its library, each with its stage.
+    #[serde(default)] entries: Vec<Entry>,
+    /// Another pass of the module whose resources (uniform, buffers, acceleration structures, inputs, outputs)
+    /// this one binds as they are, at the same bindings: two ways of drawing the same thing (the ray tracing
+    /// pipeline next to the compute kernel). Its own resource lists must then be empty.
+    #[serde(default, deserialize_with = "plain_some")] shares: Option<String>,
     #[serde(default)] uniform: Vec<Field>,
     #[serde(default)] buffers: Vec<Buffer>,
     #[serde(default)] acceleration_structures: Vec<String>,
@@ -38,29 +50,54 @@ struct Pass {
     #[serde(default)] outputs: Vec<Output>,
 }
 
-#[derive(Debug, Deserialize)] enum Stage { Raster, Compute }
-#[derive(Debug, Deserialize)] struct Field { name: String, ty: GpuType }
+/// `RayTracing`: a ray tracing pipeline's shaders, compiled as one library (`-T lib_6_3`), its entry points
+/// listed in `entries`.
+#[derive(Debug, Deserialize)] enum Stage { Raster, Compute, RayTracing }
+
+/// One entry point of a ray tracing library: `RayGen("RayGen")`, `Miss("ShadowMiss")`...
+#[derive(Debug, Clone, Deserialize)]
+enum Entry { RayGen(String), Miss(String), ClosestHit(String), AnyHit(String), Intersection(String) }
+
+impl Entry {
+    /// Its name and its `Gram::PassShaderStage` enumerator.
+    fn parts(&self) -> (&str, &'static str) {
+        match self {
+            Entry::RayGen(name)       => (name, "RayGen"),
+            Entry::Miss(name)         => (name, "Miss"),
+            Entry::ClosestHit(name)   => (name, "ClosestHit"),
+            Entry::AnyHit(name)       => (name, "AnyHit"),
+            Entry::Intersection(name) => (name, "Intersection"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)] struct Field { name: String, ty: GpuType }
 /// `Mat4` is a 4x4 float matrix: `glm::mat4` and HLSL's `float4x4`, both column after column in memory
 /// (glm's order, and dxc's default for `float4x4`), so a matrix built with glm reaches the shader as is.
-#[derive(Debug, Deserialize)] enum GpuType { F32, I32, U32, Vec2, Vec3, Vec4, Mat4 }
+#[derive(Debug, Clone, Deserialize)] enum GpuType { F32, I32, U32, Vec2, Vec3, Vec4, Mat4 }
 
 /// A read-only array of structs (`StructuredBuffer<Element>`): `Buffer(name: "spheres", element:
 /// "SphereData", fields: [...])`. The element struct is generated on both sides like the uniform.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct Buffer { name: String, element: String, fields: Vec<Field> }
 
 /// An image the pass reads: `Sampled(name: "color")`, or `Sampled(name: "depth", ty: F32)` for one
 /// channel (`Texture2D<float>`). Bound as a combined image sampler.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 enum Input { Sampled { name: String, #[serde(default = "texel_rgba")] ty: GpuType } }
 
 fn texel_rgba() -> GpuType { GpuType::Vec4 }
 
+/// An optional field written as a plain value (`shares: "RayTracer"`), not RON's `Some("RayTracer")`.
+fn plain_some<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
+}
+
 /// An image the pass writes from a compute shader: `Storage(name: "result", format: Rgba32f)`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 enum Output { Storage { name: String, format: StorageFormat } }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 enum StorageFormat { Rgba32f, Rgba16f, Rgba8, R32f }
 
 impl StorageFormat {
@@ -235,8 +272,11 @@ fn output_name(output: &Output) -> &str { match output { Output::Storage { name,
 fn emit_cpp(out: &mut String, pass: &Pass) {
     let bindings = Bindings::of(pass);
 
-    for buffer in &pass.buffers {
-        emit_cpp_struct(out, &buffer.element, &buffer.fields, &[]);
+    // A pass sharing another's resources: their element structs are already in this header, from that pass.
+    if pass.shares.is_none() {
+        for buffer in &pass.buffers {
+            emit_cpp_struct(out, &buffer.element, &buffer.fields, &[]);
+        }
     }
 
     // The constants the C++ side of the pass needs: which shader, how many images in set 1, and where
@@ -256,7 +296,8 @@ fn emit_cpp(out: &mut String, pass: &Pass) {
         members.push(format!("static constexpr uint32_t {}Binding = {binding};   // set 0", pascal_case(&buffer.name)));
     }
     for (structure, binding) in pass.acceleration_structures.iter().zip(&bindings.acceleration_structures) {
-        members.push(format!("static constexpr uint32_t {}Binding = {binding};   // set 0, only with ray queries", pascal_case(structure)));
+        let only = if matches!(pass.stage, Stage::RayTracing) { "" } else { ", only with ray queries" };
+        members.push(format!("static constexpr uint32_t {}Binding = {binding};   // set 0{only}", pascal_case(structure)));
     }
     for (input, binding) in pass.inputs.iter().zip(&bindings.inputs) {
         members.push(format!("static constexpr uint32_t {}Binding = {binding};   // set 1", pascal_case(input_name(input))));
@@ -267,8 +308,20 @@ fn emit_cpp(out: &mut String, pass: &Pass) {
 
     // The same, as one table the engine's generic pass reads (`Gram/Renderer/PassLayout.hpp`): every
     // resource in binding order, set 0 then set 1, so it can build the layouts without the game naming any.
-    let stage = match pass.stage { Stage::Raster => "Raster", Stage::Compute => "Compute" };
+    let stage = match pass.stage { Stage::Raster => "Raster", Stage::Compute => "Compute", Stage::RayTracing => "RayTracing" };
     members.push(format!("static constexpr Gram::PassStage Stage = Gram::PassStage::{stage};"));
+
+    // A ray tracing library's entry points, in the .ron's order: what the shader stages are made from (one
+    // vk::PipelineShaderStageCreateInfo each, VulkanShader::RayTracing), and what the shader groups point at.
+    if matches!(pass.stage, Stage::RayTracing) {
+        members.push(format!("static constexpr std::array<Gram::PassEntry, {}> Entries", pass.entries.len()));
+        members.push("{{".into());
+        for entry in &pass.entries {
+            let (name, stage) = entry.parts();
+            members.push(format!("    {{ .Name = \"{name}\", .Stage = Gram::PassShaderStage::{stage} }},"));
+        }
+        members.push("}};".into());
+    }
 
     let mut table = Vec::new();
     let mut row = |set: u32, binding: u32, resource: &str, format: &str, name: &str| {
@@ -311,6 +364,9 @@ fn emit_hlsl(pass: &Pass, path: &Path) -> String {
     }
     if !pass.uniform.is_empty() {
         emit_hlsl_struct(&mut out, &format!("{}Params", pass.name), &pass.uniform);
+        // The same type under one name in every pass: code shared between passes (PathTracing.hlsli) names it so.
+        writeln!(out).unwrap();
+        writeln!(out, "typedef {}Params PassParams;", pass.name).unwrap();
     }
 
     writeln!(out).unwrap();
@@ -320,12 +376,14 @@ fn emit_hlsl(pass: &Pass, path: &Path) -> String {
     for (buffer, binding) in pass.buffers.iter().zip(&bindings.buffers) {
         writeln!(out, "[[vk::binding({binding}, 0)]] StructuredBuffer<{}> {};", buffer.element, pascal_case(&buffer.name)).unwrap();
     }
+    // In a compute or raster pass only in the GRAM_RAY_QUERY variant; a ray tracing library always has them.
     if !pass.acceleration_structures.is_empty() {
-        writeln!(out, "#ifdef GRAM_RAY_QUERY").unwrap();
+        let fenced = !matches!(pass.stage, Stage::RayTracing);
+        if fenced { writeln!(out, "#ifdef GRAM_RAY_QUERY").unwrap(); }
         for (structure, binding) in pass.acceleration_structures.iter().zip(&bindings.acceleration_structures) {
             writeln!(out, "[[vk::binding({binding}, 0)]] RaytracingAccelerationStructure {};", pascal_case(structure)).unwrap();
         }
-        writeln!(out, "#endif").unwrap();
+        if fenced { writeln!(out, "#endif").unwrap(); }
     }
     for (input, binding) in pass.inputs.iter().zip(&bindings.inputs) {
         let Input::Sampled { name, ty } = input;
@@ -367,10 +425,43 @@ pub fn generate(files: &[SchemaFile]) -> io::Result<GeneratedPasses> {
     writeln!(cmake).unwrap();
     writeln!(cmake, "function(gram_add_content_shaders target)").unwrap();
 
-    let mut hlsl = Vec::new();
+    let invalid = |path: &Path, message: String| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {message}", path.display()));
+
+    let mut passes = Vec::new();
     for file in files {
-        let pass: Pass = ron::de::from_str(&file.source)
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {err}", file.path.display())))?;
+        let pass: Pass = ron::de::from_str(&file.source).map_err(|err| invalid(&file.path, err.to_string()))?;
+        passes.push((file, pass));
+    }
+
+    // `shares`: the named pass's resources copied in, before anything is generated (a pass may share one
+    // described in a file read after it). Only from a pass that doesn't share itself.
+    for index in 0..passes.len() {
+        let Some(shared) = passes[index].1.shares.clone() else { continue };
+        let (file, pass) = &passes[index];
+        if !(pass.uniform.is_empty() && pass.buffers.is_empty() && pass.acceleration_structures.is_empty() && pass.inputs.is_empty() && pass.outputs.is_empty()) {
+            return Err(invalid(&file.path, format!("{} shares {shared}'s resources: it can't list its own", pass.name)));
+        }
+        let Some((_, source)) = passes.iter().find(|(_, other)| other.name == shared) else {
+            return Err(invalid(&file.path, format!("{} shares the resources of {shared}, a pass this module doesn't have", pass.name)));
+        };
+        if source.shares.is_some() {
+            return Err(invalid(&file.path, format!("{shared} shares another pass's resources itself: share that one")));
+        }
+        let (uniform, buffers, structures, inputs, outputs) =
+            (source.uniform.clone(), source.buffers.clone(), source.acceleration_structures.clone(), source.inputs.clone(), source.outputs.clone());
+        let pass = &mut passes[index].1;
+        (pass.uniform, pass.buffers, pass.acceleration_structures, pass.inputs, pass.outputs) = (uniform, buffers, structures, inputs, outputs);
+    }
+
+    let mut hlsl = Vec::new();
+    for (file, pass) in &passes {
+        match pass.stage {
+            Stage::RayTracing if pass.entries.iter().filter(|e| matches!(e, Entry::RayGen(_))).count() != 1 =>
+                return Err(invalid(&file.path, format!("{}: a ray tracing pass has exactly one RayGen entry", pass.name))),
+            Stage::Raster | Stage::Compute if !pass.entries.is_empty() =>
+                return Err(invalid(&file.path, format!("{}: only a RayTracing pass lists entries", pass.name))),
+            _ => {}
+        }
 
         // The shader: the one the .ron names, else <name>.hlsl next to it. Its generated header sits beside it.
         let shader = match &pass.shader {
@@ -378,15 +469,16 @@ pub fn generate(files: &[SchemaFile]) -> io::Result<GeneratedPasses> {
             None       => file.path.with_file_name(format!("{}.hlsl", pass.name)),
         };
 
-        emit_cpp(&mut cpp, &pass);
-        hlsl.push((shader.with_extension("generated.hlsli"), emit_hlsl(&pass, &file.path)));
+        emit_cpp(&mut cpp, pass);
+        hlsl.push((shader.with_extension("generated.hlsli"), emit_hlsl(pass, &file.path)));
 
         let function = match pass.stage {
-            Stage::Raster  => "gram_add_hlsl_raster_shader",
-            Stage::Compute => "gram_add_hlsl_compute_shader",
+            Stage::Raster     => "gram_add_hlsl_raster_shader",
+            Stage::Compute    => "gram_add_hlsl_compute_shader",
+            Stage::RayTracing => "gram_add_hlsl_raytracing_shader",
         };
         writeln!(cmake, "    {function}(${{target}} ${{GRAM_CONTENT_DIR}}/{})", slash(&shader)).unwrap();
-        if ray_query_shader(&pass).is_some() {
+        if ray_query_shader(pass).is_some() {
             writeln!(cmake, "    gram_add_hlsl_compute_shader(${{target}} ${{GRAM_CONTENT_DIR}}/{} RAY_QUERY)", slash(&shader)).unwrap();
         }
     }
@@ -511,6 +603,40 @@ mod tests {
         assert!(generated.cpp.contains("static constexpr uint32_t SceneBinding = 2;"));
         assert!(generated.cpp.contains(".Binding = 2, .Resource = Gram::PassResource::AccelerationStructure"));
         assert!(generated.cmake.contains("gram_add_hlsl_compute_shader(${target} ${GRAM_CONTENT_DIR}/shaders/Test.hlsl RAY_QUERY)"));
+    }
+
+    #[test]
+    fn a_ray_tracing_pass_shares_another_passes_resources() {
+        let compute = SchemaFile { path: "shaders/Kernel.pass.ron".into(), source: r#"Pass(name: "Kernel", stage: Compute,
+            uniform: [Field(name: "count", ty: U32)],
+            buffers: [Buffer(name: "spheres", element: "SphereData", fields: [Field(name: "radius", ty: F32)])],
+            acceleration_structures: ["scene"],
+            outputs: [Storage(name: "result", format: Rgba32f)])"#.into() };
+        let tracing = SchemaFile { path: "shaders/Tracing.pass.ron".into(), source: r#"Pass(name: "Tracing", stage: RayTracing, shares: "Kernel",
+            entries: [RayGen("RayGen"), Miss("Miss"), ClosestHit("ClosestHit")])"#.into() };
+        let generated = generate(&[tracing, compute]).unwrap();
+        let (_, hlsl) = generated.hlsl.iter().find(|(path, _)| path.ends_with("Tracing.generated.hlsli")).unwrap();
+
+        assert!(hlsl.contains("[[vk::binding(1, 0)]] StructuredBuffer<SphereData> Spheres;"));
+        assert!(hlsl.contains("[[vk::binding(2, 0)]] RaytracingAccelerationStructure Scene;"));
+        assert!(!hlsl.contains("#ifdef GRAM_RAY_QUERY"), "{hlsl}");
+        assert!(hlsl.contains("typedef TracingParams PassParams;"));
+        assert_eq!(generated.cpp.matches("struct SphereData").count(), 1, "{}", generated.cpp);
+        assert!(generated.cpp.contains("static constexpr Gram::PassStage Stage = Gram::PassStage::RayTracing;"));
+        assert!(generated.cpp.contains("{ .Name = \"Miss\", .Stage = Gram::PassShaderStage::Miss },"));
+        assert!(generated.cmake.contains("gram_add_hlsl_raytracing_shader(${target} ${GRAM_CONTENT_DIR}/shaders/Tracing.hlsl)"));
+    }
+
+    #[test]
+    fn a_ray_tracing_pass_needs_one_raygen() {
+        let error = generate(&[pass_file(r#"Pass(name: "Test", stage: RayTracing, entries: [Miss("Miss")])"#)]).err().unwrap();
+        assert!(error.to_string().contains("exactly one RayGen"), "{error}");
+    }
+
+    #[test]
+    fn sharing_an_unknown_pass_is_an_error() {
+        let error = generate(&[pass_file(r#"Pass(name: "Test", stage: RayTracing, shares: "Nope", entries: [RayGen("RayGen")])"#)]).err().unwrap();
+        assert!(error.to_string().contains("doesn't have"), "{error}");
     }
 
     #[test]
