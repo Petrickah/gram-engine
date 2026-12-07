@@ -39,7 +39,14 @@ VulkanBuffer VulkanBuffer::Create(VulkanDevice &device, vk::DeviceSize size, vk:
     auto memoryType = device.FindMemoryType(memRequirements.memoryTypeBits, properties);
     GramCheck_(memoryType.has_value(), return VulkanBuffer(), "error reading the memory type");
 
+    // A buffer the GPU reaches by address (acceleration structures, their inputs and scratch, a shader binding table)
+    // needs memory allocated for it: bufferDeviceAddress is only enabled with ray queries.
+    const bool addressed = static_cast<bool>(usage & vk::BufferUsageFlagBits::eShaderDeviceAddress);
+    GramCheck_(!addressed || device.HasRayQuery(), return VulkanBuffer(), "VulkanBuffer::Create: a device address needs ray queries (bufferDeviceAddress)");
+    const vk::MemoryAllocateFlagsInfo addressInfo { .flags = vk::MemoryAllocateFlagBits::eDeviceAddress };
+
     vk::MemoryAllocateInfo memoryAllocateInfo {
+        .pNext           = addressed ? &addressInfo : nullptr,
         .allocationSize  = memRequirements.size,
         .memoryTypeIndex = *memoryType
     };
@@ -49,6 +56,12 @@ VulkanBuffer VulkanBuffer::Create(VulkanDevice &device, vk::DeviceSize size, vk:
     GramVulkanCheck_(logicalDevice.bindBufferMemory(*buffer.value, *memory.value, 0), "error binding the buffer memory", return VulkanBuffer());
 
     return VulkanBuffer(device, size, std::move(buffer.value), std::move(memory.value), properties, usage, memRequirements.size);
+}
+
+vk::DeviceAddress VulkanBuffer::GetDeviceAddress() const
+{
+    if (!IsValid() || !(m_Usage & vk::BufferUsageFlagBits::eShaderDeviceAddress)) return 0;
+    return m_Device.getBufferAddress(vk::BufferDeviceAddressInfo { .buffer = *m_Buffer });
 }
 
 #ifdef GRAM_VULKAN_EXTERNAL_MEMORY

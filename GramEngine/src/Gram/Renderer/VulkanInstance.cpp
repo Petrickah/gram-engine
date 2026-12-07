@@ -12,11 +12,11 @@ static VKAPI_ATTR vk::Bool32 VKAPI_CALL debugCallback(vk::DebugUtilsMessageSever
                                                       vk::DebugUtilsMessengerCallbackDataEXT const * pCallbackData,
                                                       void *                                         pUserData)
 {
-    // ImGui's backend (1.92.9b docking) transitions secondary-viewport swapchain
-    // images without acquiring them first; not ours to fix.
-    if (pCallbackData->pMessageIdName && std::string_view(pCallbackData->pMessageIdName) == Gram::vkNonAcquiredSwapchainImageUsed)
+    // ImGui's backend, on the secondary viewports' swapchains (Common.hpp): not ours to fix.
+    if (pCallbackData->pMessageIdName)
     {
-        return VK_FALSE;
+        const std::string_view id = pCallbackData->pMessageIdName;
+        if (id == Gram::vkNonAcquiredSwapchainImageUsed || id == Gram::vkSwapchainSemaphoreReused) return VK_FALSE;
     }
 
     // pMessageIdName is optional and may be null.

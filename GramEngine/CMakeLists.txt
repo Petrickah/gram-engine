@@ -142,6 +142,7 @@ endfunction()
 add_library(GramRenderer STATIC
     src/Gram/Renderer/BenchmarkRecorder.cpp
     src/Gram/Renderer/VulkanBuffer.cpp
+    src/Gram/Renderer/VulkanAccelerationStructure.cpp
     src/Gram/Renderer/VulkanDevice.cpp
     src/Gram/Renderer/VulkanFrame.cpp
     src/Gram/Renderer/VulkanImage.cpp

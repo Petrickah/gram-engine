@@ -36,7 +36,8 @@ bool VulkanRendererSpecification::AreDeviceExtensionsSupported(const std::vector
             // Enabled when the device is chosen (the ray query ones only with their features: see "ray queries" below).
             const auto named = [&available](const char* name) { return available == name; };
             const bool optional = std::any_of(m_OptionalDeviceExtensions.begin(), m_OptionalDeviceExtensions.end(), named)
-                               || std::any_of(vkRayQueryExtensions.begin(), vkRayQueryExtensions.end(), named);
+                               || std::any_of(vkRayQueryExtensions.begin(), vkRayQueryExtensions.end(), named)
+                               || named(vkRayTracingPipelineExtension);
             if (!requested && optional)
             {
                 GramVulkanListAdded("extension: {} (optional)", available);
@@ -330,6 +331,23 @@ bool VulkanDevice::SupportsRayQuery(const vk::PhysicalDevice& deviceInstance, co
     return acceleration.accelerationStructure && rayQuery.rayQuery && features12.bufferDeviceAddress;
 }
 
+bool VulkanDevice::SupportsRayTracingPipeline(const vk::PhysicalDevice& deviceInstance, const std::vector<std::string>& extensions)
+{
+    if (!SupportsRayQuery(deviceInstance, extensions)) return false;
+    if (std::find(extensions.begin(), extensions.end(), vkRayTracingPipelineExtension) == extensions.end()) return false;
+
+    vk::PhysicalDeviceRayTracingPipelineFeaturesKHR pipeline  {};
+    vk::PhysicalDeviceFeatures2                     features2 { .pNext = &pipeline };
+    deviceInstance.getFeatures2(&features2);
+    return pipeline.rayTracingPipeline;
+}
+
+vk::DeviceAddress VulkanDevice::GetBufferAddress(vk::Buffer buffer) const
+{
+    if (!m_RayQuery || !buffer) return 0;
+    return m_VkDevice.getBufferAddress(vk::BufferDeviceAddressInfo { .buffer = buffer });
+}
+
 bool VulkanDevice::FindQueueFamilies(const VulkanRendererSpecification* /*rendererSpec*/, const vk::PhysicalDevice &deviceInstance, QueueFamilyIndices& indices, bool showDebug)
 {
     indices = {};
@@ -450,11 +468,20 @@ bool VulkanDevice::CreateLogicalDevice(const VulkanRendererSpecification* render
     if (m_RayQuery) deviceExtensions.insert(deviceExtensions.end(), vkRayQueryExtensions.begin(), vkRayQueryExtensions.end());
     if (rendererSpec->m_DisplayDebug) GramVulkanInfo("ray queries: {}", m_RayQuery ? "enabled" : "not supported by this device");
 
+    // The ray tracing pipeline on top of them (Task 5.5's second step).
+    m_RayTracingPipeline = m_RayQuery && SupportsRayTracingPipeline(m_VkPhysicalDevice, m_DeviceExtensions);
+    if (m_RayTracingPipeline) deviceExtensions.push_back(vkRayTracingPipelineExtension);
+    if (rendererSpec->m_DisplayDebug) GramVulkanInfo("ray tracing pipeline: {}", m_RayTracingPipeline ? "enabled" : "not supported by this device");
+
 #ifdef GRAM_GEOMETRY_SHADERS
     m_DeviceFeatures.geometryShader = VK_TRUE;
 #endif
 
+    vk::PhysicalDeviceRayTracingPipelineFeaturesKHR pipelineFeatures {
+        .rayTracingPipeline = vk::True
+    };
     vk::PhysicalDeviceRayQueryFeaturesKHR rayQueryFeatures {
+        .pNext    = m_RayTracingPipeline ? static_cast<void*>(&pipelineFeatures) : nullptr,
         .rayQuery = vk::True
     };
     vk::PhysicalDeviceAccelerationStructureFeaturesKHR accelerationFeatures {
@@ -489,6 +516,35 @@ bool VulkanDevice::CreateLogicalDevice(const VulkanRendererSpecification* render
     GramVulkanCheck(m_VkPhysicalDevice.createDevice(&deviceCreateInfo, nullptr, &m_VkDevice), "failed to create logical device");
 
     m_EnabledExtensions.assign(deviceExtensions.begin(), deviceExtensions.end());
+
+    // The extension functions, looked up on this device (GetDispatch).
+    m_Dispatch.init(static_cast<VkInstance>(m_VkInstance), vkGetInstanceProcAddr, static_cast<VkDevice>(m_VkDevice), vkGetDeviceProcAddr);
+
+    // What building acceleration structures and a shader binding table must respect.
+    m_RayTracingProperties = {};
+    if (m_RayQuery)
+    {
+        vk::PhysicalDeviceRayTracingPipelinePropertiesKHR    pipeline     {};
+        vk::PhysicalDeviceAccelerationStructurePropertiesKHR acceleration { .pNext = m_RayTracingPipeline ? static_cast<void*>(&pipeline) : nullptr };
+        vk::PhysicalDeviceProperties2                        properties   { .pNext = &acceleration };
+        m_VkPhysicalDevice.getProperties2(&properties);
+        m_RayTracingProperties = {
+            .ShaderGroupHandleSize      = pipeline.shaderGroupHandleSize,
+            .ShaderGroupHandleAlignment = pipeline.shaderGroupHandleAlignment,
+            .ShaderGroupBaseAlignment   = pipeline.shaderGroupBaseAlignment,
+            .MaxRayRecursionDepth       = pipeline.maxRayRecursionDepth,
+            .ScratchOffsetAlignment     = acceleration.minAccelerationStructureScratchOffsetAlignment,
+            .MaxPrimitiveCount          = acceleration.maxPrimitiveCount,
+            .MaxInstanceCount           = acceleration.maxInstanceCount,
+        };
+        if (rendererSpec->m_DisplayDebug)
+        {
+            const RayTracingProperties& p = m_RayTracingProperties;
+            GramVulkanInfo("ray tracing: handle {} B (alignment {}), region alignment {}, recursion {}, scratch alignment {}, primitives {}, instances {}",
+                           p.ShaderGroupHandleSize, p.ShaderGroupHandleAlignment, p.ShaderGroupBaseAlignment, p.MaxRayRecursionDepth,
+                           p.ScratchOffsetAlignment, p.MaxPrimitiveCount, p.MaxInstanceCount);
+        }
+    }
     return true;
 }
 

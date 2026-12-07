@@ -31,6 +31,8 @@ inline constexpr std::array<const char*, 3> vkRayQueryExtensions = {
     "VK_KHR_ray_query",
     "VK_KHR_deferred_host_operations",   // required by VK_KHR_acceleration_structure
 };
+// The ray tracing pipeline (raygen, miss, hit shaders and a shader binding table), on top of vkRayQueryExtensions.
+inline constexpr const char* vkRayTracingPipelineExtension = "VK_KHR_ray_tracing_pipeline";
 
 // The max number of frames that can be rendered at a time;
 // One active render while the other is presented on the screen.
@@ -39,6 +41,13 @@ inline constexpr uint32_t vkMaxFramesInFlight = 2;
 // ImGui's backend (1.92.9b docking) transitions secondary-viewport swapchain
 // images without acquiring them first; not ours to fix.
 inline constexpr const char* vkNonAcquiredSwapchainImageUsed = "UNASSIGNED-non-acquired-swapchain-image-used";
+
+// ImGui's backend (1.93.0 docking, imgui_impl_vulkan.cpp's FrameRender/FramePresent) gives a secondary viewport's
+// swapchain one render-complete semaphore per frame (SemaphoreIndex, ImageCount + 1 of them), not per image, so
+// the layer sees one signalled again while a present may still hold it, as soon as a panel leaves the main window.
+// Our own swapchain has one per image (VulkanFrame's finished semaphores), which is the fix the layer suggests;
+// ImGui's would need a patched port. Not ours to fix either.
+inline constexpr const char* vkSwapchainSemaphoreReused = "VUID-vkQueueSubmit-pSignalSemaphores-00067";
 
 struct VulkanRendererSpecification
 {

@@ -46,9 +46,34 @@ public:
     std::array<uint8_t, VK_UUID_SIZE> GetDeviceUUID() const;
     // Acceleration structures and ray queries enabled on the logical device (vkRayQueryExtensions and their features).
     bool HasRayQuery() const { return m_RayQuery; }
+    // The ray tracing pipeline (vkRayTracingPipelineExtension) enabled too: only with ray queries (Task 5.5).
+    bool HasRayTracingPipeline() const { return m_RayTracingPipeline; }
 
     // Whether a physical device offers vkRayQueryExtensions and supports their features.
     static bool SupportsRayQuery(const vk::PhysicalDevice& deviceInstance, const std::vector<std::string>& extensions);
+    // Whether it also offers vkRayTracingPipelineExtension with its rayTracingPipeline feature.
+    static bool SupportsRayTracingPipeline(const vk::PhysicalDevice& deviceInstance, const std::vector<std::string>& extensions);
+
+    // What building acceleration structures and a shader binding table must respect, read once the device is made;
+    // all 0 without ray queries (the pipeline's without the ray tracing pipeline).
+    struct RayTracingProperties
+    {
+        uint32_t       ShaderGroupHandleSize       = 0;   // bytes of one group's handle in the shader binding table
+        uint32_t       ShaderGroupHandleAlignment  = 0;   // a record's stride is a multiple of this
+        uint32_t       ShaderGroupBaseAlignment    = 0;   // each region (raygen, miss, hit) starts at a multiple of this
+        uint32_t       MaxRayRecursionDepth        = 0;
+        vk::DeviceSize ScratchOffsetAlignment      = 0;   // minAccelerationStructureScratchOffsetAlignment
+        uint64_t       MaxPrimitiveCount           = 0;   // per geometry of a BLAS
+        uint64_t       MaxInstanceCount            = 0;   // per TLAS
+    };
+    const RayTracingProperties& GetRayTracingProperties() const { return m_RayTracingProperties; }
+
+    // The extension functions (vkCreateAccelerationStructureKHR, vkCmdTraceRaysKHR & co.): the Vulkan loader exports
+    // only the core ones, so vulkan.hpp's static dispatch can't reach them. Pass it as the last argument of those
+    // calls: `device.createAccelerationStructureKHR(info, nullptr, dispatch)`. Ready once the device is made.
+    const vk::detail::DispatchLoaderDynamic& GetDispatch() const { return m_Dispatch; }
+    // A buffer's GPU address (bufferDeviceAddress: only with ray queries; the buffer made with eShaderDeviceAddress).
+    vk::DeviceAddress GetBufferAddress(vk::Buffer buffer) const;
 
     VkDevice GetLogicalDevice() const  { return static_cast<VkDevice>(m_VkDevice); }
     VkPhysicalDevice GetPhysicalDevice() const { return static_cast<VkPhysicalDevice>(m_VkPhysicalDevice); }
@@ -76,6 +101,9 @@ private:
     float    m_TimestampPeriod    = 0.0f;
     uint32_t m_TimestampValidBits = 0;
     bool     m_RayQuery           = false;
+    bool     m_RayTracingPipeline = false;
+    RayTracingProperties              m_RayTracingProperties;
+    vk::detail::DispatchLoaderDynamic m_Dispatch;
 };
 
 GRAM_NAMESPACE_END

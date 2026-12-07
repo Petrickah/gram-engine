@@ -79,6 +79,31 @@ struct StaticStorageBuffer
     static constexpr bool                 Staged = true;
 };
 
+// Hardware ray tracing (Task 5.5; only on a device with ray queries, VulkanDevice::HasRayQuery). Every buffer below
+// is reached by its GPU address (GetDeviceAddress), not through a descriptor.
+//
+// What a BLAS is built from: vertices, indices, AABBs, or a TLAS's instances (vk::AccelerationStructureInstanceKHR),
+// written once, device-local. Also a storage buffer, so a shader can read the same vertices.
+template<typename T>
+struct AccelerationStructureInput
+{
+    using Type = T;
+    static constexpr vk::BufferUsageFlags Usage  = vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR
+                                                 | vk::BufferUsageFlagBits::eShaderDeviceAddress
+                                                 | vk::BufferUsageFlagBits::eStorageBuffer;
+    static constexpr bool                 Staged = true;
+};
+
+// Untyped, sized at run time (vkGetAccelerationStructureBuildSizesKHR): use Create(device, size, properties, usage).
+inline constexpr vk::BufferUsageFlags vkAccelerationStructureStorageUsage = vk::BufferUsageFlagBits::eAccelerationStructureStorageKHR
+                                                                          | vk::BufferUsageFlagBits::eShaderDeviceAddress;
+// A build's scratch memory: its address aligned to VulkanDevice::GetRayTracingProperties().ScratchOffsetAlignment.
+inline constexpr vk::BufferUsageFlags vkScratchBufferUsage = vk::BufferUsageFlagBits::eStorageBuffer
+                                                           | vk::BufferUsageFlagBits::eShaderDeviceAddress;
+// A shader binding table, written from the host (the group handles): host-visible.
+inline constexpr vk::BufferUsageFlags vkShaderBindingTableUsage = vk::BufferUsageFlagBits::eShaderBindingTableKHR
+                                                                | vk::BufferUsageFlagBits::eShaderDeviceAddress;
+
 class VulkanBuffer : public MoveObject
 {
 public:
@@ -225,6 +250,8 @@ public:
     inline       vk::DeviceSize GetSize() const { return  m_Size;   }
     // The memory's size, which may be larger than the buffer's (alignment): what an importer of the memory is given.
     inline       vk::DeviceSize GetAllocationSize() const { return m_AllocationSize; }
+    // The buffer's GPU address: made with eShaderDeviceAddress (the ray tracing usages above), else 0.
+    vk::DeviceAddress GetDeviceAddress() const;
 
     inline void Send(vk::CommandBuffer cmd, std::function<void(vk::CommandBuffer, VulkanBuffer& buffer)> callback)
     {
