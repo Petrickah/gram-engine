@@ -32,8 +32,9 @@ public:
     std::shared_ptr<Gram::VulkanRenderTarget>& GetOutput() { return m_TargetOutput; }
 
     // Called once per frame while the pass is disabled, in place of the fill function (which isn't): what a
-    // frame's bookkeeping must still do then (the accumulation's sample count, a capture waiting on it).
-    void SetOnBypass(std::function<void()> onBypass) { m_OnBypass = std::move(onBypass); }
+    // frame's bookkeeping must still do then (the accumulation's sample count, a capture waiting on it). Returns
+    // false when another pass writes the output this frame (Temporal, in Accumulate's place): no copy, then.
+    void SetOnBypass(std::function<bool()> onBypass) { m_OnBypass = std::move(onBypass); }
 
     // An intermediate pass: owns its output, which follows the size of the first input. `extraUsage`: what else
     // the output is for (eStorage: another pass writes it too, Accumulate's and the temporal pass's, Task 5.6).
@@ -109,7 +110,7 @@ protected:
     bool Bypass(vk::CommandBuffer cmd, Gram::VulkanPass::Context ctx) override
     {
         if (!OnPrepare(ctx)) return false;   // an output of our own still follows its size
-        if (m_OnBypass) m_OnBypass();
+        if (m_OnBypass && !m_OnBypass()) { m_Bypassed = true; return true; }
 
         Gram::VulkanImage& output = m_TargetOutput->GetImage();
         m_TargetInputs[0]->GetImage().Blit(cmd, output.GetState());
@@ -156,7 +157,7 @@ protected:
 
 private:
     FillFunction          m_Fill;
-    std::function<void()> m_OnBypass;
+    std::function<bool()> m_OnBypass;
 
     std::shared_ptr<Gram::VulkanRenderTarget>              m_TargetOutput;
     std::vector<std::shared_ptr<Gram::VulkanRenderTarget>> m_TargetInputs;

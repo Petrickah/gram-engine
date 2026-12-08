@@ -341,22 +341,45 @@ private:
         }, vk::ImageUsageFlagBits::eStorage);   // the temporal pass writes the same output (below)
 
         // The temporal accumulation (Task 5.6, docs/wave-5-temporal-reprojection.md): into Accumulate's output, so
-        // the passes after them read whichever ran. Off until it's written (steps 2-3): enabled in the Profiler panel,
-        // with Accumulate disabled there. Step 4 makes them a choice.
+        // the passes after them read whichever ran. One of the two runs (UseTemporal: the Debug/Accumulation panel,
+        // GRAM_ACCUMULATION=accumulate|temporal); the temporal one by default on the pipeline path, the only one
+        // writing motion vectors.
         const Gram::VulkanShader temporal = Gram::VulkanShader::Compute(spec.m_Workspace, TemporalParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
         auto& temporalPass = m_VulkanRenderer->AddPass<TemporalPass>(device, temporal, scene.GetOutputColor(), scene.GetOutputMotion(), scene.GetOutputDepth(), accumulatePass.GetOutput(),
             [this, &scene](bool historyRecreated)
             {
+                // The history's length, as the shader counts it where nothing was rejected: one more frame each time,
+                // capped while anything moves. Times the samples per frame, it's what a capture or a recording
+                // waits for (with Accumulate's count, disabled, it stayed at one frame's and a capture never ended).
+                // When the motion stops, the history starts over, as Accumulate does at every change: what it kept of
+                // the motion (the trails, the blur of its resampling) would otherwise stay, its weight shrinking only
+                // as 1/n, still a tenth after 300 frames. The still image then converges from clean frames.
+                const bool moving  = scene.HasChanged();
+                const bool stopped = std::exchange(m_Temporal.WasMoving, moving) && !moving;
+                const bool reset   = historyRecreated || std::exchange(m_Temporal.Restart, false) || stopped;
+                const uint64_t kept = reset ? 0 : moving ? std::min<uint64_t>(m_Temporal.Frames, m_Temporal.MaxHistory) : m_Temporal.Frames;
+                m_Temporal.Frames    = kept + 1;
+                m_AccumulatedSamples = m_Temporal.Frames * scene.GetSamplesPerFrame();
+                UpdateCapture();
+
                 return TemporalParams {
-                    .Reset          = historyRecreated ? 1u : 0u,
-                    .Moving         = scene.HasChanged() ? 1u : 0u,
+                    .Reset          = reset  ? 1u : 0u,
+                    .Moving         = moving ? 1u : 0u,
                     .MaxHistory     = m_Temporal.MaxHistory,
                     .DepthTolerance = m_Temporal.DepthTolerance,
                 };
             });
-        temporalPass.SetEnabled(false);
+        m_AccumulatePass = &accumulatePass;
+        m_TemporalPass   = &temporalPass;
+        m_RayTracingScene = &scene;
+        const char* accumulation = std::getenv("GRAM_ACCUMULATION");
+        if (accumulation && std::string_view(accumulation) != "temporal" && std::string_view(accumulation) != "accumulate")
+            GramWarning("GRAM_ACCUMULATION: {} is neither accumulate nor temporal", accumulation);
+        UseTemporal(accumulation ? std::string_view(accumulation) == "temporal" : scene.GetPathKey() == "pipeline");
         // The count is decided in the ray tracer's Fill, before either pass records: the shader averages the albedo and
         // normal outputs over the same frames as Accumulate does the color (the denoiser's guides, as clean as it).
+        // With the temporal pass, Accumulate is disabled, so the guides are each frame's own: the first hit's albedo
+        // and normal are nearly noise-free at one sample, and averaging them would need their own reprojected history.
         scene.SetAccumulation([this, &accumulatePass](bool restart) -> uint32_t
         {
             if (!accumulatePass.IsEnabled())
@@ -374,10 +397,13 @@ private:
         // For the benchmark: a recording restarts the accumulation and can run until a sample count.
         // Accumulate disabled (the Profiler panel): every image is one frame's samples, no more, and a capture
         // waiting on a sample count still gets there.
-        accumulatePass.SetOnBypass([this, &scene]
+        // With the temporal pass in its place, that one counts, and writes the output: no copy into it.
+        accumulatePass.SetOnBypass([this, &scene, &temporalPass]
         {
+            if (temporalPass.IsEnabled()) return false;
             m_AccumulatedSamples = scene.GetSamplesPerFrame();
             UpdateCapture();
+            return true;
         });
         m_VulkanRenderer->SetAccumulation({ .Restart = [this] { RestartAccumulation(); }, .Samples = [this] { return m_AccumulatedSamples; } });
 
@@ -433,6 +459,7 @@ private:
         {
             settings.push_back({ "scene", std::string(m_Scene.Name) });
             scene.AppendBenchmarkSettings(settings);
+            settings.push_back({ "accumulation", DescribeAccumulation() });
             denoisePass.AppendBenchmarkSettings(settings);
         });
 #else
@@ -440,6 +467,7 @@ private:
         {
             settings.push_back({ "scene", std::string(m_Scene.Name) });
             scene.AppendBenchmarkSettings(settings);
+            settings.push_back({ "accumulation", DescribeAccumulation() });
             settings.push_back({ "denoiser", "none (OpenImageDenoise not linked)" });
         });
 #endif // #ifdef GRAM_OIDN_ENABLED
@@ -522,7 +550,7 @@ private:
 
         // GRAM_DISABLE_PASSES="Denoise,DepthOfField": the Profiler panel's checkboxes without the editor, so a
         // GRAM_CAPTURE pair can differ in one pass only. The .json's disabled_passes says which were off.
-        // GRAM_ENABLE_PASSES="Temporal": the other way, for a pass off by default.
+        // GRAM_ENABLE_PASSES="…": the other way, for a pass off by default. (Accumulate or Temporal: GRAM_ACCUMULATION.)
         for (const auto [variable, enabled] : { std::pair { "GRAM_DISABLE_PASSES", false }, std::pair { "GRAM_ENABLE_PASSES", true } })
         {
             const char* names = std::getenv(variable);
@@ -547,12 +575,39 @@ private:
     Gram::ObjectID   m_GreetingEntity    = {};
     AccumulateParams m_Accumulation      = {};   // FrameCount = the next frame's place in the average; Reset = start over at it
 
-    // The temporal pass's settings (Task 5.6): a panel for them comes with step 4.
+    // The temporal pass's settings (Task 5.6), the Debug/Accumulation panel's, and its count.
     struct TemporalSettings
     {
         uint32_t MaxHistory     = 32;      // frames kept while anything moves
         float    DepthTolerance = 0.05f;   // 5% of the depth: farther, last frame's point is something else
+        uint64_t Frames         = 0;       // the history's length where nothing was rejected (the shader's n + 1)
+        bool     Restart        = false;   // RestartAccumulation: the next frame starts the history over
+        bool     WasMoving      = false;   // last frame's Moving: its end starts the history over too
     } m_Temporal;
+
+#ifdef GRAM_VULKAN_RENDERER
+    // Which pass accumulates (Task 5.6): Accumulate or Temporal, both writing the same image; the other is disabled.
+    Gram::VulkanPass*      m_AccumulatePass  = nullptr;
+    Gram::VulkanPass*      m_TemporalPass    = nullptr;
+    const RayTracingScene* m_RayTracingScene = nullptr;
+
+    void UseTemporal(bool temporal)
+    {
+        if (!m_AccumulatePass || !m_TemporalPass) return;
+        m_AccumulatePass->SetEnabled(!temporal);
+        m_TemporalPass  ->SetEnabled(temporal);
+        RestartAccumulation();
+    }
+    bool UsesTemporal() const { return m_TemporalPass && m_TemporalPass->IsEnabled(); }
+
+    // The benchmark setting `accumulation`: what ran (the Profiler panel can still turn both off).
+    std::string DescribeAccumulation() const
+    {
+        if (UsesTemporal()) return std::format("temporal, max history {}, depth tolerance {:.0f}%", m_Temporal.MaxHistory, m_Temporal.DepthTolerance * 100.0f);
+        if (m_AccumulatePass && m_AccumulatePass->IsEnabled()) return "accumulate";
+        return "none";
+    }
+#endif // #ifdef GRAM_VULKAN_RENDERER
     uint32_t         m_AccumulationFrame = 0;    // this frame's, for Accumulate and the ray tracer's albedo and normal
 
     // A capture waiting for the accumulation to reach its samples per pixel: Take Picture with a sample count, or
@@ -607,6 +662,7 @@ private:
     void RestartAccumulation()
     {
         m_Accumulation.Reset = true;
+        m_Temporal.Restart   = true;
         m_AccumulatedSamples = 0;
     }
 
@@ -785,6 +841,32 @@ private:
         }
     }
 
+#ifdef GRAM_VULKAN_RENDERER
+    // Task 5.6: which pass averages the frames, and the temporal one's settings.
+    void DrawAccumulationUI()
+    {
+        bool temporal = UsesTemporal();
+        if (ImGui::RadioButton("Accumulate", !temporal)) UseTemporal(false);
+        ImGui::SetItemTooltip("The running average of every frame since the scene last changed: restarts on any motion");
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Temporal", temporal)) UseTemporal(true);
+        ImGui::SetItemTooltip("The history kept through motion: reprojected through the motion vectors, dropped at disocclusions");
+
+        if (m_RayTracingScene && m_RayTracingScene->GetPathKey() != "pipeline")
+            ImGui::TextDisabled("Only the pipeline path writes motion vectors:\nhere the temporal pass keeps one frame.");
+
+        ImGui::BeginDisabled(!temporal);
+        int maxHistory = static_cast<int>(m_Temporal.MaxHistory);
+        if (ImGui::SliderInt("Max history", &maxHistory, 1, 256, "%d frames", ImGuiSliderFlags_Logarithmic)) m_Temporal.MaxHistory = static_cast<uint32_t>(maxHistory);
+        ImGui::SetItemTooltip("While anything moves: longer is less noisy, shorter leaves shorter trails");
+        float tolerance = m_Temporal.DepthTolerance * 100.0f;
+        if (ImGui::SliderFloat("Depth tolerance", &tolerance, 0.5f, 50.0f, "%.1f%%", ImGuiSliderFlags_Logarithmic)) m_Temporal.DepthTolerance = tolerance / 100.0f;
+        ImGui::SetItemTooltip("How far last frame's point may be from this one's, relative to its depth, and still be the same point");
+        ImGui::Text("History: %llu frames, %llu samples", static_cast<unsigned long long>(m_Temporal.Frames), static_cast<unsigned long long>(m_AccumulatedSamples));
+        ImGui::EndDisabled();
+    }
+#endif // #ifdef GRAM_VULKAN_RENDERER
+
     void RegisterPanels()
     {
         // The scene target: the editor's Viewport (Debug only) shows what the passes render into it.
@@ -792,6 +874,7 @@ private:
         // The game's own panels: in Debug next to the engine's, in Release the only ones, to test the game with.
         m_Editor->AddPanel("Debug/Greeting", [this] { DrawGameUI(); });
         m_Editor->AddPanel("Debug/Display",  [this] { DrawDisplayUI(); });
+        GramVulkanOnly(m_Editor->AddPanel("Debug/Accumulation", [this] { DrawAccumulationUI(); }));
         GramEditorOnly(m_Editor->GetInspector().Select(m_GreetingEntity));
     }
 

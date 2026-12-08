@@ -20,13 +20,29 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const float2 prevPixel = float2(id.xy) + 0.5f - motion.xy;
     const float2 uv        = prevPixel / float2(width, height);
 
-    const float4 history      = History     .SampleLevel(HistorySampler,      uv, 0);
-    const float  historyDepth = HistoryDepth.SampleLevel(HistoryDepthSampler, uv, 0).r;
+    // The 4 history pixels around prevPixel, each kept only if it's the same surface (its depth), weighted bilinearly.
+    const float2 pos  = prevPixel - 0.5f;      // pixel centres at whole numbers
+    const int2   base = int2(floor(pos));
+    const float2 f    = pos - float2(base);    // how far towards the right and lower neighbours
 
-    const bool wasInCameraFront   = motion.w > 0.5f;
-    const bool wasInImageFrame    = all(uv >= 0.0f) && all(uv <= 1.0f);
-    const bool wasThisActualPoint = abs(historyDepth - depth) <= Params.DepthTolerance * depth;
-    const bool valid = wasInCameraFront && wasInImageFrame && wasThisActualPoint;
+    float4 history = 0.0f;
+    float  weights = 0.0f;
+    for (int i = 0; i < 4; i++)
+    {
+        const int2 offset = int2(i & 1, i >> 1);   // (0,0) (1,0) (0,1) (1,1)
+        const int2 p      = base + offset;
+        if (any(p < 0) || p.x >= int(width) || p.y >= int(height)) continue;   // outside the image
+
+        const float historyDepth = HistoryDepth.Load(int3(p, 0)).r;
+        if (abs(historyDepth - depth) > Params.DepthTolerance * depth) continue;   // another surface
+
+        const float w = (offset.x == 1 ? f.x : 1.0f - f.x) * (offset.y == 1 ? f.y : 1.0f - f.y);
+        history += History.Load(int3(p, 0)) * w;
+        weights += w;
+    }
+
+    const bool valid = motion.w > 0.5f && weights > 0.01f;
+    if (valid) history /= weights;   // the kept neighbours' average: their weights summed to less than 1
 
     float n = valid ? history.a : 0.0f;                             // Not Moving; n grows to infinity and the mean converges to a finite value.
     if (Params.Moving != 0) n = min(n, float(Params.MaxHistory));   // Something Moves; n is capped at Params.MaxHistory, the history holds a finite number of frames.

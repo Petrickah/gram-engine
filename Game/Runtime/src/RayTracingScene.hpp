@@ -91,6 +91,8 @@ public:
     // their software trees are built when it's first chosen; the hardware paths only need the BLASes and the TLAS.
     void AddPath(std::string key, std::string label, std::function<void(bool selected)> select, std::function<std::string()> describe, bool softwareMeshes = false);
     bool SelectPath(std::string_view key);   // by key ("compute", "ray-query", "pipeline"); false: no such path
+    // The chosen path's key, empty before SelectPath. Only "pipeline" writes the motion output (Task 5.6).
+    std::string_view GetPathKey() const { return m_PathIndex < m_Paths.size() ? std::string_view(m_Paths[m_PathIndex].Key) : std::string_view(); }
     void RestartAccumulation() { m_SceneChanged = true; }
 
 #ifdef GRAM_IMGUI_ENABLED

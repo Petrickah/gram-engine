@@ -784,5 +784,18 @@ bool PrimaryHit(in PassParams cam, uint2 pixel, uint2 size, out Ray ray, out Hit
     ray.Origin    = cam.Position;
     ray.Direction = normalize(cam.Forward + ndc.x * cam.Aspect * cam.TanHalfFovY * cam.Right
                                           + ndc.y *              cam.TanHalfFovY * cam.Up);
-    return HitScene(ray, 0.01f, 3.402823466e+38f, false, hit);
+    
+    float tmin = 0.01f;
+    for (uint layer = 0; layer < 4; layer++)   // a pane has two faces; 4 is plenty
+    {
+        if (!HitScene(ray, tmin, 3.402823466e+38f, false, hit)) return false;   // the sky behind it
+
+        const MaterialData mat = Materials[hit.MaterialIndex];
+        const bool seeThrough = (mat.Transmission > 0.0f && mat.Roughness < 0.1f) || mat.Transparency > 0.5f;
+        if (!seeThrough) return true;
+
+        tmin = hit.Distance + 1e-3f;   // the same ray, past this surface
+    }
+    
+    return true;
 }
