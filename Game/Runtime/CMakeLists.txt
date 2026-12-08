@@ -20,7 +20,7 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../GramEngine ${CMAKE_CURRENT_BI
 # rasterizer. OFF since step 8 (2026-12-08), which compared the three paths: turn it ON here to compare them again.
 option(GRAM_COMPUTE_RAY_TRACER "Build the compute ray tracer (software BVH and ray queries)" OFF)
 
-add_executable(Runtime src/main.cpp src/TrianglePass.cpp src/RayTracingScene.cpp src/RayTracingPass.cpp src/SkySun.cpp src/DenoisePass.cpp)
+add_executable(Runtime src/main.cpp src/TrianglePass.cpp src/RayTracingScene.cpp src/RayTracingPass.cpp src/SkySun.cpp src/DenoisePass.cpp src/TemporalPass.cpp)
 if(GRAM_COMPUTE_RAY_TRACER)
     target_sources(Runtime PRIVATE src/RayTracePass.cpp)
     target_compile_definitions(Runtime PRIVATE GRAM_COMPUTE_RAY_TRACER)

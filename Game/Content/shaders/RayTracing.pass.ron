@@ -50,6 +50,12 @@ Pass(
         Field(name: "tlas_root",            ty: U32),    // the software tree over Instances (the compute kernel's walk)
         Field(name: "instance_count",       ty: U32),    // Instances[0, instance_count): one per Mesh entity
         Field(name: "geometry_count",       ty: U32),    // Geometries[0, geometry_count): one per MeshStore object
+        // The camera one frame ago (Task 5.6, the motion vectors): where a point was seen last frame. The same as the
+        // current one on the first frame, or when nothing moved; the FOV and aspect are the current ones.
+        Field(name: "prev_position",        ty: Vec3),
+        Field(name: "prev_right",           ty: Vec3),
+        Field(name: "prev_up",              ty: Vec3),
+        Field(name: "prev_forward",         ty: Vec3),
     ],
     buffers: [
         Buffer(name: "spheres", element: "SphereData", fields: [
@@ -57,6 +63,7 @@ Pass(
             Field(name: "radius",         ty: F32),
             Field(name: "inner_radius",   ty: F32),      // 0 = solid
             Field(name: "material_index", ty: U32),
+            Field(name: "prev_position",  ty: Vec3),     // its centre one frame ago (Task 5.6); = position when it didn't move
         ]),
         Buffer(name: "materials", element: "MaterialData", fields: [
             Field(name: "albedo",       ty: Vec3),
@@ -114,6 +121,7 @@ Pass(
         Buffer(name: "instances", element: "InstanceData", fields: [
             Field(name: "object_to_world", ty: Mat4),  // the Transform's matrix (positions; normals by its inverse transpose)
             Field(name: "world_to_object", ty: Mat4),  // its inverse: a ray into object space
+            Field(name: "prev_object_to_world", ty: Mat4),  // object_to_world one frame ago (Task 5.6); = object_to_world when it didn't move
             Field(name: "geometry",        ty: U32),   // Geometries[geometry]
             Field(name: "material",        ty: U32),   // Materials[material]
         ]),
@@ -129,5 +137,6 @@ Pass(
         Storage(name: "depth",  format: R32f),           // auxiliary; metres along the camera's axis, 1e6 = sky
         Storage(name: "albedo", format: Rgba32f),        // auxiliary; primary hit color, no shading
         Storage(name: "normal", format: Rgba32f),        // auxiliary; primary hit normal
+        Storage(name: "motion", format: Rgba32f),        // Task 5.6: xy = this pixel minus where its point was last frame, in pixels (written by the raygen, step 2)
     ],
 )

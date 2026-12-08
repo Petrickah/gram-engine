@@ -124,6 +124,7 @@ bool HitInstances(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord
                     // row vector times WorldToObject). FrontFace and MaterialIndex stay as TriangleHit set them.
                     temp.Position = RayAt(ray, temp.Distance);
                     temp.Normal   = normalize(mul(temp.Normal, (float3x3)instance.WorldToObject));
+                    temp.Instance = index;
 
                     if (!hitAnything || Replaces(temp, hitRecord))
                     {
@@ -185,6 +186,7 @@ bool HitInstancesInline(in Ray ray, float tmin, float tmax, bool anyHit, out Hit
 
         hitRecord = TriangleHit(hitPrimitive, hitMaterial, ray, hitDistance, hitUV, hitFront);
         hitRecord.Normal = normalize(mul(hitRecord.Normal, (float3x3)instance.WorldToObject));
+        hitRecord.Instance = q.CommittedInstanceID();
         hitAnything = true;
     }
 

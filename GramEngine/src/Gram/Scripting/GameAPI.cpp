@@ -103,7 +103,7 @@ bool GameAPILoader::OnDrawFrame()
     if (m_ReplayState == ReplayState::Building) FinishBuild();   // first: EnterPlaying resets m_LastFrame
 
     const auto now = std::chrono::steady_clock::now();
-    const float deltaTime = std::chrono::duration<float>(now - m_LastFrame).count();
+    const float deltaTime = m_FixedTimeStep.value_or(std::chrono::duration<float>(now - m_LastFrame).count());
     m_LastFrame = now;
     auto events = std::exchange(m_PendingEvents, {});
 

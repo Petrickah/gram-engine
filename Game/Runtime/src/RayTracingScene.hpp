@@ -105,6 +105,7 @@ public:
     std::shared_ptr<Gram::VulkanRenderTarget>& GetOutputDepth()  { return m_OutputDepth; }
     std::shared_ptr<Gram::VulkanRenderTarget>& GetOutputAlbedo() { return m_OutputAlbedo; }
     std::shared_ptr<Gram::VulkanRenderTarget>& GetOutputNormal() { return m_OutputNormal; }
+    std::shared_ptr<Gram::VulkanRenderTarget>& GetOutputMotion() { return m_OutputMotion; }   // Task 5.6: the motion vectors
     vk::Extent2D GetExtent() const { return m_OutputColor ? m_OutputColor->GetImage().GetExtent() : vk::Extent2D {}; }
 
     // The lens's settings, for the depth of field post-process (the same camera, simulated afterwards).
@@ -127,6 +128,9 @@ public:
     const ToneMappingControls& GetToneMapping() const { return m_ToneMapping; }
     float GetSharpening() const { return m_Quality.Sharpening; }
     uint32_t GetSamplesPerFrame() const { return m_Quality.Samples; }   // what one frame adds to the accumulation
+    // Whether this frame's image starts over: the scene moved or changed, or the outputs were recreated (Task 5.6:
+    // the temporal pass caps its history then). Decided by Record, before the passes after it fill their uniforms.
+    bool HasChanged() const { return m_Changed; }
 
     // Asked once per frame, by Record: this frame's place in the accumulation (0 = its first, or nothing accumulates),
     // given whether the scene itself restarts it (it changed, the outputs were recreated). The ray tracer records
@@ -160,17 +164,29 @@ private:
     std::shared_ptr<Gram::VulkanRenderTarget> m_OutputDepth;
     std::shared_ptr<Gram::VulkanRenderTarget> m_OutputAlbedo;
     std::shared_ptr<Gram::VulkanRenderTarget> m_OutputNormal;
+    std::shared_ptr<Gram::VulkanRenderTarget> m_OutputMotion;
     SkySun                                    m_SkySun;   // before m_Skybox: loading the sky fills it
     Gram::VulkanImage                         m_Skybox;
 
     RayTracingParams        m_Params           = {};             // this frame's uniform, for every pass (CopyParams)
     bool                    m_SceneChanged     = false;
+    bool                    m_Changed          = false;            // this frame's restart, kept for HasChanged
     uint32_t                m_FrameCounter     = 0;
     std::optional<uint64_t> m_OutputGeneration = std::nullopt;   // m_OutputColor's, at the last Record: a new one restarts the accumulation
     AccumulationFunction    m_Accumulation;
     Gram::Transform         m_CameraTransform   = {};
     Gram::Camera            m_Camera            = {};
     CameraControls          m_CameraControls;
+
+    // The camera as the last frame drew it (Task 5.6): the uniform's prev_* fields. None before the first frame.
+    struct CameraVectors
+    {
+        glm::vec3 Position;
+        glm::vec3 Right;
+        glm::vec3 Up;
+        glm::vec3 Forward;
+    };
+    std::optional<CameraVectors> m_LastCamera;
 
     struct Path
     {
@@ -273,6 +289,7 @@ void RayTracingScene::Bind(Pass& pass, Gram::VulkanDevice& device, Bound& bound)
         pass.SetImage(Params::AlbedoBinding, m_OutputAlbedo);
         pass.SetImage(Params::NormalBinding, m_OutputNormal);
         pass.SetImage(Params::DepthBinding,  m_OutputDepth);
+        pass.SetImage(Params::MotionBinding, m_OutputMotion);
     }
 
     // The buffers, again whenever the meshes were packed again (PackGeometries waited for the queue first).

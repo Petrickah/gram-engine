@@ -40,6 +40,7 @@ bool HitInstancesPipeline(in Ray ray, float tmin, float tmax, bool anyHit, out H
 
         hitRecord = TriangleHit(hitPrimitive, hitMaterial, ray, hitDistance, hitUV, hitFront);
         hitRecord.Normal = normalize(mul(hitRecord.Normal, (float3x3)instance.WorldToObject));
+        hitRecord.Instance = payload.Instance;   // Task 5.6: which instance, for where its point was last frame
         hitAnything = true;
     }
 
@@ -73,26 +74,57 @@ bool HitScene(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord hit
     return hit;
 }
 
+float2 PrevCameraProjection(float3 d, uint2 size, out bool valid)
+{
+    float2 ndc = 0.0f;
+    float  z = dot(d, Params.PrevForward);
+    ndc.x = dot(d, Params.PrevRight) / (z * Params.Aspect * Params.TanHalfFovY);
+    ndc.y = dot(d, Params.PrevUp) / (z * Params.TanHalfFovY);
+    ndc.y = -1.0f * ndc.y;
+    valid = z > 0;
+    return (ndc * 0.5f + 0.5f) * float2(size);
+}
+
 [shader("raygeneration")]
 void RayGen()
 {
-    uint2 size  = DispatchRaysDimensions().xy;
-    uint2 pixel = DispatchRaysIndex().xy;
+    const uint2 size  = DispatchRaysDimensions().xy;
+    const uint2 pixel = DispatchRaysIndex().xy;
 
     g_Seed = InitRandom(pixel, size.x, Params.FrameIndex);
 
-    float  depth  = 1e6f;
-    float3 color  = 0.0f;
-    float3 albedo = 0.0f;
-    float3 normal = 0.0f;
+    float  depth       = 1e6f;
+    float3 color       = 0.0f;
+    float3 albedo      = 0.0f;
+    float3 normal      = 0.0f;
+    float2 motion      = 0.0f;
+    bool   valid       = false;
     bool   primaryHits = false;
 
     Ray       primary;
     HitRecord primaryHit;
     if (PrimaryHit(Params, pixel, size, primary, primaryHit))
     {
-        depth  = primaryHit.Distance * dot(primary.Direction, Params.Forward);   // along the camera's axis; 1e6 = sky
+        float3 prevPos = 0.0f;
+        if (primaryHit.Sphere != g_NoObject)
+        {
+            const SphereData sphere = Spheres[primaryHit.Sphere];
+            prevPos = primaryHit.Position - sphere.Position + sphere.PrevPosition;
+        }
+        else
+        {
+            const InstanceData inst  = Instances[primaryHit.Instance];
+            const float3       local = mul(inst.WorldToObject, float4(primaryHit.Position, 1.0f)).xyz;
+            prevPos = mul(inst.PrevObjectToWorld, float4(local, 1.0f)).xyz;
+        }
+
+        motion      = float2(pixel + 0.5f) - PrevCameraProjection(prevPos - Params.PrevPosition, size, valid);
+        depth       = primaryHit.Distance * dot(primary.Direction, Params.Forward);   // along the camera's axis; 1e6 = sky
         primaryHits = true;
+    }
+    else
+    {
+        motion = float2(pixel + 0.5f) - PrevCameraProjection(primary.Direction, size, valid);
     }
 
     // The paths: for the image. RayColor's one call: one copy of it.
@@ -114,6 +146,7 @@ void RayGen()
     Depth [pixel] = depth;
     Albedo[pixel] = float4(albedo, 1.0f);
     Normal[pixel] = float4(normal, 1.0f);
+    Motion[pixel] = float4(motion, 0.0f, valid ? 1.0f : 0.0f);
 
     // The Ray Tracer panel's Mark non-finite samples (Task 5.1b): a NaN or infinite sample in magenta, kept until the
     // accumulation restarts. Alpha 0.5 marks it, for this shader next frame and for Accumulate, which takes it whole
@@ -128,7 +161,7 @@ void RayGen()
         }
     }
 
-    Result[pixel] = float4(color,  1.0f);
+    Result[pixel] = float4(color, 1.0f);
 }
 
 [shader("miss")]

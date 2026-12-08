@@ -69,8 +69,10 @@ RayTracingScene::RayTracingScene(const SkySetup& sky, Gram::VulkanDevice& device
     m_OutputColor  = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32G32B32A32Sfloat, vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc) : nullptr;
     m_OutputAlbedo = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32G32B32A32Sfloat, vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc) : nullptr;
     m_OutputNormal = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32G32B32A32Sfloat, vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc) : nullptr;
-    m_OutputDepth  = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32Sfloat,          vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled) : nullptr;
-    GramCheckVoid(m_OutputColor && m_OutputAlbedo && m_OutputNormal && m_OutputDepth, "the output images were not created; no render target recieved");
+    // The depth also a copy's source: the temporal pass keeps this frame's for the next (Task 5.6).
+    m_OutputDepth  = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32Sfloat,          vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc) : nullptr;
+    m_OutputMotion = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32G32B32A32Sfloat, vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc) : nullptr;
+    GramCheckVoid(m_OutputColor && m_OutputAlbedo && m_OutputNormal && m_OutputDepth && m_OutputMotion, "the output images were not created; no render target recieved");
 
     // The per-frame buffers, host-visible: Upload writes this frame's copy.
     m_SphereBuffers   = Gram::VulkanBuffer::Create<Gram::StorageBuffer<SphereData>>  (device, m_SphereCount);
@@ -97,7 +99,7 @@ static Gram::VulkanBuffer CreateStatic(Gram::VulkanDevice& device, std::span<con
 // the TLAS rebuilt when an instance moved, the outputs at the scene's size, the uniform, and this frame's buffers.
 bool RayTracingScene::Record(vk::CommandBuffer, Gram::VulkanPass::Context ctx)
 {
-    GramCheck(m_OutputColor && m_OutputAlbedo && m_OutputNormal && m_OutputDepth && m_Target, "RayTracingScene: at least one of the images were nullptr");
+    GramCheck(m_OutputColor && m_OutputAlbedo && m_OutputNormal && m_OutputDepth && m_OutputMotion && m_Target, "RayTracingScene: at least one of the images were nullptr");
 
     // The meshes: packed the first time, and again, with their software trees, once a path that walks them is chosen.
     const bool softwareMeshes = m_PathIndex < m_Paths.size() && m_Paths[m_PathIndex].SoftwareMeshes;
@@ -108,7 +110,7 @@ bool RayTracingScene::Record(vk::CommandBuffer, Gram::VulkanPass::Context ctx)
     if (m_TlasDirty && ctx.Device.HasRayQuery()) BuildTlas(ctx.Device);
 
     // Before the ray tracers record: a resize recreates the images, which their base passes see as a new generation.
-    for (const std::shared_ptr<Gram::VulkanRenderTarget>& output : { m_OutputColor, m_OutputAlbedo, m_OutputNormal, m_OutputDepth })
+    for (const std::shared_ptr<Gram::VulkanRenderTarget>& output : { m_OutputColor, m_OutputAlbedo, m_OutputNormal, m_OutputDepth, m_OutputMotion })
     {
         output->RequestExtent(m_Target->GetImage().GetExtent(), m_Quality.RenderScale);
         output->ApplyRequestedExtent();
@@ -487,8 +489,25 @@ bool RayTracingScene::PackScene()
     const bool materialsChanged = differs(materials, m_Materials);
     const bool lightsChanged    = differs(lights,    m_Lights);
     const bool rebuild          = std::exchange(m_RebuildTree, false);   // the Build combo: the spheres' tree and the TLAS, read once
-    m_PackedSpheres    = spheres;
-    m_PackedInstances  = instances;
+
+    // Where each sphere and instance was one frame ago, for the motion vectors (Task 5.6): its own last frame, found
+    // by its place in the World's order, since nothing is reordered yet; a list that grew or shrank has no last frame,
+    // so previous = current. The packed copies keep the prev_* fields zero, so the comparisons above only see motion.
+    const std::vector<SphereData>   lastSpheres   = std::exchange(m_PackedSpheres,   spheres);
+    const std::vector<InstanceData> lastInstances = std::exchange(m_PackedInstances, instances);
+    for (size_t i = 0; i < spheres.size(); i++)
+    {
+        spheres[i].PrevPosition = lastSpheres.size() == spheres.size() ? lastSpheres[i].Position : spheres[i].Position;
+    }
+    for (size_t i = 0; i < instances.size(); i++)
+    {
+        const bool same = lastInstances.size() == instances.size() && lastInstances[i].Geometry == instances[i].Geometry;
+        instances[i].PrevObjectToWorld = same ? lastInstances[i].ObjectToWorld : instances[i].ObjectToWorld;
+    }
+    // Unchanged, the uploaded arrays stay as they are: still holding the last motion, which is over. Nothing moved
+    // since, so previous = current.
+    if (!spheresChanged)   for (SphereData&   s : m_Spheres)   s.PrevPosition      = s.Position;
+    if (!instancesChanged) for (InstanceData& i : m_Instances) i.PrevObjectToWorld = i.ObjectToWorld;
 
     // The forest after the BLASes (built once): the spheres' tree, then the TLAS, the one that changes most often.
     // Rebuilding a tree drops it and everything after it, so a new sphere tree means a new TLAS too.
@@ -607,6 +626,12 @@ void RayTracingScene::UpdateParams()
     const glm::vec3 right   = glm::normalize(glm::cross(forward, glm::vec3(0.0f, 1.0f, 0.0f)));   // lumea are Y în sus
     const glm::vec3 up      = glm::cross(right, forward);
 
+    // The camera as the last frame drew it (Task 5.6), then this one for the next frame. The first frame has none:
+    // it was where it is.
+    const CameraVectors camera { .Position = position, .Right = right, .Up = up, .Forward = forward };
+    const CameraVectors last   = m_LastCamera.value_or(camera);
+    m_LastCamera = camera;
+
     // One unit = 1 m. The focal length a full-frame camera (a 24 mm tall sensor) needs for this FOV, and
     // the lens's radius at this f-stop: N = focal length / aperture diameter, so radius = f / (2N).
     constexpr float sensorHeight = 0.024f;
@@ -618,6 +643,7 @@ void RayTracingScene::UpdateParams()
     // The accumulation starts over with a changed scene or new outputs (a resize, a render scale): their old content is gone.
     const bool     restart           = std::exchange(m_SceneChanged, false) || m_OutputGeneration != m_OutputColor->GetGeneration();
     m_OutputGeneration               = m_OutputColor->GetGeneration();
+    m_Changed                        = restart;
     const uint32_t accumulatedFrames = m_Accumulation ? m_Accumulation(restart) : 0u;
 
     m_Params = RayTracingParams
@@ -651,6 +677,10 @@ void RayTracingScene::UpdateParams()
         .TlasRoot            = m_TlasRoot,
         .InstanceCount       = static_cast<uint32_t>(m_Instances.size()),
         .GeometryCount       = static_cast<uint32_t>(m_Geometries.size()),
+        .PrevPosition        = last.Position,
+        .PrevRight           = last.Right,
+        .PrevUp              = last.Up,
+        .PrevForward         = last.Forward,
     };
 }
 

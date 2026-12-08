@@ -35,15 +35,16 @@ public:
     // frame's bookkeeping must still do then (the accumulation's sample count, a capture waiting on it).
     void SetOnBypass(std::function<void()> onBypass) { m_OnBypass = std::move(onBypass); }
 
-    // An intermediate pass: owns its output, which follows the size of the first input.
-    PostProcessPass(Gram::VulkanDevice& device, const Gram::VulkanShader& shader, std::vector<std::shared_ptr<Gram::VulkanRenderTarget>> inputs, vk::Format format, FillFunction fill)
-        : PostProcessPass(device, shader, inputs, format, inputs.at(0), std::move(fill))
+    // An intermediate pass: owns its output, which follows the size of the first input. `extraUsage`: what else
+    // the output is for (eStorage: another pass writes it too, Accumulate's and the temporal pass's, Task 5.6).
+    PostProcessPass(Gram::VulkanDevice& device, const Gram::VulkanShader& shader, std::vector<std::shared_ptr<Gram::VulkanRenderTarget>> inputs, vk::Format format, FillFunction fill, vk::ImageUsageFlags extraUsage = {})
+        : PostProcessPass(device, shader, inputs, format, inputs.at(0), std::move(fill), extraUsage)
     { }
 
     // An intermediate pass whose output follows another target's size (the scene's, for an upscaler whose
     // input is smaller than the screen).
-    PostProcessPass(Gram::VulkanDevice& device, const Gram::VulkanShader& shader, std::vector<std::shared_ptr<Gram::VulkanRenderTarget>> inputs, vk::Format format, std::shared_ptr<Gram::VulkanRenderTarget> sizeOf, FillFunction fill)
-        : PostProcessPass(device, shader, inputs, std::make_shared<Gram::VulkanRenderTarget>(device, sizeOf->GetImage().GetExtent(), format, vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst), std::move(fill))
+    PostProcessPass(Gram::VulkanDevice& device, const Gram::VulkanShader& shader, std::vector<std::shared_ptr<Gram::VulkanRenderTarget>> inputs, vk::Format format, std::shared_ptr<Gram::VulkanRenderTarget> sizeOf, FillFunction fill, vk::ImageUsageFlags extraUsage = {})
+        : PostProcessPass(device, shader, inputs, std::make_shared<Gram::VulkanRenderTarget>(device, sizeOf->GetImage().GetExtent(), format, vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst | extraUsage), std::move(fill))
     {
         m_SizeOf = std::move(sizeOf);
     }

@@ -59,6 +59,10 @@ public:
     void Stop();    // Playing/Paused → Stopped, the World back to how it was at Play
     ReplayState GetReplayState() const { return m_ReplayState; }
 
+    // Every frame advances the game by `step` seconds instead of the clock's time (nullopt: the clock again), so a
+    // recording of something moving shows the same frames on every run, however fast they're drawn (Task 5.6).
+    void SetFixedTimeStep(std::optional<float> step) { m_FixedTimeStep = step; }
+
 private:
     void CopyOnLoad();
     void Run(RegisteredSystem& system, System::Context& ctx);
@@ -87,6 +91,7 @@ private:
     std::optional<World::Snapshot>        m_Snapshot;                                    // the World at Play, restored by Stop
     std::future<int>                      m_Build;                                       // the running `gram build`, while Building
     double                                m_PlayTime = 0.0;                              // Context::Time: only the time spent Playing
+    std::optional<float>                  m_FixedTimeStep;                               // Context::DeltaTime when set, whatever the clock says
     ReplayState                           m_PreviousReplayState = ReplayState::Stopped;  // where a failed build goes back to
 #ifdef GRAM_EDITOR_ENABLED                
     ReplayState                           m_ReplayState = ReplayState::Stopped;          // the editor starts the game with Play

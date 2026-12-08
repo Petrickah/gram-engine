@@ -34,6 +34,7 @@ bool HitBVH(uint root, in Ray ray, float tmin, float tmax, bool anyHit, out HitR
                 // kept, the dark spot of Task 3.3b.)
                 HitRecord temp;
                 const bool hit = HitSphere(Spheres[Params.LargeCount + index], ray, tmin, reach, temp);
+                temp.Sphere = Params.LargeCount + index;
 
                 if (hit && (!hitAnything || Replaces(temp, hitRecord)))
                 {
@@ -84,6 +85,7 @@ bool HitSpheres(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord h
     {
         if (HitSphere(Spheres[index], ray, tmin, hitClosest, temp))
         {
+            temp.Sphere = index;
             hitAnything = true;
             hitClosest  = temp.Distance;
             hitRecord   = temp;

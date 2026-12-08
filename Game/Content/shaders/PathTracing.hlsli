@@ -22,6 +22,8 @@ struct HitRecord
     float3 Normal;
     bool   FrontFace;
     uint   MaterialIndex;
+    uint   Instance;        // what was hit (Task 5.6, where it was last frame): Instances[Instance], or g_NoObject
+    uint   Sphere;          // ... or Spheres[Sphere], or g_NoObject; at most one of the two is set
 };
 
 static uint g_Seed        = 0;
@@ -32,6 +34,7 @@ static const float g_PI          = 3.14159265359;
 static const float g_Miss        = 3.402823466e+38f;
 static const uint  g_StackSize   = 32;
 static const uint  g_NoRoot      = 0xFFFFFFFF;   // a root in Params for a tree that isn't there (BVHTree::NoRoot)
+static const uint  g_NoObject    = 0xFFFFFFFF;   // HitRecord's Instance or Sphere when it isn't that kind of hit
 static const float g_TieDistance = 1e-4f;   // metres: two hits closer than this are a tie (coplanar faces, objects touching)
 static const float g_Epsilon     = 1e-4f;   // a denominator's floor (products of cosines, densities): no unit, unlike g_TieDistance
 
@@ -367,6 +370,8 @@ bool HitSphere(in SphereData s, in Ray ray, float tmin, float tmax, out HitRecor
     }
 
     if (hit) rec.MaterialIndex = s.MaterialIndex;
+    rec.Instance = g_NoObject;
+    rec.Sphere   = g_NoObject;   // its index is the caller's: HitSpheres and HitBVH set it
     return hit;
 }
 
@@ -403,6 +408,8 @@ HitRecord TriangleHit(uint primitive, uint material, in Ray ray, float distance,
     rec.FrontFace     = frontFace;                         // the flat normal decides the side: inside or outside
     rec.Normal        = frontFace ? smooth : -smooth;      // the smooth one is what Scatter bends light around
     rec.MaterialIndex = material;
+    rec.Instance      = g_NoObject;   // the instance is the caller's: each walk sets it
+    rec.Sphere        = g_NoObject;
     return rec;
 }
 

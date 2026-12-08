@@ -1,0 +1,23 @@
+// The temporal accumulation (Task 5.6, docs/wave-5-temporal-reprojection.md): this frame blended with the history,
+// read where each pixel's point was last frame (the scene's motion vectors). A compute pass: it reads the history at
+// other pixels than the one it writes, so it reads last frame's copy (TemporalPass copies its result there after).
+Pass(
+    name: "Temporal",
+    stage: Compute,
+    uniform: [
+        Field(name: "reset",           ty: U32),   // 1: no usable history (the first frame, a resize, another scene): this frame alone
+        Field(name: "moving",          ty: U32),   // 1: something moved since the last frame, so the history length is capped
+        Field(name: "max_history",     ty: U32),   // that cap, in frames: a longer history is less noisy but trails longer
+        Field(name: "depth_tolerance", ty: F32),   // how far, relative to its depth, last frame's point may be from where this one expects it
+    ],
+    inputs: [
+        Sampled(name: "color"),           // this frame (the ray tracer's result)
+        Sampled(name: "motion"),          // xy: this pixel minus where its point was last frame, in pixels
+        Sampled(name: "depth"),           // this frame's, metres along the camera's axis (1e6 = sky)
+        Sampled(name: "history"),         // last frame's result: rgb, and in alpha the history length in frames
+        Sampled(name: "history_depth"),   // last frame's depth
+    ],
+    outputs: [
+        Storage(name: "result", format: Rgba32f),   // rgb, alpha = the history length: what the denoiser reads
+    ],
+)

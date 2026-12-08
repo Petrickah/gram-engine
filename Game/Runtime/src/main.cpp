@@ -17,6 +17,7 @@
 #include "RayTracingPass.hpp"
 #include "RayTracingScene.hpp"
 #include "DenoisePass.hpp"
+#include "TemporalPass.hpp"
 // #include "TrianglePass.hpp"
 
 #include <array>
@@ -337,7 +338,23 @@ private:
             m_AccumulatedSamples += scene.GetSamplesPerFrame();   // this frame's, averaged in by this pass
             UpdateCapture();
             return AccumulateParams { .FrameCount = m_AccumulationFrame };
-        });
+        }, vk::ImageUsageFlagBits::eStorage);   // the temporal pass writes the same output (below)
+
+        // The temporal accumulation (Task 5.6, docs/wave-5-temporal-reprojection.md): into Accumulate's output, so
+        // the passes after them read whichever ran. Off until it's written (steps 2-3): enabled in the Profiler panel,
+        // with Accumulate disabled there. Step 4 makes them a choice.
+        const Gram::VulkanShader temporal = Gram::VulkanShader::Compute(spec.m_Workspace, TemporalParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
+        auto& temporalPass = m_VulkanRenderer->AddPass<TemporalPass>(device, temporal, scene.GetOutputColor(), scene.GetOutputMotion(), scene.GetOutputDepth(), accumulatePass.GetOutput(),
+            [this, &scene](bool historyRecreated)
+            {
+                return TemporalParams {
+                    .Reset          = historyRecreated ? 1u : 0u,
+                    .Moving         = scene.HasChanged() ? 1u : 0u,
+                    .MaxHistory     = m_Temporal.MaxHistory,
+                    .DepthTolerance = m_Temporal.DepthTolerance,
+                };
+            });
+        temporalPass.SetEnabled(false);
         // The count is decided in the ray tracer's Fill, before either pass records: the shader averages the albedo and
         // normal outputs over the same frames as Accumulate does the color (the denoiser's guides, as clean as it).
         scene.SetAccumulation([this, &accumulatePass](bool restart) -> uint32_t
@@ -397,6 +414,9 @@ private:
                     .Note    = second == std::string::npos ? std::string() : value.substr(second + 1),
                 };
                 m_VulkanRenderer->GetSceneTarget()->SetFixedExtent(vk::Extent2D { 1920, 1080 });
+                // The game at a fixed 60 steps a second (Task 5.6), whatever the frame rate: frame N shows the same
+                // scene on every run, so two recordings of the motion can be compared frame by frame.
+                if (m_GameAPI) m_GameAPI->SetFixedTimeStep(1.0f / 60.0f);
                 GramInfo("GRAM_BENCHMARK: {} s into benchmarks/{}", m_Benchmark->Seconds, m_Benchmark->Folder);
             }
         }
@@ -502,14 +522,17 @@ private:
 
         // GRAM_DISABLE_PASSES="Denoise,DepthOfField": the Profiler panel's checkboxes without the editor, so a
         // GRAM_CAPTURE pair can differ in one pass only. The .json's disabled_passes says which were off.
-        if (const char* disable = std::getenv("GRAM_DISABLE_PASSES"))
+        // GRAM_ENABLE_PASSES="Temporal": the other way, for a pass off by default.
+        for (const auto [variable, enabled] : { std::pair { "GRAM_DISABLE_PASSES", false }, std::pair { "GRAM_ENABLE_PASSES", true } })
         {
-            for (const auto part : std::views::split(std::string_view(disable), ','))
+            const char* names = std::getenv(variable);
+            if (!names) continue;
+            for (const auto part : std::views::split(std::string_view(names), ','))
             {
                 const std::string_view name(part.begin(), part.end());
                 if (name.empty()) continue;
-                if (Gram::VulkanPass* pass = m_VulkanRenderer->FindPass(name)) pass->SetEnabled(false);
-                else GramWarning("GRAM_DISABLE_PASSES: no game pass named {}", name);
+                if (Gram::VulkanPass* pass = m_VulkanRenderer->FindPass(name)) pass->SetEnabled(enabled);
+                else GramWarning("{}: no game pass named {}", variable, name);
             }
         }
 
@@ -523,6 +546,13 @@ private:
     const SceneSetup&     m_Scene = ChooseScene();
     Gram::ObjectID   m_GreetingEntity    = {};
     AccumulateParams m_Accumulation      = {};   // FrameCount = the next frame's place in the average; Reset = start over at it
+
+    // The temporal pass's settings (Task 5.6): a panel for them comes with step 4.
+    struct TemporalSettings
+    {
+        uint32_t MaxHistory     = 32;      // frames kept while anything moves
+        float    DepthTolerance = 0.05f;   // 5% of the depth: farther, last frame's point is something else
+    } m_Temporal;
     uint32_t         m_AccumulationFrame = 0;    // this frame's, for Accumulate and the ray tracer's albedo and normal
 
     // A capture waiting for the accumulation to reach its samples per pixel: Take Picture with a sample count, or
