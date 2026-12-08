@@ -359,14 +359,14 @@ private:
             return m_AccumulationFrame = m_Accumulation.FrameCount++;
         });
         // For the benchmark: a recording restarts the accumulation and can run until a sample count.
-        // Accumulate disabled (the Profiler panel): every image is one frame's samples, no more, and a capture
-        // waiting on a sample count still gets there.
+        // Accumulate disabled (the Profiler panel): every image is one frame's samples, no more; a capture waiting on
+        // a sample count waits that many frames instead (UpdateCapture's `accumulating`).
         // With the temporal pass (after the denoiser), that one counts; the frame is still copied through, for the denoiser.
         accumulatePass.SetOnBypass([this, &scene]
         {
             if (UsesTemporal()) return;
             m_AccumulatedSamples = scene.GetSamplesPerFrame();
-            UpdateCapture();
+            UpdateCapture(false);
         });
         m_VulkanRenderer->SetAccumulation({ .Restart = [this] { RestartAccumulation(); }, .Samples = [this] { return m_AccumulatedSamples; } });
 
@@ -668,7 +668,10 @@ private:
     }
 
     // From the accumulation's callback (or its bypass), once per frame, after this frame's samples are counted.
-    void UpdateCapture()
+    // Without accumulation (`accumulating` false: Accumulate bypassed) every frame holds only its own samples, so the
+    // count never grows: the capture waits as many frames' worth of samples as it asked for (the denoiser's latency
+    // passes meanwhile) and saves an image of one frame's samples, the count its .json reports.
+    void UpdateCapture(bool accumulating = true)
     {
         UpdateBenchmark();
         if (!m_Capture) return;
@@ -679,7 +682,7 @@ private:
             return;
         }
         const auto now = std::chrono::steady_clock::now();
-        if (m_Capture->Frames == 0 || m_AccumulatedSamples <= m_Capture->LastSamples)   // the first frame, or a restart
+        if (m_Capture->Frames == 0 || (accumulating && m_AccumulatedSamples <= m_Capture->LastSamples))   // the first frame, or a restart
         {
             m_Capture->Start  = now;
             m_Capture->Frames = 0;
@@ -687,7 +690,8 @@ private:
         m_Capture->Frames++;
         m_Capture->LastSamples = m_AccumulatedSamples;
 
-        if (m_AccumulatedSamples >= m_Capture->Samples)
+        const uint64_t reached = accumulating ? m_AccumulatedSamples : m_Capture->Frames * m_AccumulatedSamples;
+        if (reached >= m_Capture->Samples)
         {
             m_VulkanRenderer->RequestScreenshot(m_Capture->Path);
             m_Capture->Requested = true;
