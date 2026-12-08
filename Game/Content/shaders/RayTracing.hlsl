@@ -2,19 +2,133 @@
 #include "PathTracing.hlsli"
 #include "Spheres.hlsli"
 
-// The ray tracing pipeline's shaders (Task 5.5 step 6, the user's): raygen with RayColor's loop, a miss for the sky,
-// a closest hit filling the payload, HitScene through TraceRay. Until then, placeholders the build compiles: raygen
-// paints the output magenta, the others do nothing.
-
+// The ray tracing pipeline's shaders (Task 5.5 step 6): raygen with RayColor's loop, a miss for the sky,
+// a closest hit filling the payload, HitScene through TraceRay.
 struct Payload
 {
-    float Distance;
+    float  Distance;
+    uint   Instance;
+    uint   Primitive;
+    float2 Barycentrics;
+    uint   FrontFace;
 };
+
+bool HitInstancesPipeline(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord hitRecord)
+{
+    bool hitAnything = false;
+    hitRecord = (HitRecord)0;
+
+    RayDesc rayDesc;
+    rayDesc.Origin    = ray.Origin;
+    rayDesc.Direction = ray.Direction;
+    rayDesc.TMin      = tmin;
+    rayDesc.TMax      = tmax;
+
+    Payload payload;
+    const uint flags = RAY_FLAG_FORCE_OPAQUE | (anyHit ? RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH : RAY_FLAG_NONE);
+    TraceRay(Scene, flags, 0xFF, 0, 0, 0, rayDesc, payload);
+
+    if (payload.Distance > 0)
+    {
+        const InstanceData instance = Instances [payload .Instance];
+        const GeometryData geometry = Geometries[instance.Geometry];
+        const uint   hitMaterial    = instance.Material;
+        const uint   hitPrimitive   = geometry.FirstPrimitive + payload.Primitive;
+        const float  hitDistance    = payload.Distance;
+        const bool   hitFront       = payload.FrontFace;
+        const float2 hitUV          = payload.Barycentrics;
+
+        hitRecord = TriangleHit(hitPrimitive, hitMaterial, ray, hitDistance, hitUV, hitFront);
+        hitRecord.Normal = normalize(mul(hitRecord.Normal, (float3x3)instance.WorldToObject));
+        hitAnything = true;
+    }
+
+    return hitAnything;
+}
+
+// Everything a ray can hit, closest first: the triangles, then the spheres only closer than the triangle found.
+// anyHit (a shadow ray, which only asks whether anything is in the way): the first hit found, no closer one sought.
+// RayColor's rays, its shadow rays and PrimaryHit's pinhole ray (the depth output, the heat map) go through it.
+//
+// On a GPU every call is inlined, each a copy of both trees' walks, and the registers the hungriest part of the
+// kernel needs are reserved for every thread, whatever runs: fewer threads fit on a core, and a ray tracer, always
+// waiting on memory, has fewer to switch to while it waits. The kernel had seven copies (two RayColor calls, each
+// with two shadow rays) and ran at 120 ms at 1920x1080; with RayColor called once and one shadow ray per diffuse
+// hit, 63 ms (3.4j). Measured, not guessed: a single-walk state machine and one walk for both trees were both
+// slower (the compiler's choices aren't predictable from the source), and keeping the first hit alive through the
+// path cost more than PrimaryHit's own ray.
+bool HitScene(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord hitRecord)
+{
+    bool hit = HitInstancesPipeline(ray, tmin, tmax, anyHit, hitRecord);
+
+    if (hit && anyHit) return true;   // a shadow ray: blocked already
+
+    HitRecord sphereHit;
+    if (HitSpheres(ray, tmin, hit ? hitRecord.Distance : tmax, anyHit, sphereHit))
+    {
+        hit       = true;
+        hitRecord = sphereHit;
+    }
+
+    return hit;
+}
 
 [shader("raygeneration")]
 void RayGen()
 {
-    Result[DispatchRaysIndex().xy] = float4(1.0f, 0.0f, 1.0f, 1.0f);
+    uint2 size  = DispatchRaysDimensions().xy;
+    uint2 pixel = DispatchRaysIndex().xy;
+
+    g_Seed = InitRandom(pixel, size.x, Params.FrameIndex);
+
+    float  depth  = 1e6f;
+    float3 color  = 0.0f;
+    float3 albedo = 0.0f;
+    float3 normal = 0.0f;
+    bool   primaryHits = false;
+
+    Ray       primary;
+    HitRecord primaryHit;
+    if (PrimaryHit(Params, pixel, size, primary, primaryHit))
+    {
+        depth  = primaryHit.Distance * dot(primary.Direction, Params.Forward);   // along the camera's axis; 1e6 = sky
+        primaryHits = true;
+    }
+
+    // The paths: for the image. RayColor's one call: one copy of it.
+    for (uint sampleCount = 0; sampleCount < Params.Samples; sampleCount++)
+    {
+        float3 firstAlbedo, firstNormal;
+        color  += RayColor(CalculateRay(Params, pixel, size), firstAlbedo, firstNormal) * Params.SampleScale;
+        albedo += firstAlbedo * Params.SampleScale;
+        normal += firstNormal * Params.SampleScale;
+    }
+
+    if (Params.AccumulatedFrames > 0)
+    {
+        const float weight = 1.0f / float(Params.AccumulatedFrames + 1);
+        albedo = lerp(Albedo[pixel].rgb, albedo, weight);
+        normal = lerp(Normal[pixel].rgb, normal, weight);
+    }
+
+    Depth [pixel] = depth;
+    Albedo[pixel] = float4(albedo, 1.0f);
+    Normal[pixel] = float4(normal, 1.0f);
+
+    // The Ray Tracer panel's Mark non-finite samples (Task 5.1b): a NaN or infinite sample in magenta, kept until the
+    // accumulation restarts. Alpha 0.5 marks it, for this shader next frame and for Accumulate, which takes it whole
+    // instead of averaging it away (and otherwise drops a non-finite sample).
+    if (Params.MarkNonFinite != 0)
+    {
+        const bool marked = Params.AccumulatedFrames > 0 && Result[pixel].a == 0.5f;
+        if (marked || !all(isfinite(color)))
+        {
+            Result[pixel] = float4(1.0f, 0.0f, 1.0f, 0.5f);
+            return;
+        }
+    }
+
+    Result[pixel] = float4(color,  1.0f);
 }
 
 [shader("miss")]
@@ -26,5 +140,9 @@ void Miss(inout Payload payload)
 [shader("closesthit")]
 void ClosestHit(inout Payload payload, in BuiltInTriangleIntersectionAttributes attributes)
 {
-    payload.Distance = RayTCurrent();
+    payload.Distance     = RayTCurrent();
+    payload.Instance     = InstanceID();
+    payload.Primitive    = PrimitiveIndex();
+    payload.Barycentrics = attributes.barycentrics;
+    payload.FrontFace    = HitKind() == HIT_KIND_TRIANGLE_FRONT_FACE ? 1 : 0;
 }
