@@ -21,7 +21,7 @@ The acceleration structures (a BLAS per geometry, a TLAS over the instances) are
 | 5 | The pass description and build: `stage: RayTracing` in `.pass.ron` with its entry points, an `AccelerationStructure(name)` resource in the generator, `gram_add_hlsl_raytracing_shader` (dxc `-T lib_6_x`, `-fspv-target-env=vulkan1.2`), a `VulkanRayTracingPass<Params>` next to `VulkanShaderPass` | Claude — **done 2026-12-07** (the generic pass extended rather than a new class, below) |
 | 6 | The pipeline: shader groups, the shader binding table, `traceRaysKHR`; the shaders (raygen with `RayColor`'s loop, iterative, recursion depth 1; a small payload: distance, instance, primitive, barycentrics, side; closest hit filling it; a miss for the sky and one for shadow rays, traced with `ACCEPT_FIRST_HIT_AND_END_SEARCH \| SKIP_CLOSEST_HIT_SHADER`) | user — **done 2026-12-08** (6.1–6.3 on 2026-12-07; below) |
 | 7 | The game: the scene's buffers out of `RayTracePass` into one object both passes bind; the same outputs, so Accumulate and Denoise don't change; a combo picks the path; `ray_tracing_path` = `ray tracing pipeline` | Claude — **done 2026-12-07**, before step 6 (below) |
-| 8 | Checks: the same 4096-sample capture on every path (only noise apart), the validation layers quiet, `GRAM_BENCHMARK` on `cornell-box-dragon` on every path | both |
+| 8 | Checks: the same 4096-sample capture on every path (only noise apart), the validation layers quiet, `GRAM_BENCHMARK` on `cornell-box-dragon` on every path | Claude — **done 2026-12-08** (below) |
 
 ## Step 1 (done)
 
@@ -130,3 +130,23 @@ A group is not an entry. A hit group may hold a closest hit together with an any
 - The first image was black but kept the box's shape: `HitRecord hitRecord = TriangleHit(…)` declared a local that hid the `out` parameter, which stayed zeroed. Every triangle hit had no normal and material 0.
 
 The cornell-box-dragon at 64 samples (Debug, RTX 5060 Ti, 1920x1080, Denoise off) looks the same on `pipeline` and `ray-query`, apart from noise. The first timings, one short recording each and so only a first look: the ray tracer's pass took **4.21 ms on the pipeline**, **3.34 ms with ray queries** and 67 ms on the compute kernel's software BVH. The pipeline costs a little more than ray queries without SER: every `TraceRay` goes through the SBT, calls the closest hit as a shader of its own and carries the payload. It should pay off with divergent work (5.5b). The software walk's 20× is what the RT cores, the driver's wide compressed BVH and a traversal outside the shader's registers are worth; it isn't a defect of `BVHTree`.
+
+## Step 8: the three paths compared (done, 2026-12-08)
+
+All runs used Windows, the RTX 5060 Ti (driver 610.88), Release, 1920x1080, 1 sample per frame and Denoise off. Each recording ran 20 s through `GRAM_BENCHMARK` and is kept in `benchmarks/5.5-paths/` next to the Release build. *Still* means `GRAM_PAUSE=1`; *moving* means the game's systems ran (the camera orbits, Suzanne spins, and on random-objects the spheres bob). The mean over the 20 one-second rows:
+
+| scene | path | ray tracer ms, still | frame ms, still | ray tracer ms, moving | frame ms, moving |
+|---|---|---|---|---|---|
+| cornell-box-dragon | pipeline | 5.13 | 7.13 | 4.49 | 8.51 |
+| | ray query | 5.14 | 7.04 | 4.36 | 8.01 |
+| | compute, software BVH | 68.50 | 69.93 | 63.04 | 70.93 |
+| random-objects | pipeline | 3.79 | 6.65 | 3.99 | 8.27 |
+| | ray query | 4.00 | 6.84 | 4.26 | 8.44 |
+| | compute, software BVH | 45.13 | 47.57 | 30.93 | 38.05 |
+
+- **Pipeline and ray queries cost the same**, within a few percent either way. Step 6's first look (4.21 against 3.34 ms) came from one short Debug recording. Without SER, a `TraceRay` through the SBT and a closest hit costs about as much as the inline walk; the pipeline's lead, if any, will come with 5.5b.
+- **The hardware paths are 13–15× faster than the software BVH on the dragon, and 8–11× on random-objects.** Moving adds 1–1.5 ms a frame on the hardware paths, mostly the TLAS rebuild after a `waitIdle` (step 2.4 will move it into the frame's command buffer). One moving pipeline recording had a single 774 ms frame, not seen again.
+- **The captures:** the dragon at 4096 samples on each path (`captures/5.5-paths/`). Pipeline against ray query: a mean difference of 0.015 per 8-bit channel, and 120 channels of 6.2 million more than 16 apart. Either one against compute: 0.083, and about 7 600 channels. The mean brightness is the same to 0.02. The hardware paths trace the same TLAS with the same random numbers, so their images are nearly identical. The software walk finds the same surfaces with other rounding, so its paths diverge sooner. Time to 4096 samples: 25 s pipeline, 28 s ray query, 245 s compute.
+- **Validation:** the Debug build on each path is quiet. The pipeline on a scene without meshes was not: `book` and `furnace` had no TLAS, and the pipeline's shaders trace against `Scene` whatever the scene holds (VUID-vkCmdTraceRaysKHR-None-08114: a descriptor never written). The compute kernel had avoided it by falling back to its software variant. `BuildTlas` now builds an empty TLAS (0 instances, 0.6 KB). Both scenes render on the pipeline and the layers are quiet.
+
+Then, as decided at step 7, **`GRAM_COMPUTE_RAY_TRACER` is OFF** (`Game/Runtime/CMakeLists.txt`; `.vscode/c_cpp_properties.json` no longer defines it). The scene draws through the pipeline, which is also first in `main.cpp`'s default order (`pipeline`, `ray-query`, `compute`). To compare the paths again, turn the option ON. A device without `VK_KHR_ray_tracing_pipeline`, such as the Mac, draws no scene until Wave 6's rasterizer.

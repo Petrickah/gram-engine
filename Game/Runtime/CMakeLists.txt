@@ -17,8 +17,8 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../GramEngine ${CMAKE_CURRENT_BI
 # The compute ray tracer (RayTracePass, RayTracer.hlsl: the software BVH and its ray query variant), the scene's first
 # path since Wave 2. Optional since Task 5.5 step 7: the ray tracing pipeline (RayTracingPass) is the main one, where
 # the device has it; without this option a device with no ray tracing pipeline (the Mac) draws no scene until Wave 6's
-# rasterizer. ON until the pipeline renders and the paths are compared (steps 6 and 8).
-option(GRAM_COMPUTE_RAY_TRACER "Build the compute ray tracer (software BVH and ray queries)" ON)
+# rasterizer. OFF since step 8 (2026-12-08), which compared the three paths: turn it ON here to compare them again.
+option(GRAM_COMPUTE_RAY_TRACER "Build the compute ray tracer (software BVH and ray queries)" OFF)
 
 add_executable(Runtime src/main.cpp src/TrianglePass.cpp src/RayTracingScene.cpp src/RayTracingPass.cpp src/SkySun.cpp src/DenoisePass.cpp)
 if(GRAM_COMPUTE_RAY_TRACER)

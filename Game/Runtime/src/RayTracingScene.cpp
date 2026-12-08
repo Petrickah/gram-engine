@@ -791,13 +791,12 @@ void RayTracingScene::BuildTlas(Gram::VulkanDevice &device)
         });
     }
 
-    // A scene without meshes (book, furnace): no TLAS; the shader must not trace against one (step 3 checks IsValid).
-    if (instancesVector.empty())
-    {
-        m_Tlas          = {};
-        m_TlasInstances = {};
-        return;
-    }
+    // A scene without meshes (book, furnace) still gets a TLAS, an empty one (0 instances, which Vulkan allows): the
+    // pipeline's shaders trace against `Scene` whatever the scene holds, and an unwritten descriptor is invalid
+    // (VUID-vkCmdTraceRaysKHR-None-08114). The count is the real one; the buffer gets one zeroed instance, never read,
+    // only so it isn't empty.
+    const uint32_t instanceCount = static_cast<uint32_t>(instancesVector.size());
+    if (instancesVector.empty()) instancesVector.push_back({});
 
     // 1. The input: the instances, in a device-local buffer the build reads by address.
     m_TlasInstances = Gram::VulkanBuffer::Create<Gram::AccelerationStructureInput<vk::AccelerationStructureInstanceKHR>>(device, instancesVector);
@@ -820,8 +819,7 @@ void RayTracingScene::BuildTlas(Gram::VulkanDevice &device)
         .pGeometries   = &asGeometry
     };
     
-    // 3. The sizes: the count is the instances actually in the buffer.
-    const uint32_t instanceCount = static_cast<uint32_t>(instancesVector.size());
+    // 3. The sizes, for the real count (0 in a scene without meshes).
     const vk::AccelerationStructureBuildSizesInfoKHR sizes = logical.getAccelerationStructureBuildSizesKHR(vk::AccelerationStructureBuildTypeKHR::eDevice, asBuildGeometryInfo, instanceCount, dispatch);
 
     // 4. The structure and the scratch (its own buffer, alive until the build is done: Submit waits for it).

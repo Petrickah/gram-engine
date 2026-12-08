@@ -305,7 +305,7 @@ private:
         GramImGuiOnly(computePass.RegisterPanels(m_Editor));
 #endif // #ifdef GRAM_COMPUTE_RAY_TRACER
 
-        // The ray tracing pipeline, where the device has one (Task 5.5 step 6 makes it draw).
+        // The ray tracing pipeline, where the device has one: the scene's main path since Task 5.5 step 6.
         if (device.HasRayTracingPipeline())
         {
             Gram::VulkanShader library = Gram::VulkanShader::RayTracing(spec.m_Workspace, RayTracingParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()), RayTracingParams::Entries);
@@ -313,8 +313,8 @@ private:
         }
 
         // Which one draws: GRAM_RAY_TRACING_PATH=compute|ray-query|pipeline (the panel's Path without the editor), or
-        // GRAM_RAY_QUERY=0/1 as before; else ray queries where they run, then the forest, then the pipeline.
-        std::vector<std::string> paths { "ray-query", "compute", "pipeline" };
+        // GRAM_RAY_QUERY=0/1 as before; else the pipeline, then (with the compute kernel) ray queries, then the forest.
+        std::vector<std::string> paths { "pipeline", "ray-query", "compute" };
         if (const char* rayQuery = std::getenv("GRAM_RAY_QUERY")) paths.insert(paths.begin(), std::string_view(rayQuery) == "1" ? "ray-query" : "compute");
         if (const char* path = std::getenv("GRAM_RAY_TRACING_PATH")) paths.insert(paths.begin(), path);
         const auto chosen = std::ranges::find_if(paths, [&scene](const std::string& key) { return scene.SelectPath(key); });

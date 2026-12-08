@@ -20,8 +20,7 @@
                 "VULKAN_HPP_NO_EXCEPTIONS",
                 "GRAM_CONFIG_DEBUG",
                 "SPDLOG_COMPILED_LIB",
-                "GRAM_OIDN_ENABLED",
-                "GRAM_COMPUTE_RAY_TRACER"
+                "GRAM_OIDN_ENABLED"
             ],
             "forcedInclude": [
                 "${workspaceFolder}/GramEngine/include/Gram/Application/Common.hpp"
