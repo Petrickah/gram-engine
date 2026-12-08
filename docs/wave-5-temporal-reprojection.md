@@ -105,3 +105,9 @@ The user's check in the editor, still and moving, with the front glass and witho
 - slight motion trails remain on the dragon.
 
 The recordings and captures above are the measured part. Task 5.6 is closed with that. For later, if the trails matter: a sharper history filter (Catmull–Rom), a shorter cap while moving, or a clamp of the history to the denoised frame's neighbourhood (TAA's), which works on a clean image where it didn't on a noisy one.
+
+## The neighbourhood clamp (Task 5.7, 2026-12-08)
+
+The DoD's recordings showed trails at the orbit's full speed, with the denoiser on or off, so they came from this pass, not from the denoiser's latency. Their cause is the edges. An edge pixel's colour is blended (antialiasing, the lens's blur) while its depth is the surface behind, so the depth test keeps the blend, and that surface's motion drags it.
+
+The fix is TAA's: in motion, the history is clamped to the range of the denoised frame's 3x3 neighbourhood (the user's). On a flat wall that range is nearly zero, so an exact clamp let OIDN's frame-to-frame blotches back in. It is widened by `clamp_margin` times the range's top (15% by default, the *Debug/Accumulation* panel's *Clamp margin*). `main.cpp` passes -1, no clamp, when the denoiser is off: a noisy frame's range is its noise. Results in `docs/wave-5-real-time.md`, *The DoD, measured*.

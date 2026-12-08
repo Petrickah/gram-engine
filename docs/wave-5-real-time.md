@@ -28,11 +28,11 @@ Sources: [openimagedenoise.org/documentation.html](https://www.openimagedenoise.
 
 **Open on the Mac:** getting the `MTLBuffer` behind a Vulkan buffer (MoltenVK's `VK_EXT_metal_objects`, unchecked here; KosmicKrisp unknown). Done instead (5.2a, 2026-12-04): the Metal device fed through host memory; it doubles the frame (57 → 118 ms at 1920x1080). What was built, how it works and the numbers: `docs/wave-5-denoiser.md`.
 
-## Definition of done (proposed, to confirm)
+## Definition of done (proposed 2026-12-02, met 2026-12-08)
 
 - **Main target:** a sustained 30 FPS, 1920x1080, 1 sample per pixel per frame, RTX 5060 Ti, Release, `RayQuery` plus the denoiser, over a deterministic sequence in which the Stanford bunny and the camera move around a static Stanford dragon. Measured with `gram benchmark`; captures show whether the denoiser keeps edges and leaves no trails behind.
 - **The comparison:** on the same PC, compute and `RayQuery` with the same settings and the same `GRAM_CAPTURE` captures. Compute is the measured baseline, not assumed to reach 30 FPS.
-- **Mac:** compute plus the denoiser works with motion and is measured, with no threshold.
+- **Mac:** ~~compute plus the denoiser works with motion and is measured, with no threshold.~~ Dropped 2026-12-08 (the user): the Mac has neither ray queries nor a ray tracing pipeline, the compute kernel has been optimized as far as it goes (`docs/wave-3-kernel-performance.md`) and is off since Task 5.5 step 8, and it can't use the temporal pass (it writes no motion vectors). Real time on the Mac is rasterization's, in Wave 6, without a dive into Metal.
 - **Legion Go S:** optional, only if it passes 5.1d.
 - **Caveat:** `GRAM_CAPTURE` proves the paths agree on static images, not stability in motion. Ghosting and flicker need a benchmark with deterministic motion and recorded frames.
 
@@ -86,3 +86,32 @@ Every capture, from `GRAM_CAPTURE` or Take Picture, writes `<image>.json` beside
 
 - The DoD's threshold (30 FPS at 1080p, 1 sample per pixel, on the RTX) is a proposal. OIDN's cost at 1920x1080 on the RTX is unknown until 5.2b measures it: with ~25 ms of compute ray tracing today, the 33 ms budget depends on `RayQuery` saving time.
 - Its devlog: Episode 5.
+
+## The DoD, measured (Task 5.7, 2026-12-08)
+
+The configuration:
+- the RTX 5060 Ti, Release, 1920x1080, 1 sample per pixel per frame;
+- the ray tracing pipeline (`RayQuery`'s successor, Task 5.5), OIDN on CUDA (balanced, async, shared memory), then the temporal pass (Task 5.6) with a 15% clamp margin;
+- `cornell-box-dragon`: the static Stanford dragon, Suzanne spinning in the bunny's place (5.3), the camera orbiting ±30° every 8 s;
+- `GRAM_BENCHMARK` with its fixed 1/60 s step, two 20 s recordings in `benchmarks/5.7-final/dod/` next to the Release build.
+
+| run | RayTracing | Denoise (copies) | Temporal | frame | FPS | slowest 1 s | slowest frame |
+|---|---|---|---|---|---|---|---|
+| 1 | 6.00 ms | 3.97 ms | 2.68 ms | 30.2 ms | 33.1 | 32.5 FPS | 33.6 ms |
+| 2 | 5.72 ms | 3.88 ms | 2.68 ms | 28.9 ms | 34.6 | 33.9 FPS | 31.7 ms |
+
+- **30 FPS sustained: met.** No 1-second interval falls under 32.5 FPS, and the slowest single frame is 33.6 ms.
+- **Where the time goes.** The passes add up to ~16 ms of GPU time; the rest of the ~30 ms frame is the wait for OIDN on CUDA. The denoiser is the ceiling: OIDN's `Fast` quality, a smaller denoised image, or DLSS Ray Reconstruction (5.8) are where more frames would come from.
+- **No trails: met, with the neighbourhood clamp.**
+  - Without it, at the orbit's full speed, the temporal pass left horizontal trails beside the dragon and Suzanne, with the denoiser on or off. The edges' colours are blended (antialiasing, the lens), their depth is the wall's, so the depth test kept their history and the wall's motion dragged it.
+  - Clamping the history to the 3x3 range of the denoised frame (TAA's clamp, the user's) cuts them. An exact min/max range let OIDN's frame-to-frame blotches back in on flat walls, where the range is nearly zero. Widened by 15% of the colour (`clamp_margin`, the *Debug/Accumulation* panel), the blotches settle and a dragged edge, far more than 15% off, still goes.
+  - The clamp is off without a denoiser, where a frame's range is its noise.
+  - Captures at the orbit's full speed: `benchmarks/5.7-final/speed/`.
+- **The comparison on the same PC: met in Task 5.5 step 8.** Still, the pipeline at 5.13 ms against 68.5 for the compute kernel on the dragon, the same image (`docs/wave-5-hardware-ray-tracing.md`).
+- **The Mac:** dropped (above). **The Legion Go S:** not run; it was optional.
+
+A check of the denoiser's latency (the temporal pass's vectors delayed 0 to 3 frames) showed no difference beyond the orbit's run-to-run variation, so the computed 3 frames (async) stay.
+
+## Closed (2026-12-08)
+
+Wave 5 closes on that measurement. In motion the image has no trails, but it still has OIDN's blotches: a per-frame denoiser at 1 sample per pixel, with the temporal pass's clamp widened by 15% so it doesn't bring them back. Those blotches, many lights and a scene with a game's density move to Interlude 5.5 (*Realism*; tasks 5.5.0, 5.8, 5.11 and 5.12 in the kanban): DLSS Ray Reconstruction measured against OIDN + Temporal, ReSTIR DI, and Bistro or Sponza. Wave 6 stays the rasterizer.

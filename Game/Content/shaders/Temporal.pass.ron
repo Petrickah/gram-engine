@@ -9,9 +9,10 @@ Pass(
         Field(name: "moving",          ty: U32),   // 1: something moved since the last frame, so the history length is capped
         Field(name: "max_history",     ty: U32),   // that cap, in frames: a longer history is less noisy but trails longer
         Field(name: "depth_tolerance", ty: F32),   // how far, relative to its depth, last frame's point may be from where this one expects it
+        Field(name: "clamp_margin",    ty: F32),   // in motion, the history kept within this frame's 3x3 colours, widened by this share; < 0: no clamp
     ],
     inputs: [
-        Sampled(name: "color"),           // this frame (the ray tracer's result)
+        Sampled(name: "color"),           // this frame, denoised (the denoiser's output; the ray tracer's without one)
         Sampled(name: "motion"),          // xy: this pixel minus where its point was last frame, in pixels
         Sampled(name: "depth"),           // this frame's, metres along the camera's axis (1e6 = sky)
         Sampled(name: "history"),         // last frame's result: rgb, and in alpha the history length in frames

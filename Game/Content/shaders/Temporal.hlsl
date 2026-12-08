@@ -44,6 +44,27 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const bool valid = motion.w > 0.5f && weights > 0.01f;
     if (valid) history /= weights;   // the kept neighbours' average: their weights summed to less than 1
 
+    // In motion, the history kept within the colours this frame has around the pixel (TAA's neighbourhood clamp): what the
+    // history holds and this frame no longer shows (a blurred edge dragged along by another surface's motion) goes at once.
+    if (valid && Params.Moving != 0 && Params.ClampMargin >= 0.0f)
+    {
+        float3 lo = color;
+        float3 hi = color;
+        for (int y = -1; y <= 1; y++)
+        {
+            for (int x = -1; x <= 1; x++)
+            {
+                const int2   q = clamp(int2(id.xy) + int2(x, y), int2(0, 0), int2(width, height) - 1);
+                const float3 c = Color.Load(int3(q, 0)).rgb;
+                lo = min(lo, c);
+                hi = max(hi, c);
+            }
+        }
+
+        const float3 margin = Params.ClampMargin * hi;   // OIDN's small frame-to-frame blotches stay inside, a dragged edge doesn't
+        history.rgb = clamp(history.rgb, lo - margin, hi + margin);
+    }
+
     float n = valid ? history.a : 0.0f;                             // Not Moving; n grows to infinity and the mean converges to a finite value.
     if (Params.Moving != 0) n = min(n, float(Params.MaxHistory));   // Something Moves; n is capped at Params.MaxHistory, the history holds a finite number of frames.
 

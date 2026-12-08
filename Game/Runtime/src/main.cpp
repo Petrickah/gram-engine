@@ -453,6 +453,9 @@ private:
                     .Moving         = scene.HasChanged() ? 1u : 0u,   // this frame's: the pass delays it as the denoiser does the image
                     .MaxHistory     = m_Temporal.MaxHistory,
                     .DepthTolerance = m_Temporal.DepthTolerance,
+                    // Only on a denoised image (a denoiser before it: latency > 0): on a noisy one, this frame's 3x3 range is
+                    // its noise, and the clamp would throw the history away.
+                    .ClampMargin    = m_TemporalPass && m_TemporalPass->GetLatency() > 0 ? m_Temporal.ClampMargin : -1.0f,
                 };
             }, std::move(denoiserLatency));
         // The history's length times the samples per frame: what a capture or a recording waits for (Accumulate,
@@ -578,6 +581,7 @@ private:
     {
         uint32_t MaxHistory     = 32;      // frames kept while anything moves
         float    DepthTolerance = 0.05f;   // 5% of the depth: farther, last frame's point is something else
+        float    ClampMargin    = 0.15f;   // in motion, the 3x3 colour range widened by 15%: OIDN's blotches inside, a dragged edge out
         bool     Restart        = false;   // RestartAccumulation: the next frame starts the history over
     } m_Temporal;
 
@@ -599,7 +603,8 @@ private:
     // The benchmark setting `accumulation`: what ran (the Profiler panel can still turn both off).
     std::string DescribeAccumulation() const
     {
-        if (UsesTemporal()) return std::format("temporal, max history {}, depth tolerance {:.0f}%", m_Temporal.MaxHistory, m_Temporal.DepthTolerance * 100.0f);
+        if (UsesTemporal()) return std::format("temporal, max history {}, depth tolerance {:.0f}%, clamp margin {}", m_Temporal.MaxHistory, m_Temporal.DepthTolerance * 100.0f,
+                                               m_TemporalPass->GetLatency() > 0 ? std::format("{:.0f}%", m_Temporal.ClampMargin * 100.0f) : std::string("off (no denoiser)"));
         if (m_AccumulatePass && m_AccumulatePass->IsEnabled()) return "accumulate";
         return "none";
     }
@@ -858,6 +863,9 @@ private:
         float tolerance = m_Temporal.DepthTolerance * 100.0f;
         if (ImGui::SliderFloat("Depth tolerance", &tolerance, 0.5f, 50.0f, "%.1f%%", ImGuiSliderFlags_Logarithmic)) m_Temporal.DepthTolerance = tolerance / 100.0f;
         ImGui::SetItemTooltip("How far last frame's point may be from this one's, relative to its depth, and still be the same point");
+        float margin = m_Temporal.ClampMargin * 100.0f;
+        if (ImGui::SliderFloat("Clamp margin", &margin, 0.0f, 100.0f, "%.0f%%")) m_Temporal.ClampMargin = margin / 100.0f;
+        ImGui::SetItemTooltip("In motion, the history is kept within the colours around the pixel, widened by this share: lower cuts trails sooner, higher lets the denoiser's blotches settle. Only with a denoiser.");
         ImGui::Text("History: %llu frames, %llu samples", static_cast<unsigned long long>(m_TemporalPass ? m_TemporalPass->GetHistoryFrames() : 0), static_cast<unsigned long long>(m_AccumulatedSamples));
         if (m_TemporalPass) ImGui::Text("Behind the scene: %u frame(s), as the denoiser", m_TemporalPass->GetLatency());
         ImGui::EndDisabled();
