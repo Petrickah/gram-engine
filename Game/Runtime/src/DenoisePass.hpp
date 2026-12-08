@@ -54,6 +54,10 @@ public:
 
     std::shared_ptr<Gram::VulkanRenderTarget>& GetOutputColor() { return m_TargetOutput; }
 
+    // How many frames old the image it outputs is, once it outputs denoised ones (both paths): frame N denoises frame
+    // N - 2's images; async, the job ends a frame later. The temporal pass after it delays its vectors as much.
+    uint32_t GetLatency() const { return m_Settings.Async ? 3u : 2u; }
+
     bool Record(vk::CommandBuffer cmd, Gram::VulkanPass::Context ctx) override;
     bool Bypass(vk::CommandBuffer cmd, Gram::VulkanPass::Context ctx) override;
     const char* GetName() const override { return "Denoise"; }

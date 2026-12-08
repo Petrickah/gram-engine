@@ -338,44 +338,8 @@ private:
             m_AccumulatedSamples += scene.GetSamplesPerFrame();   // this frame's, averaged in by this pass
             UpdateCapture();
             return AccumulateParams { .FrameCount = m_AccumulationFrame };
-        }, vk::ImageUsageFlagBits::eStorage);   // the temporal pass writes the same output (below)
+        });
 
-        // The temporal accumulation (Task 5.6, docs/wave-5-temporal-reprojection.md): into Accumulate's output, so
-        // the passes after them read whichever ran. One of the two runs (UseTemporal: the Debug/Accumulation panel,
-        // GRAM_ACCUMULATION=accumulate|temporal); the temporal one by default on the pipeline path, the only one
-        // writing motion vectors.
-        const Gram::VulkanShader temporal = Gram::VulkanShader::Compute(spec.m_Workspace, TemporalParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
-        auto& temporalPass = m_VulkanRenderer->AddPass<TemporalPass>(device, temporal, scene.GetOutputColor(), scene.GetOutputMotion(), scene.GetOutputDepth(), accumulatePass.GetOutput(),
-            [this, &scene](bool historyRecreated)
-            {
-                // The history's length, as the shader counts it where nothing was rejected: one more frame each time,
-                // capped while anything moves. Times the samples per frame, it's what a capture or a recording
-                // waits for (with Accumulate's count, disabled, it stayed at one frame's and a capture never ended).
-                // When the motion stops, the history starts over, as Accumulate does at every change: what it kept of
-                // the motion (the trails, the blur of its resampling) would otherwise stay, its weight shrinking only
-                // as 1/n, still a tenth after 300 frames. The still image then converges from clean frames.
-                const bool moving  = scene.HasChanged();
-                const bool stopped = std::exchange(m_Temporal.WasMoving, moving) && !moving;
-                const bool reset   = historyRecreated || std::exchange(m_Temporal.Restart, false) || stopped;
-                const uint64_t kept = reset ? 0 : moving ? std::min<uint64_t>(m_Temporal.Frames, m_Temporal.MaxHistory) : m_Temporal.Frames;
-                m_Temporal.Frames    = kept + 1;
-                m_AccumulatedSamples = m_Temporal.Frames * scene.GetSamplesPerFrame();
-                UpdateCapture();
-
-                return TemporalParams {
-                    .Reset          = reset  ? 1u : 0u,
-                    .Moving         = moving ? 1u : 0u,
-                    .MaxHistory     = m_Temporal.MaxHistory,
-                    .DepthTolerance = m_Temporal.DepthTolerance,
-                };
-            });
-        m_AccumulatePass = &accumulatePass;
-        m_TemporalPass   = &temporalPass;
-        m_RayTracingScene = &scene;
-        const char* accumulation = std::getenv("GRAM_ACCUMULATION");
-        if (accumulation && std::string_view(accumulation) != "temporal" && std::string_view(accumulation) != "accumulate")
-            GramWarning("GRAM_ACCUMULATION: {} is neither accumulate nor temporal", accumulation);
-        UseTemporal(accumulation ? std::string_view(accumulation) == "temporal" : scene.GetPathKey() == "pipeline");
         // The count is decided in the ray tracer's Fill, before either pass records: the shader averages the albedo and
         // normal outputs over the same frames as Accumulate does the color (the denoiser's guides, as clean as it).
         // With the temporal pass, Accumulate is disabled, so the guides are each frame's own: the first hit's albedo
@@ -397,13 +361,12 @@ private:
         // For the benchmark: a recording restarts the accumulation and can run until a sample count.
         // Accumulate disabled (the Profiler panel): every image is one frame's samples, no more, and a capture
         // waiting on a sample count still gets there.
-        // With the temporal pass in its place, that one counts, and writes the output: no copy into it.
-        accumulatePass.SetOnBypass([this, &scene, &temporalPass]
+        // With the temporal pass (after the denoiser), that one counts; the frame is still copied through, for the denoiser.
+        accumulatePass.SetOnBypass([this, &scene]
         {
-            if (temporalPass.IsEnabled()) return false;
+            if (UsesTemporal()) return;
             m_AccumulatedSamples = scene.GetSamplesPerFrame();
             UpdateCapture();
-            return true;
         });
         m_VulkanRenderer->SetAccumulation({ .Restart = [this] { RestartAccumulation(); }, .Samples = [this] { return m_AccumulatedSamples; } });
 
@@ -451,9 +414,11 @@ private:
 
         // The accumulated color, denoised where OpenImageDenoise is linked (not with mingw), else as it is.
         std::shared_ptr<Gram::VulkanRenderTarget> clean = accumulatePass.GetOutput();
+        TemporalPass::LatencyFunction denoiserLatency;   // none without a denoiser
 #ifdef GRAM_OIDN_ENABLED
         DenoisePass& denoisePass = m_VulkanRenderer->AddPass<DenoisePass>(device, std::array { accumulatePass.GetOutput(), scene.GetOutputAlbedo(), scene.GetOutputNormal() }, vk::Format::eR32G32B32A32Sfloat);
         clean = denoisePass.GetOutputColor();
+        denoiserLatency = [&denoisePass] { return denoisePass.IsEnabled() ? denoisePass.GetLatency() : 0u; };
         GramImGuiOnly(denoisePass.RegisterPanels(m_Editor));
         m_VulkanRenderer->SetBenchmarkSettings([this, &scene, &denoisePass](Gram::BenchmarkRecorder::Settings& settings)
         {
@@ -471,6 +436,39 @@ private:
             settings.push_back({ "denoiser", "none (OpenImageDenoise not linked)" });
         });
 #endif // #ifdef GRAM_OIDN_ENABLED
+
+        // The temporal accumulation (Task 5.6, docs/wave-5-temporal-reprojection.md), after the denoiser: OIDN denoises
+        // each frame on its own (independent noise, which it removes; a reprojected history's is correlated, which it
+        // keeps), and this pass keeps a history of the denoised frames through motion, so they stop flickering. It
+        // writes back into the denoised image, so the passes after it read it either way. With it, Accumulate is
+        // disabled (one frame through to the denoiser); without it, Accumulate averages before the denoiser, as
+        // before. UseTemporal picks one: the Debug/Accumulation panel or GRAM_ACCUMULATION=accumulate|temporal; the
+        // temporal one by default on the pipeline path, the only one writing motion vectors.
+        const Gram::VulkanShader temporal = Gram::VulkanShader::Compute(spec.m_Workspace, TemporalParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
+        auto& temporalPass = m_VulkanRenderer->AddPass<TemporalPass>(device, temporal, clean, scene.GetOutputMotion(), scene.GetOutputDepth(),
+            [this, &scene]
+            {
+                return TemporalParams {
+                    .Reset          = std::exchange(m_Temporal.Restart, false) ? 1u : 0u,
+                    .Moving         = scene.HasChanged() ? 1u : 0u,   // this frame's: the pass delays it as the denoiser does the image
+                    .MaxHistory     = m_Temporal.MaxHistory,
+                    .DepthTolerance = m_Temporal.DepthTolerance,
+                };
+            }, std::move(denoiserLatency));
+        // The history's length times the samples per frame: what a capture or a recording waits for (Accumulate,
+        // disabled, would count one frame's and a capture would never end).
+        temporalPass.SetOnFrame([this, &scene](uint64_t frames)
+        {
+            m_AccumulatedSamples = frames * scene.GetSamplesPerFrame();
+            UpdateCapture();
+        });
+        m_AccumulatePass  = &accumulatePass;
+        m_TemporalPass    = &temporalPass;
+        m_RayTracingScene = &scene;
+        const char* accumulation = std::getenv("GRAM_ACCUMULATION");
+        if (accumulation && std::string_view(accumulation) != "temporal" && std::string_view(accumulation) != "accumulate")
+            GramWarning("GRAM_ACCUMULATION: {} is neither accumulate nor temporal", accumulation);
+        UseTemporal(accumulation ? std::string_view(accumulation) == "temporal" : scene.GetPathKey() == "pipeline");
         // Outside the ImGui fence: what a recording's .json says about the game, and a capture's (GRAM_CAPTURE runs in Final too).
 
         // After the accumulation (it blurs the clean image), before Resample (at the depth output's resolution).
@@ -580,15 +578,13 @@ private:
     {
         uint32_t MaxHistory     = 32;      // frames kept while anything moves
         float    DepthTolerance = 0.05f;   // 5% of the depth: farther, last frame's point is something else
-        uint64_t Frames         = 0;       // the history's length where nothing was rejected (the shader's n + 1)
         bool     Restart        = false;   // RestartAccumulation: the next frame starts the history over
-        bool     WasMoving      = false;   // last frame's Moving: its end starts the history over too
     } m_Temporal;
 
 #ifdef GRAM_VULKAN_RENDERER
-    // Which pass accumulates (Task 5.6): Accumulate or Temporal, both writing the same image; the other is disabled.
+    // Which pass accumulates (Task 5.6): Accumulate before the denoiser or Temporal after it; the other is disabled.
     Gram::VulkanPass*      m_AccumulatePass  = nullptr;
-    Gram::VulkanPass*      m_TemporalPass    = nullptr;
+    TemporalPass*          m_TemporalPass    = nullptr;
     const RayTracingScene* m_RayTracingScene = nullptr;
 
     void UseTemporal(bool temporal)
@@ -862,7 +858,8 @@ private:
         float tolerance = m_Temporal.DepthTolerance * 100.0f;
         if (ImGui::SliderFloat("Depth tolerance", &tolerance, 0.5f, 50.0f, "%.1f%%", ImGuiSliderFlags_Logarithmic)) m_Temporal.DepthTolerance = tolerance / 100.0f;
         ImGui::SetItemTooltip("How far last frame's point may be from this one's, relative to its depth, and still be the same point");
-        ImGui::Text("History: %llu frames, %llu samples", static_cast<unsigned long long>(m_Temporal.Frames), static_cast<unsigned long long>(m_AccumulatedSamples));
+        ImGui::Text("History: %llu frames, %llu samples", static_cast<unsigned long long>(m_TemporalPass ? m_TemporalPass->GetHistoryFrames() : 0), static_cast<unsigned long long>(m_AccumulatedSamples));
+        if (m_TemporalPass) ImGui::Text("Behind the scene: %u frame(s), as the denoiser", m_TemporalPass->GetLatency());
         ImGui::EndDisabled();
     }
 #endif // #ifdef GRAM_VULKAN_RENDERER

@@ -1,4 +1,4 @@
-# Wave 5 — Temporal accumulation and reprojection (Task 5.6, plan, 2026-12-08)
+# Wave 5 — Temporal accumulation and reprojection (Task 5.6, done 2026-12-08)
 
 ## The problem
 
@@ -21,7 +21,7 @@ Done when (from the kanban): in the repeatable motion the noise drops, and no ol
 | 2 | **Motion vectors**, in the raygen. From `PrimaryHit`'s point `P`, its position one frame ago: through the instance (`PrevObjectToWorld * WorldToObject * P`), the sphere (`P - position + prev_position`), or `P` itself; then into the previous camera. For the sky, only the camera's rotation counts (a direction, not a point). Written as `pixel - previous pixel`, and shown in a debug view | user — **done 2026-12-08** |
 | 3 | **The temporal pass.** Read the history at the previous pixel (bilinear: it rarely lands on a pixel's centre), check it (outside the image; depth or normal too different from what was there: a disocclusion), blend with `1 / (n + 1)`, where `n` is the pixel's history length kept in alpha, capped while anything moves (a setting, around 16–32: older frames would leave trails) and uncapped when everything is still. Write the result and the new history | user — **done 2026-12-08** |
 | 4 | Wiring: the temporal pass in `Accumulate`'s place before `Denoise`, `Accumulate` kept selectable for comparisons (as the compute path was); the denoiser's albedo and normal guides averaged the same way, or per frame. The sample count (`m_AccumulatedSamples`) from the temporal pass's history length: with Accumulate off it stays at one frame's, so a capture or a recording waiting for N samples never ends (seen 2026-12-08 with `GRAM_CAPTURE="4:…"`) | Claude — **done 2026-12-08** |
-| 5 | Checks: still, captures as `Accumulate`'s apart from noise (the same average, other arithmetic: blending vs the shader); moving, `GRAM_BENCHMARK` on the dragon's orbit and Suzanne's spin, the denoised image compared with and without, no trails; the pass's cost | both |
+| 5 | Checks: still, captures as `Accumulate`'s apart from noise (the same average, other arithmetic: blending vs the shader); moving, `GRAM_BENCHMARK` on the dragon's orbit and Suzanne's spin, the denoised image compared with and without, no trails; the pass's cost | both — **done 2026-12-08** |
 
 ## Notes
 
@@ -56,7 +56,7 @@ Checked: the dragon at 64 samples through Accumulate as before, and one frame th
 
 - **One of the two.** `main.cpp`'s `UseTemporal(bool)` enables Temporal or Accumulate and disables the other (both write the same image), then restarts the accumulation. It's chosen by the *Debug/Accumulation* panel (two radio buttons, plus *Max history* and *Depth tolerance*, and the history's length), or by `GRAM_ACCUMULATION=accumulate|temporal`. The default is Temporal on the `pipeline` path, the only one writing motion vectors (on the compute paths `motion`'s `w` stays 0, so every pixel's history is rejected: one frame, as the panel says). The Profiler's checkboxes and `GRAM_DISABLE_PASSES`/`GRAM_ENABLE_PASSES` still override it.
 - **The sample count.** The temporal fill counts the history's length as the shader does where nothing is rejected: 1 after a reset, else one more each frame, capped to `MaxHistory` while anything moves. `m_AccumulatedSamples` is that times the samples per frame, and the fill calls `UpdateCapture`, as Accumulate's does. A capture waiting for N samples ends again on a still scene. While anything moves the count stays at `(MaxHistory + 1) * samples`, so a recording *until a sample count* only makes sense still. `RestartAccumulation` (a recording's start, Take Picture) restarts the history too (`m_Temporal.Restart`).
-- **Accumulate's bypass** no longer copies its input into the output while Temporal writes it: `SetOnBypass`'s function returns `false` then (0.29 ms → 0).
+- **Accumulate's bypass** no longer copied its input into the output while Temporal wrote it (0.29 ms → 0). Undone when the order was reversed (below): the denoiser needs the frame.
 - **The denoiser's guides** are each frame's own with Temporal (the ray tracer's `AccumulatedFrames` is 0 while Accumulate is disabled). The first hit's albedo and normal are nearly noise-free at one sample, and averaging them would need a reprojected history of their own.
 - **The benchmark setting** `accumulation`: `temporal, max history 32, depth tolerance 5%`, `accumulate` or `none`.
 
@@ -75,3 +75,33 @@ Checked (Release, RTX 5060 Ti, dragon, Denoise off):
   - Temporal still: clean.
 
   The reprojected history is resampled between pixels every frame, so its noise is spatially correlated: soft specks instead of independent grains. OIDN is trained on independent per-pixel noise and keeps the specks as texture. Still, the motion is 0 and the reads land on pixel centres, so nothing is mixed. Real-time denoisers (SVGF, NRD, DLSS Ray Reconstruction) have a spatial filter made for the history's output; OIDN doesn't. Decided with the user: the order is reversed, OIDN on the current frame and the temporal pass after it, on the denoised image, for stability.
+
+## The order reversed: the denoiser, then the temporal pass (2026-12-08, Claude)
+
+- **Where.** The temporal pass is added after `Denoise` and reads its output, the denoised frame (`clean`: the accumulated color where OIDN isn't linked). It writes its own image, copied back into `clean` after the dispatch, so `DepthOfField` and the passes after it read the same image whether it runs or not. With Temporal, Accumulate is disabled and copies the frame through to the denoiser (its bypass counts no samples then). OIDN gets one frame's independent noise, which it removes; the temporal pass only keeps the denoised frames from flickering.
+- **The denoiser's latency.** At frame N, `DenoisePass` outputs frame N - 2's image (sync) or N - 3's (async, the default), on both its paths: `GetLatency()`. The temporal pass's color is that frame's, so its motion vectors, its depth and its `Moving` must be too. `TemporalPass` keeps the last 4 frames' motion and depth in a ring (copied every frame), hands the shader the ones `latency` frames old (`m_DelayedMotion`, `m_DelayedDepth`), and keeps `Moving` the same way. The history depth is the delayed depth the result was made with. A change of latency (the denoiser switched off or on, async toggled) restarts the history, and so does a ring not yet `latency` frames full (the first frames, after a bypass). The panel shows the latency.
+- **The count and the reset moved into the pass.** `TemporalPass::Fill` decides the reset (a new history image, a restart asked by the game, the delayed motion's end, the ring not full yet) and counts the history's length (`GetHistoryFrames`); `SetOnFrame` hands it to `main.cpp` for `m_AccumulatedSamples` and the capture. The game's fill now only gives this frame's `Moving`, a restart request and the settings.
+- **Copies, not blits.** The ring's, the history's and the write-back copies are `copyImage` (same size and format), a blit only if the sizes ever differ. Disabled, the pass records nothing; the ring and the history start over when it's enabled again.
+
+Checked (Release, RTX 5060 Ti, dragon orbiting, 1920x1080, 1 spp; Debug with the validation layers quiet, a 40-sample capture ending):
+- **Images, Denoise on.** Moving with Temporal: clean and smooth, no ghosts, Suzanne slightly soft. Accumulate moving: blotchy, as OIDN on one frame is. Temporal still: clean.
+- **Costs, 5 s recordings, ms.**
+
+  | | RayTracing | Denoise | Temporal | frame | FPS |
+  |---|---|---|---|---|---|
+  | Temporal + Denoise | 6.54 | 3.96 | 2.96 | 30.8 | 32.5 |
+  | Accumulate + Denoise | 5.99 | 3.98 | 0 | 29.4 | 34.0 |
+  | Temporal, no denoiser | 5.09 | — | 1.47 | 10.3 | 97.2 |
+  | Accumulate, no denoiser | 5.02 | — | 0 | 8.9 | 111.8 |
+
+  Temporal costs 1.47 ms alone: the dispatch plus 7 copies of 1080p float images, the ring's 4 included. With OIDN running alongside, the profiler puts it at ~3 ms. The frame is OIDN's: ~30 ms with it, ~10 without. Smaller formats for the ring (motion in `rg16f`) would cut the copies if it matters.
+
+## Step 5 and the close (2026-12-08)
+
+The user's check in the editor, still and moving, with the front glass and without it (hidden through its mesh index):
+- the noise is gone in motion, and nothing sparkles;
+- surfaces are smooth;
+- through the glass the scene reads as a shop window, its light diffuse over what's inside;
+- slight motion trails remain on the dragon.
+
+The recordings and captures above are the measured part. Task 5.6 is closed with that. For later, if the trails matter: a sharper history filter (Catmull–Rom), a shorter cap while moving, or a clamp of the history to the denoised frame's neighbourhood (TAA's), which works on a clean image where it didn't on a noisy one.
