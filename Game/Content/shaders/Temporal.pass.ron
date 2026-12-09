@@ -10,6 +10,7 @@ Pass(
         Field(name: "max_history",     ty: U32),   // that cap, in frames: a longer history is less noisy but trails longer
         Field(name: "depth_tolerance", ty: F32),   // how far, relative to its depth, last frame's point may be from where this one expects it
         Field(name: "clamp_margin",    ty: F32),   // in motion, the history kept within this frame's 3x3 colours, widened by this share; < 0: no clamp
+        Field(name: "nearest_history", ty: U32),   // 1: the history read from the one pixel nearest the point's last place, not blended from 4 (before the denoiser: its noise stays per pixel, uncorrelated)
     ],
     inputs: [
         Sampled(name: "color"),           // this frame, denoised (the denoiser's output; the ray tracer's without one)

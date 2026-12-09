@@ -19,7 +19,9 @@
 //
 // It runs after the denoiser, on the denoised image (OIDN keeps the correlated noise a reprojected history has, so
 // the history is made of denoised frames instead), and writes its result back into that same image, so the passes
-// after it (DepthOfField) read it whether this pass runs or not.
+// after it (DepthOfField) read it whether this pass runs or not. A second one may run before the denoiser, on the
+// noisy frame (Task 5.13's experiment, `name` "TemporalBefore", no latency): fewer noisy samples' worth of noise for
+// OIDN, its history read from the nearest pixel (`nearest_history`) so the noise stays uncorrelated.
 //
 // The denoiser is a few frames behind: the image it gives at frame N is frame N - latency's. Its motion vectors, its
 // depth and whether anything moved must be that frame's too, so this pass keeps the last few of them in a ring and
@@ -37,10 +39,13 @@ public:
     static constexpr uint32_t MaxLatency = 3;
 
     // `color`: the image to stabilize, which the result is copied back into; `motion`, `depth`: the scene's.
+    // `name`: the profiler's (and GRAM_DISABLE_PASSES'), so two of them can be told apart.
     TemporalPass(Gram::VulkanDevice& device, const Gram::VulkanShader& shader,
                  std::shared_ptr<Gram::VulkanRenderTarget> color, std::shared_ptr<Gram::VulkanRenderTarget> motion,
-                 std::shared_ptr<Gram::VulkanRenderTarget> depth, FillFunction fill, LatencyFunction latency);
+                 std::shared_ptr<Gram::VulkanRenderTarget> depth, FillFunction fill, LatencyFunction latency,
+                 const char* name = TemporalParams::Shader);
 
+    const char* GetName() const override { return m_Name; }
     void SetOnFrame(FrameFunction onFrame) { m_OnFrame = std::move(onFrame); }
 
     // The history's length, as the shader counts it where nothing was rejected: one more frame each time, capped
@@ -81,6 +86,7 @@ private:
     uint64_t                                  m_RingFrame = 0;  // frames pushed into the ring
     bool                                      m_DelayedMoving = false;
 
+    const char*                               m_Name;
     FillFunction                              m_Fill;
     TemporalParams                            m_Params {};      // this frame's, from m_Fill (Record), used by Fill
     LatencyFunction                           m_Latency;

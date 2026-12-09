@@ -412,6 +412,31 @@ private:
         // GRAM_PAUSE=1: the systems held from the start (Release plays at once), for a recording of a still scene.
         if (const char* pause = std::getenv("GRAM_PAUSE"); pause && std::string_view(pause) == "1" && m_GameAPI) m_GameAPI->Pause();
 
+        // A temporal pass before the denoiser (Task 5.13's experiment, GRAM_TEMPORAL_ORDER=before|both): the noisy frame
+        // averaged with its reprojected history, written back into Accumulate's output, which the denoiser reads. No
+        // latency (the frame is this one), no clamp (a noisy frame's 3x3 range is its noise), the history read from the
+        // nearest pixel so its noise stays uncorrelated, which OIDN needs (bilinear reads gave 5.6's satin).
+        const Gram::VulkanShader temporal = Gram::VulkanShader::Compute(spec.m_Workspace, TemporalParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
+        auto& temporalBeforePass = m_VulkanRenderer->AddPass<TemporalPass>(device, temporal, accumulatePass.GetOutput(), scene.GetOutputMotion(), scene.GetOutputDepth(),
+            [this, &scene]
+            {
+                return TemporalParams {
+                    .Reset          = std::exchange(m_Temporal.RestartBefore, false) ? 1u : 0u,
+                    .Moving         = scene.HasChanged() ? 1u : 0u,
+                    .MaxHistory     = m_Temporal.MaxHistoryBefore,   // short: no clamp on a noisy frame, so only a short history keeps its edges from trailing
+                    .DepthTolerance = m_Temporal.DepthTolerance,
+                    .ClampMargin    = -1.0f,
+                    .NearestHistory = m_Temporal.NearestBefore ? 1u : 0u,
+                };
+            }, TemporalPass::LatencyFunction {}, "TemporalBefore");
+        // The count, when it's the only temporal pass (with both, the one after the denoiser counts).
+        temporalBeforePass.SetOnFrame([this, &scene](uint64_t frames)
+        {
+            if (m_TemporalPass && m_TemporalPass->IsEnabled()) return;
+            m_AccumulatedSamples = frames * scene.GetSamplesPerFrame();
+            UpdateCapture();
+        });
+
         // The accumulated color, denoised where OpenImageDenoise is linked (not with mingw), else as it is.
         std::shared_ptr<Gram::VulkanRenderTarget> clean = accumulatePass.GetOutput();
         TemporalPass::LatencyFunction denoiserLatency;   // none without a denoiser
@@ -444,7 +469,6 @@ private:
         // disabled (one frame through to the denoiser); without it, Accumulate averages before the denoiser, as
         // before. UseTemporal picks one: the Debug/Accumulation panel or GRAM_ACCUMULATION=accumulate|temporal; the
         // temporal one by default on the pipeline path, the only one writing motion vectors.
-        const Gram::VulkanShader temporal = Gram::VulkanShader::Compute(spec.m_Workspace, TemporalParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
         auto& temporalPass = m_VulkanRenderer->AddPass<TemporalPass>(device, temporal, clean, scene.GetOutputMotion(), scene.GetOutputDepth(),
             [this, &scene]
             {
@@ -465,9 +489,21 @@ private:
             m_AccumulatedSamples = frames * scene.GetSamplesPerFrame();
             UpdateCapture();
         });
-        m_AccumulatePass  = &accumulatePass;
-        m_TemporalPass    = &temporalPass;
-        m_RayTracingScene = &scene;
+        m_AccumulatePass     = &accumulatePass;
+        m_TemporalPass       = &temporalPass;
+        m_TemporalBeforePass = &temporalBeforePass;
+        m_RayTracingScene    = &scene;
+        // GRAM_TEMPORAL_ORDER=after|before|both: where the temporal pass runs (the Debug/Accumulation panel's Order).
+        if (const char* order = std::getenv("GRAM_TEMPORAL_ORDER"))
+        {
+            const std::string_view value = order;
+            if      (value == "after")  m_Temporal.Order = TemporalOrder::After;
+            else if (value == "before") m_Temporal.Order = TemporalOrder::Before;
+            else if (value == "both")   m_Temporal.Order = TemporalOrder::Both;
+            else GramWarning("GRAM_TEMPORAL_ORDER: {} is none of after, before, both", value);
+        }
+        // GRAM_TEMPORAL_NEAREST=0|1: the pass before the denoiser reads its history from the nearest pixel (1, the default) or 4 blended.
+        if (const char* nearest = std::getenv("GRAM_TEMPORAL_NEAREST")) m_Temporal.NearestBefore = std::string_view(nearest) != "0";
         const char* accumulation = std::getenv("GRAM_ACCUMULATION");
         if (accumulation && std::string_view(accumulation) != "temporal" && std::string_view(accumulation) != "accumulate")
             GramWarning("GRAM_ACCUMULATION: {} is neither accumulate nor temporal", accumulation);
@@ -576,35 +612,54 @@ private:
     Gram::ObjectID   m_GreetingEntity    = {};
     AccumulateParams m_Accumulation      = {};   // FrameCount = the next frame's place in the average; Reset = start over at it
 
+    // Where the temporal pass runs (Task 5.13's experiment): after the denoiser (Task 5.6's order), before it, or both.
+    enum class TemporalOrder { After, Before, Both };
+    static constexpr const char* TemporalOrderNames[] = { "after", "before", "both" };
+
     // The temporal pass's settings (Task 5.6), the Debug/Accumulation panel's, and its count.
     struct TemporalSettings
     {
-        uint32_t MaxHistory     = 32;      // frames kept while anything moves
-        float    DepthTolerance = 0.05f;   // 5% of the depth: farther, last frame's point is something else
-        float    ClampMargin    = 0.15f;   // in motion, the 3x3 colour range widened by 15%: OIDN's blotches inside, a dragged edge out
-        bool     Restart        = false;   // RestartAccumulation: the next frame starts the history over
+        uint32_t      MaxHistory     = 32;      // frames kept while anything moves
+        uint32_t      MaxHistoryBefore = 4;     // the same for the pass before the denoiser: no clamp there, so a short one (the user's test: 4 or fewer)
+        float         DepthTolerance = 0.05f;   // 5% of the depth: farther, last frame's point is something else
+        float         ClampMargin    = 0.15f;   // in motion, the 3x3 colour range widened by 15%: OIDN's blotches inside, a dragged edge out
+        TemporalOrder Order          = TemporalOrder::Both;   // the user's live test (Task 5.13): both, nearest, 4 frames before
+        bool          NearestBefore  = true;    // the pass before the denoiser reads its history from the nearest pixel
+        bool          Restart        = false;   // RestartAccumulation: the next frame starts the history over
+        bool          RestartBefore  = false;   // the same, for the pass before the denoiser
     } m_Temporal;
 
 #ifdef GRAM_VULKAN_RENDERER
-    // Which pass accumulates (Task 5.6): Accumulate before the denoiser or Temporal after it; the other is disabled.
-    Gram::VulkanPass*      m_AccumulatePass  = nullptr;
-    TemporalPass*          m_TemporalPass    = nullptr;
-    const RayTracingScene* m_RayTracingScene = nullptr;
+    // Which pass accumulates (Task 5.6): Accumulate before the denoiser, or the temporal pass(es) where the order puts
+    // them; the others are disabled.
+    Gram::VulkanPass*      m_AccumulatePass     = nullptr;
+    TemporalPass*          m_TemporalPass       = nullptr;   // after the denoiser
+    TemporalPass*          m_TemporalBeforePass = nullptr;   // before it
+    const RayTracingScene* m_RayTracingScene    = nullptr;
 
     void UseTemporal(bool temporal)
     {
-        if (!m_AccumulatePass || !m_TemporalPass) return;
-        m_AccumulatePass->SetEnabled(!temporal);
-        m_TemporalPass  ->SetEnabled(temporal);
+        if (!m_AccumulatePass || !m_TemporalPass || !m_TemporalBeforePass) return;
+        m_AccumulatePass    ->SetEnabled(!temporal);
+        m_TemporalPass      ->SetEnabled(temporal && m_Temporal.Order != TemporalOrder::Before);
+        m_TemporalBeforePass->SetEnabled(temporal && m_Temporal.Order != TemporalOrder::After);
         RestartAccumulation();
     }
-    bool UsesTemporal() const { return m_TemporalPass && m_TemporalPass->IsEnabled(); }
+    bool UsesTemporal() const { return (m_TemporalPass && m_TemporalPass->IsEnabled()) || (m_TemporalBeforePass && m_TemporalBeforePass->IsEnabled()); }
 
     // The benchmark setting `accumulation`: what ran (the Profiler panel can still turn both off).
     std::string DescribeAccumulation() const
     {
-        if (UsesTemporal()) return std::format("temporal, max history {}, depth tolerance {:.0f}%, clamp margin {}", m_Temporal.MaxHistory, m_Temporal.DepthTolerance * 100.0f,
-                                               m_TemporalPass->GetLatency() > 0 ? std::format("{:.0f}%", m_Temporal.ClampMargin * 100.0f) : std::string("off (no denoiser)"));
+        if (UsesTemporal())
+        {
+            std::string description = std::format("temporal {}, max history {}, depth tolerance {:.0f}%", TemporalOrderNames[static_cast<int>(m_Temporal.Order)],
+                                                  m_Temporal.MaxHistory, m_Temporal.DepthTolerance * 100.0f);
+            if (m_TemporalPass->IsEnabled())
+                description += std::format(", clamp margin {}", m_TemporalPass->GetLatency() > 0 ? std::format("{:.0f}%", m_Temporal.ClampMargin * 100.0f) : std::string("off (no denoiser)"));
+            if (m_TemporalBeforePass->IsEnabled())
+                description += std::format(", history before the denoiser {}, max {}", m_Temporal.NearestBefore ? "nearest" : "bilinear", m_Temporal.MaxHistoryBefore);
+            return description;
+        }
         if (m_AccumulatePass && m_AccumulatePass->IsEnabled()) return "accumulate";
         return "none";
     }
@@ -664,6 +719,7 @@ private:
     {
         m_Accumulation.Reset = true;
         m_Temporal.Restart   = true;
+        m_Temporal.RestartBefore = true;
         m_AccumulatedSamples = 0;
     }
 
@@ -861,16 +917,33 @@ private:
             ImGui::TextDisabled("Only the pipeline path writes motion vectors:\nhere the temporal pass keeps one frame.");
 
         ImGui::BeginDisabled(!temporal);
+        int order = static_cast<int>(m_Temporal.Order);
+        if (ImGui::Combo("Order", &order, "After the denoiser\0Before the denoiser\0Both\0"))
+        {
+            m_Temporal.Order = static_cast<TemporalOrder>(order);
+            UseTemporal(true);
+        }
+        ImGui::SetItemTooltip("After: the denoised frames averaged (Task 5.6). Before: the noisy frames averaged, then denoised. Both: the first to lower the noise, the second to steady the result.");
+        ImGui::BeginDisabled(m_Temporal.Order == TemporalOrder::After);
+        if (ImGui::Checkbox("Nearest history before the denoiser", &m_Temporal.NearestBefore)) m_Temporal.RestartBefore = true;
+        ImGui::SetItemTooltip("The pass before the denoiser reads its history from the one nearest pixel, not 4 blended: its noise stays uncorrelated, as OIDN expects");
+        int maxBefore = static_cast<int>(m_Temporal.MaxHistoryBefore);
+        if (ImGui::SliderInt("Max history before", &maxBefore, 1, 64, "%d frames", ImGuiSliderFlags_Logarithmic)) m_Temporal.MaxHistoryBefore = static_cast<uint32_t>(maxBefore);
+        ImGui::SetItemTooltip("While anything moves, before the denoiser: no clamp there, so a short history keeps the edges from trailing");
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(m_Temporal.Order == TemporalOrder::Before);
         int maxHistory = static_cast<int>(m_Temporal.MaxHistory);
         if (ImGui::SliderInt("Max history", &maxHistory, 1, 256, "%d frames", ImGuiSliderFlags_Logarithmic)) m_Temporal.MaxHistory = static_cast<uint32_t>(maxHistory);
-        ImGui::SetItemTooltip("While anything moves: longer is less noisy, shorter leaves shorter trails");
+        ImGui::SetItemTooltip("While anything moves, after the denoiser: longer is steadier, shorter leaves shorter trails");
+        ImGui::EndDisabled();
         float tolerance = m_Temporal.DepthTolerance * 100.0f;
         if (ImGui::SliderFloat("Depth tolerance", &tolerance, 0.5f, 50.0f, "%.1f%%", ImGuiSliderFlags_Logarithmic)) m_Temporal.DepthTolerance = tolerance / 100.0f;
         ImGui::SetItemTooltip("How far last frame's point may be from this one's, relative to its depth, and still be the same point");
         float margin = m_Temporal.ClampMargin * 100.0f;
         if (ImGui::SliderFloat("Clamp margin", &margin, 0.0f, 100.0f, "%.0f%%")) m_Temporal.ClampMargin = margin / 100.0f;
         ImGui::SetItemTooltip("In motion, the history is kept within the colours around the pixel, widened by this share: lower cuts trails sooner, higher lets the denoiser's blotches settle. Only with a denoiser.");
-        ImGui::Text("History: %llu frames, %llu samples", static_cast<unsigned long long>(m_TemporalPass ? m_TemporalPass->GetHistoryFrames() : 0), static_cast<unsigned long long>(m_AccumulatedSamples));
+        const TemporalPass* counting = m_TemporalPass && m_TemporalPass->IsEnabled() ? m_TemporalPass : m_TemporalBeforePass;
+        ImGui::Text("History: %llu frames, %llu samples", static_cast<unsigned long long>(counting ? counting->GetHistoryFrames() : 0), static_cast<unsigned long long>(m_AccumulatedSamples));
         if (m_TemporalPass) ImGui::Text("Behind the scene: %u frame(s), as the denoiser", m_TemporalPass->GetLatency());
         ImGui::EndDisabled();
     }

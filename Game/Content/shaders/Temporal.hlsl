@@ -27,18 +27,35 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 
     float4 history = 0.0f;
     float  weights = 0.0f;
-    for (int i = 0; i < 4; i++)
+    if (Params.NearestHistory != 0)
     {
-        const int2 offset = int2(i & 1, i >> 1);   // (0,0) (1,0) (0,1) (1,1)
-        const int2 p      = base + offset;
-        if (any(p < 0) || p.x >= int(width) || p.y >= int(height)) continue;   // outside the image
+        // One pixel, the nearest to the point's last place: its noise stays its own, not blended with its neighbours'.
+        const int2 p = int2(floor(prevPixel));
+        if (all(p >= 0) && p.x < int(width) && p.y < int(height))
+        {
+            const float historyDepth = HistoryDepth.Load(int3(p, 0)).r;
+            if (abs(historyDepth - depth) <= Params.DepthTolerance * depth)
+            {
+                history = History.Load(int3(p, 0));
+                weights = 1.0f;
+            }
+        }
+    }
+    else
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            const int2 offset = int2(i & 1, i >> 1);   // (0,0) (1,0) (0,1) (1,1)
+            const int2 p      = base + offset;
+            if (any(p < 0) || p.x >= int(width) || p.y >= int(height)) continue;   // outside the image
 
-        const float historyDepth = HistoryDepth.Load(int3(p, 0)).r;
-        if (abs(historyDepth - depth) > Params.DepthTolerance * depth) continue;   // another surface
+            const float historyDepth = HistoryDepth.Load(int3(p, 0)).r;
+            if (abs(historyDepth - depth) > Params.DepthTolerance * depth) continue;   // another surface
 
-        const float w = (offset.x == 1 ? f.x : 1.0f - f.x) * (offset.y == 1 ? f.y : 1.0f - f.y);
-        history += History.Load(int3(p, 0)) * w;
-        weights += w;
+            const float w = (offset.x == 1 ? f.x : 1.0f - f.x) * (offset.y == 1 ? f.y : 1.0f - f.y);
+            history += History.Load(int3(p, 0)) * w;
+            weights += w;
+        }
     }
 
     const bool valid = motion.w > 0.5f && weights > 0.01f;

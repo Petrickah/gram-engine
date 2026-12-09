@@ -42,11 +42,13 @@ namespace
 
 TemporalPass::TemporalPass(Gram::VulkanDevice& device, const Gram::VulkanShader& shader,
                            std::shared_ptr<Gram::VulkanRenderTarget> color, std::shared_ptr<Gram::VulkanRenderTarget> motion,
-                           std::shared_ptr<Gram::VulkanRenderTarget> depth, FillFunction fill, LatencyFunction latency)
+                           std::shared_ptr<Gram::VulkanRenderTarget> depth, FillFunction fill, LatencyFunction latency,
+                           const char* name)
     : VulkanShaderPass(device, shader)
     , m_Color(std::move(color))
     , m_Motion(std::move(motion))
     , m_Depth(std::move(depth))
+    , m_Name(name)
     , m_Fill(std::move(fill))
     , m_Latency(std::move(latency))
 {

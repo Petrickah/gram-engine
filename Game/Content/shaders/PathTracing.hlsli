@@ -424,11 +424,12 @@ static const uint g_LobeTransmission = 2;   // through glass
 
 // opaquePart: the direction came from the material's opaque part (diffuse, metal), the part MaterialEval and
 // MaterialPdf describe; false for a pass through (transparency) and for glass, which shadow rays don't ask.
-bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 attenuation, out uint lobe, out bool opaquePart)
+bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 attenuation, out uint lobe, out bool opaquePart, out bool passThrough)
 {
     attenuation = mat.Albedo;
     ray.Origin  = hit.Position;
     opaquePart  = false;
+    passThrough = false;
 
     // Blender's Alpha: part of the surface isn't there, the ray goes on as it came, untouched (a transmission
     // bounce: through, not diffuse, so the lights weren't asked here).
@@ -436,6 +437,7 @@ bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 at
     {
         attenuation = 1.0f;
         lobe        = g_LobeTransmission;
+        passThrough = true;
         return true;
     }
 
@@ -652,6 +654,28 @@ float3 HeatRamp(float t)
                     : lerp(float3(0.0f, 0.0f, 1.0f), float3(1.0f, 0.0f, 0.0f), t * 2.0f - 1.0f);
 }
 
+// The denoiser's guides through see-through surfaces (Transparency): every layer in its share, the same values
+// the color's samples average to, but in one frame, without noise (Task 5.13).
+void TransparentGuides(in Ray ray, in HitRecord hit, out float3 albedo, out float3 normal)
+{
+    albedo = 0.0f;
+    normal = 0.0f;
+    float weight = 1.0f;                       // how much of the ray still goes on
+    for (uint layer = 0; layer < 4; layer++)
+    {
+        const MaterialData m = Materials[hit.MaterialIndex];
+        const float share = weight * (1.0f - m.Transparency);
+        albedo += share * (m.Transmission > 0.0f ? 1.0f : m.Albedo);   // rough glass white, as RayColor's
+        normal += share * hit.Normal;
+        weight *= m.Transparency;
+
+        if (weight < 0.01f) return;
+
+        const float tmin = hit.Distance + 1e-3f;                     // the same ray, past this surface (PrimaryHit's way)
+        if (!HitScene(ray, tmin, g_Miss, false, hit)) return;        // the sky behind: 0, as RayColor's
+    }
+}
+
 // One path's light: its rays (the HitScene at the top of the loop) and, at each diffuse hit, one shadow ray to one
 // light (SampleLight). Called once in the kernel (see HitScene for why it matters).
 float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal)
@@ -686,18 +710,22 @@ float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal)
         const MaterialData mat = Materials[hitRecord.MaterialIndex];
         const float3 N = hitRecord.Normal;
         const float3 V = -1.0f * ray.Direction;
+        const bool smoothGlass = mat.Transmission > 0.0f && mat.Roughness < 0.1f;
 
         // The denoiser's guides (OIDN's advice): through smooth glass they're the surface behind it, tinted by the
         // glass (attenuation); rough glass blurs what's behind, so it's its own surface, white. Only glass seen
         // against the sky keeps bounce 0's values.
         if (!auxDone)
         {
-            const bool smoothGlass = mat.Transmission > 0.0f && mat.Roughness < 0.1f;
-            if (!smoothGlass)
+            if (bounce == 0 && mat.Transparency > 0.0f)
+            {
+                TransparentGuides(ray, hitRecord, firstAlbedo, firstNormal);
+                auxDone = true;
+            }
+            else if (!smoothGlass)
             {
                 firstAlbedo = saturate(attenuation * (mat.Transmission > 0.0f ? 1.0f : mat.Albedo));
                 firstNormal = N;
-                auxDone     = true;
             }
             else if (bounce == 0)
             {
@@ -752,8 +780,11 @@ float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal)
 
         uint   lobe;
         bool   opaquePart;
+        bool   passThrough;
         float3 materialAttenuation;
-        if (!Scatter(mat, ray, hitRecord, materialAttenuation, lobe, opaquePart)) return radiance;
+        if (!Scatter(mat, ray, hitRecord, materialAttenuation, lobe, opaquePart, passThrough)) return radiance;
+        if (!auxDone && !smoothGlass && !passThrough) auxDone = true;
+
         const bool diffuse = lobe == g_LobeDiffuse;
 
         // The density of the direction Scatter chose, as the shadow rays see the material (MaterialPdf), for the light

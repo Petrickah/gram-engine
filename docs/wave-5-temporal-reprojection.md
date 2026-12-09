@@ -111,3 +111,40 @@ The recordings and captures above are the measured part. Task 5.6 is closed with
 The DoD's recordings showed trails at the orbit's full speed, with the denoiser on or off, so they came from this pass, not from the denoiser's latency. Their cause is the edges. An edge pixel's colour is blended (antialiasing, the lens's blur) while its depth is the surface behind, so the depth test keeps the blend, and that surface's motion drags it.
 
 The fix is TAA's: in motion, the history is clamped to the range of the denoised frame's 3x3 neighbourhood (the user's). On a flat wall that range is nearly zero, so an exact clamp let OIDN's frame-to-frame blotches back in. It is widened by `clamp_margin` times the range's top (15% by default, the *Debug/Accumulation* panel's *Clamp margin*). `main.cpp` passes -1, no clamp, when the denoiser is off: a noisy frame's range is its noise. Results in `docs/wave-5-real-time.md`, *The DoD, measured*.
+
+## Task 5.13: the guides through the pane, and a temporal pass before the denoiser (2026-12-09)
+
+**The guides.** The Cornell box's front pane is rough glass (`Pr 0.5`) and mostly transparent (`d 0.25`). `RayColor` gave OIDN the pane as its guides, a flat white surface with one normal over the whole box, while the color showed the dragon through it. The fix is the user's, in two steps (`PathTracing.hlsli`):
+- **A:** the guides are fixed only once `Scatter` doesn't pass through (`passThrough`), so they follow the color ray's own choice. On a still image the accumulated guides average to the right mix. In motion each frame's are noisy (pane or dragon, at random), and OIDN blotched behind the pane.
+- **B:** at the camera's first hit on a see-through surface, `TransparentGuides` walks the same ray straight through up to 4 layers, adding each one's albedo and normal in its share (`1 - Transparency` of what is left). The pane gets 25%, what's behind it 75%: clean in one frame.
+
+**The color.** With clean guides the blotches left in motion are OIDN's own, from a 1-spp color. Accumulate fixes them still, but it restarts on every motion. So a second `TemporalPass` now runs before the denoiser, on the noisy frame (Claude's plumbing):
+- **Name:** `TemporalBefore`, so the profiler and `GRAM_DISABLE_PASSES` tell the two apart.
+- **No latency:** the frame is this one.
+- **No clamp:** a noisy frame's 3x3 range is its noise.
+- **Where it writes:** back into Accumulate's output, which the denoiser reads.
+
+`GRAM_TEMPORAL_ORDER=after|before|both` and the *Debug/Accumulation* panel's *Order* choose where the passes run. *Max history before* caps the first one's history separately.
+
+**Nearest or bilinear.** The uniform's `nearest_history` (the user's code in `Temporal.hlsl`): with 1, the history is read from the one pixel nearest the point's last place, with its depth test, instead of 4 blended. `GRAM_TEMPORAL_NEAREST=0|1` sets it. The same pass before OIDN gives two different results:
+- **Bilinear:** a coarse grain, worse than 5.6's satin. The blended history's noise is correlated between neighbours, and OIDN keeps it as texture.
+- **Nearest:** each pixel keeps its own average, its noise uncorrelated, and OIDN removes it. The walls come out smooth.
+
+The price is trails at the edges: without a clamp, the nearest pixel drags them along. A short history before (4 frames) keeps them short, and the clamp of the pass after the denoiser cuts the rest.
+
+**Measured** (Release, RTX 5060 Ti, the dragon's orbit, 1080p, 1 spp; 5 s each, `benchmarks/5.13-order/`, the last frame's capture beside each):
+
+| Order | RayTracing ms | frame ms | FPS |
+|---|---|---|---|
+| Accumulate + OIDN (one frame) | 8.6 | 30.3 | 33.0 |
+| after (5.6) | 11.3 | 31.4 | 31.8 |
+| before, bilinear | 10.1 | 32.0 | 31.3 |
+| before, nearest | 11.3 | 31.5 | 31.7 |
+| both, nearest | 11.8 | 33.6 | 29.7 |
+| **both, nearest, 4 before, 32 after (10 s, the default)** | 11.0 | 32.7 | **30.6**, slowest frame 36.4 ms |
+
+RayTracing is about 4 ms above the DoD's 6.5. That is most likely the guides' extra rays, since the pane covers the whole box; OIDN's asynchronous work overlapping it may account for part of it.
+
+**The user's live test** decided the default: both passes, nearest, 4 frames before the denoiser and 32 after. It is the best OIDN gives here, right at the DoD's 30 FPS, and the baseline DLSS Ray Reconstruction (5.8) is measured against.
+
+**Upscaling.** SSAA (*Render scale* 200%) improves the image further, at 4× the pixels for every pass. FSR 1, spatial only, makes it worse. Quality at a lower cost needs a temporal upscaler (DLSS, FSR 2.2: 5.8, 5.9).
