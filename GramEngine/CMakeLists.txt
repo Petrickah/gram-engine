@@ -115,6 +115,54 @@ if(GRAM_OIDN_URL)
         list(APPEND GRAM_RUNTIME_LIBRARIES ${CMAKE_BINARY_DIR}/libraries/${name})
     endforeach()
 endif()
+
+# --- Streamline (DLSS Ray Reconstruction, Task 5.8, docs/interlude-5.5-dlss.md) ---
+# NVIDIA's SDK for DLSS, from its release archive (the binaries aren't in its repository). Windows with MSVC only:
+# the DLLs are NVIDIA's, signed, and the RTX GPUs DLSS needs are on the Windows machine. Nothing is linked: the game
+# loads sl.interposer.dll itself (LoadLibrary + the PFun_sl* types of sl_core_api.h), so its Vulkan entry points
+# can't shadow the loader's; this gives the headers and puts the DLLs next to the executable.
+# The archive (276 MB, 508 unpacked) is downloaded once into the repository's git-ignored build/downloads/, shared
+# by every build folder, and only what's used is unpacked. Its DLLs stay out of the repository: NVIDIA's RTX SDKs
+# license allows them only inside an application, never on their own or under an open source license (this
+# repository's MIT); they're fetched from NVIDIA at configure time instead, and make_release.py doesn't ship them.
+option(GRAM_DLSS "Fetch NVIDIA Streamline for DLSS Ray Reconstruction (Windows, MSVC)" ON)
+set(GRAM_STREAMLINE_DIR "")
+if(GRAM_DLSS AND WIN32 AND MSVC)
+    set(GRAM_STREAMLINE_VERSION 2.14.16)
+    set(sl_hash    32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b)
+    set(sl_archive ${CMAKE_CURRENT_LIST_DIR}/../build/downloads/streamline-sdk-v${GRAM_STREAMLINE_VERSION}.zip)
+    set(sl_valid FALSE)
+    if(EXISTS ${sl_archive})
+        file(SHA256 ${sl_archive} sl_found)
+        if(sl_found STREQUAL sl_hash)
+            set(sl_valid TRUE)
+        endif()
+    endif()
+    if(NOT sl_valid)
+        message(STATUS "Streamline ${GRAM_STREAMLINE_VERSION}: downloading (276 MB) into ${sl_archive}")
+        file(DOWNLOAD https://github.com/NVIDIA-RTX/Streamline/releases/download/v${GRAM_STREAMLINE_VERSION}/streamline-sdk-v${GRAM_STREAMLINE_VERSION}.zip
+            ${sl_archive} EXPECTED_HASH SHA256=${sl_hash} STATUS sl_status)
+        list(GET sl_status 0 sl_code)
+        if(NOT sl_code EQUAL 0)
+            message(FATAL_ERROR "Streamline: the download failed (${sl_status}); configure with -DGRAM_DLSS=OFF to build without it")
+        endif()
+    endif()
+
+    # The production DLLs (signed: Streamline refuses unsigned plugins outside development builds): the interposer
+    # (the API), its common plugin, the DLSS-RR plugin and NGX's Ray Reconstruction model.
+    set(sl_libraries bin/x64/sl.interposer.dll bin/x64/sl.common.dll bin/x64/sl.dlss_d.dll bin/x64/nvngx_dlssd.dll)
+    set(GRAM_STREAMLINE_DIR ${CMAKE_BINARY_DIR}/_deps/streamline-${GRAM_STREAMLINE_VERSION})
+    if(NOT EXISTS ${GRAM_STREAMLINE_DIR}/include/sl.h)
+        file(ARCHIVE_EXTRACT INPUT ${sl_archive} DESTINATION ${GRAM_STREAMLINE_DIR}
+            PATTERNS include/* docs/ProgrammingGuide*.md license.txt bin/x64/nvngx_dlss.license.txt ${sl_libraries})
+    endif()
+    foreach(library ${sl_libraries})
+        get_filename_component(name ${library} NAME)
+        configure_file(${GRAM_STREAMLINE_DIR}/${library} ${CMAKE_BINARY_DIR}/libraries/${name} COPYONLY)
+        list(APPEND GRAM_RUNTIME_LIBRARIES ${CMAKE_BINARY_DIR}/libraries/${name})
+    endforeach()
+    message(STATUS "Streamline ${GRAM_STREAMLINE_VERSION}: ${GRAM_STREAMLINE_DIR}")
+endif()
 set_property(GLOBAL PROPERTY GRAM_RUNTIME_LIBRARIES ${GRAM_RUNTIME_LIBRARIES})
 
 # gram_add_runtime_libraries(<target>): called by the module that owns the executable, after
@@ -165,6 +213,11 @@ target_link_libraries(GramRenderer PUBLIC glfw Vulkan::Vulkan glm::glm imgui::im
 if(GRAM_OIDN_URL)
     target_link_libraries(GramRenderer PUBLIC OpenImageDenoise)
     target_compile_definitions(GramRenderer PUBLIC GRAM_OIDN_ENABLED)
+endif()
+if(GRAM_STREAMLINE_DIR)
+    # Headers only (sl.h, sl_dlss_d.h, sl_helpers_vk.h…): the code tests GRAM_DLSS_ENABLED and loads the DLLs itself.
+    target_include_directories(GramRenderer PUBLIC ${GRAM_STREAMLINE_DIR}/include)
+    target_compile_definitions(GramRenderer PUBLIC GRAM_DLSS_ENABLED)
 endif()
 target_precompile_headers(GramRenderer PUBLIC include/Gram/Renderer/Common.hpp)
 
