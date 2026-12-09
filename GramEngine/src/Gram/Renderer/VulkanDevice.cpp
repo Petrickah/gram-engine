@@ -488,16 +488,15 @@ bool VulkanDevice::CreateLogicalDevice(const VulkanRendererSpecification* render
         .pNext                 = &rayQueryFeatures,
         .accelerationStructure = vk::True
     };
-    vk::PhysicalDeviceVulkan12Features features12 {   // chained only with ray queries: acceleration structures need device addresses
-        .pNext               = &accelerationFeatures,
-        .bufferDeviceAddress = vk::True
-    };
+    
+    vk::PhysicalDeviceVulkan12Features features12 = rendererSpec->m_ExtraFeatures12;   // what Streamline asks for
+    features12.pNext = m_RayQuery ? static_cast<void*>(&accelerationFeatures) : nullptr;
+    if (m_RayQuery) features12.bufferDeviceAddress = vk::True;                         // acceleration structures need device addresses
 
-    vk::PhysicalDeviceVulkan13Features features13 {
-        .pNext            = m_RayQuery ? static_cast<void*>(&features12) : nullptr,
-        .synchronization2 = vk::True,
-        .dynamicRendering = vk::True
-    };
+    vk::PhysicalDeviceVulkan13Features features13 = rendererSpec->m_ExtraFeatures13;
+    features13.pNext            = &features12;
+    features13.synchronization2 = vk::True;
+    features13.dynamicRendering = vk::True;
 
     vk::PhysicalDeviceFeatures2 features2 {
         .pNext    = &features13,

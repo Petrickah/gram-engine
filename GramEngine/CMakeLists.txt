@@ -188,6 +188,7 @@ endfunction()
 
 # --- Gram Engine ---
 add_library(GramRenderer STATIC
+    src/Gram/Renderer/Streamline/Streamline.cpp
     src/Gram/Renderer/BenchmarkRecorder.cpp
     src/Gram/Renderer/VulkanBuffer.cpp
     src/Gram/Renderer/VulkanAccelerationStructure.cpp

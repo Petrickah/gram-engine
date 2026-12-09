@@ -10,7 +10,8 @@
                 "${workspaceFolder}/Game/Runtime/src",
                 "${workspaceFolder}/Game/Runtime/build-windows-debug/vcpkg_installed/x64-windows-static/include",
                 "${workspaceFolder}/Game/Runtime/build-windows-debug/_deps/spdlog-src/include",
-                "${workspaceFolder}/Game/Runtime/build-windows-debug/_deps/oidn-src/include"
+                "${workspaceFolder}/Game/Runtime/build-windows-debug/_deps/oidn-src/include",
+                "${workspaceFolder}/Game/Runtime/build-windows-debug/_deps/streamline-2.14.16/include"
             ],
             "defines": [
                 "WIN32",
@@ -20,7 +21,8 @@
                 "VULKAN_HPP_NO_EXCEPTIONS",
                 "GRAM_CONFIG_DEBUG",
                 "SPDLOG_COMPILED_LIB",
-                "GRAM_OIDN_ENABLED"
+                "GRAM_OIDN_ENABLED",
+                "GRAM_DLSS_ENABLED"
             ],
             "forcedInclude": [
                 "${workspaceFolder}/GramEngine/include/Gram/Application/Common.hpp"

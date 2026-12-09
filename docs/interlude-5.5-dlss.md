@@ -1,5 +1,14 @@
 # Interlude 5.5 — DLSS Ray Reconstruction (Task 5.8, plan, 2026-12-09)
 
+**Where it is (2026-12-09):**
+
+| Step | State |
+|---|---|
+| 1. Streamline up | Done: RR supported on the RTX, without an NVIDIA application ID |
+| 2. The scene's inputs | Next: the guides RR wants and a jitter per frame, in the shaders (*The next session starts here*) |
+| 3. `DlssRRPass` | Then: the frame's constants, the options, the tags, the evaluation |
+| 4. Measurements | Last: against Task 5.13's `Both` |
+
 DLSS Ray Reconstruction (RR) denoises and upscales in one pass, over time: it takes the noisy 1-spp image at a lower resolution, plus the guides and the motion, and returns the clean image at the screen's resolution. Task 5.13 left the alternative at its best: OIDN between two temporal passes, 30.6 FPS on the dragon's orbit, still blotchy in motion. RR is measured against that, on the same recordings and captures. NVIDIA only, through NVIDIA's Streamline SDK on Vulkan. OIDN and the temporal passes stay for every other GPU.
 
 Who writes what: the user writes the integration (Streamline's initialization, the engine's Vulkan changes, the shaders' new outputs, the pass); Claude writes the plumbing (the dependency, this plan, the measurements).
@@ -34,9 +43,9 @@ The gate: until `slIsFeatureSupported` says yes on the RTX, nothing else is wort
    - `engine = sl::EngineType::eCustom`, `engineVersion = "0.1.0"`, `projectId` = a GUID of our own.
    - `pathToLogsAndData`, `logLevel` and `showConsole` while developing.
 2. **`slGetFeatureRequirements(sl::kFeatureDLSS_RR, reqs)`** lists what the instance and the device need:
-   - `reqs.instanceExtensions` and `reqs.deviceExtensions`;
-   - `reqs.features12` and `reqs.features13` (`sl_helpers_vk.h`: `getVkPhysicalDeviceVulkan12Features` and `13`);
-   - `numGraphicsQueuesRequired` and `numComputeQueuesRequired`: queues Streamline uses, **after ours** in the same families;
+   - `reqs.vkInstanceExtensions` and `reqs.vkDeviceExtensions` (with their `vkNum…` counts);
+   - `reqs.vkFeatures12` and `reqs.vkFeatures13`, feature names (`sl_helpers_vk.h`: `getVkPhysicalDeviceVulkan12Features` and `13` turn them into the structs);
+   - `vkNumGraphicsQueuesRequired` and `vkNumComputeQueuesRequired`: queues Streamline uses, **after ours** in the same families;
    - `reqs.flags & sl::FeatureRequirementFlags::eVulkanSupported`.
 
    `VulkanInstance` and `VulkanDevice` need a way to receive these (their specs, like `m_OptionalDeviceExtensions`).
@@ -45,6 +54,19 @@ The gate: until `slIsFeatureSupported` says yes on the RTX, nothing else is wort
 5. **`slShutdown()`** before the device and the instance are destroyed.
 
 **The risk:** developers on NVIDIA's forum report that NGX disables DLSS without an `applicationId` from NVIDIA, and that RR shows as unavailable under a temporary identity. The guide only says that without one, `engine` and `engineVersion` are required. If step 1 fails there, the way on is NVIDIA's developer program (an application ID), not code.
+
+**Done 2026-12-09: `slIsFeatureSupported` returns `eOk` on the RTX 5060 Ti (driver 610.88), without an application ID.** NGX maps `eCustom` engines to a generic CMS ID (`sl.log`: `MapProjectId: Found cms id 876232c for engine: custom`), denial value 0, and loads `nvngx_dlssd.dll` 310.9.16. What was written and learned:
+
+- **The code:** `Gram::Streamline` (`GramEngine/…/Renderer/Streamline/Streamline.hpp/.cpp`), a member of `VulkanRenderer` declared before `m_VulkanInstance`, so `slInit` runs first and can still write into the spec. The `sl::` types stay in the `.cpp` (`struct Streamline::Api` behind a `std::unique_ptr`), so the header needs no Streamline include. `SetDevice` (after the device: `slSetVulkanInfo`, then `slIsFeatureSupported`) at the top of the renderer's constructor body; `Shutdown` in a new `~VulkanRenderer`, after a `waitIdle`, since the members are destroyed after its body and the device must still exist.
+- **RR's requirements on this machine:**
+  - instance extensions: `VK_KHR_external_semaphore_capabilities`, `VK_KHR_get_physical_device_properties2`, `VK_KHR_external_memory_capabilities` (core in 1.1, added to `m_ExtensionLayers` anyway);
+  - device extensions: `VK_KHR_push_descriptor`, `VK_NVX_binary_import`, `VK_NVX_image_view_handle`, added to `m_OptionalDeviceExtensions`. Also `VK_KHR_buffer_device_address` and `VK_EXT_buffer_device_address`, both skipped: core in 1.2 (the feature), and the EXT one may not be enabled with the other (VUID-VkDeviceCreateInfo-ppEnabledExtensionNames-03328);
+  - 1.2 features `timelineSemaphore`, `descriptorIndexing`, `bufferDeviceAddress`, none in 1.3: the new `m_ExtraFeatures12`/`13` of `VulkanRendererSpecification`, the base `VulkanDevice::CreateLogicalDevice` starts `features12`/`features13` from (`features12` is now always chained);
+  - **`privateData` (1.3) too, though Streamline doesn't list it:** `sl.common` creates a `VkPrivateDataSlot` (VUID-vkCreatePrivateDataSlot-privateData-04564). Mandatory in 1.3, so always enabled;
+  - **no extra queues** (0 graphics, 0 compute): `VulkanInfo`'s queue indexes are 1, where they would start, and unused;
+  - no hardware scheduling, no V-Sync off; driver 527.64 at least.
+- **The pitfall:** the device extensions' names are Streamline's pointers, valid while the DLL is loaded. A `std::string` copy's `c_str()` dangled, and the device was given garbage names. `AddOnce` compares text through `std::string_view`, for both the `std::string` and the `const char*` lists.
+- **Harmless in the logs:** `NvLowLatencyVk.dll … is NOT correctly signed` (Reflex, through `sl.pcl`: the file isn't there; RR doesn't need it); `Hook sl.common:Vulkan:CmdBindPipeline … is NOT supported` (manual hooking: Streamline can't restore the command buffer's state after `slEvaluateFeature`, each pass binds its own again); NGX's list of missing `nvngx_*.dll` modules (every feature it knows; only `dlssd` matters). Streamline prefers the plugins the driver keeps in `C:\ProgramData\NVIDIA\NGX\models\` (same version) to ours.
 
 ### 2. The scene's inputs
 
@@ -61,6 +83,33 @@ The gate: until `slIsFeatureSupported` says yes on the RTX, nothing else is wort
 
 - **The guides for RR are the first hit's**, like `TransparentGuides` for the pane: a per-frame, clean value.
 - **The jitter.** Today every ray picks a random point in its pixel. RR needs one offset per frame for the whole image (a Halton(2,3) sequence), given as `Constants::jitterOffset` in pixels, with no jitter in the projection matrices. At 1 spp, `CalculateRay` takes the frame's offset instead of a random one.
+
+**The next session starts here (2026-12-09).** The work, in the shaders and `RayTracingScene` (`ProgrammingGuideDLSS_RR.md` §4.1–4.2):
+
+1. **`RayTracing.pass.ron`:**
+   - `guides` (U32): 0 = OIDN's guides, as now; 1 = RR's;
+   - `jitter` (Vec2, pixels from the pixel's centre, in [-0.5, 0.5]) and `fixed_jitter` (U32);
+   - a new output `specular_albedo` (`Rgba16f`), created and bound by `RayTracingScene` like the others.
+
+   Every new field is 0 by default, so the OIDN path doesn't change.
+2. **`RayColor`'s guides with `guides == 1`**, in the `!smoothGlass` branch (and mixed by `share` in `TransparentGuides`):
+   - diffuse albedo: `mat.Albedo * (1 - mat.Metallic) * (1 - mat.Transmission)`;
+   - specular albedo: `EnvBRDFApprox2(lerp(0.04, mat.Albedo, mat.Metallic), mat.Roughness * mat.Roughness, dot(N, V))`, copied from the guide's §4.2.1 (its `**return**` is a markdown slip);
+   - the normal normalized, in world space, with `mat.Roughness` in alpha: ours is already the "linear" roughness NVIDIA means (squared only for GGX). `normalRoughnessMode = ePacked` at step 3.
+
+   New `out` parameters: `firstSpecular` and `firstRoughness`. Through smooth glass, the surface behind, as now.
+3. **No average over frames** with `guides == 1`: `RayGen` writes the guides as they are, without the `lerp` on `AccumulatedFrames`. RR accumulates itself.
+4. **The jitter:** `CalculateRay` takes `Params.Jitter + 0.5` when `fixed_jitter`, else the random point. The values come from `RayTracingScene`'s `Fill`, `Halton(i, 2) - 0.5` and `Halton(i, 3) - 0.5` with `i = frameIndex % 32 + 1`; the same offset goes into `Constants::jitterOffset` at step 3. `PrimaryHit` stays at the pixel's centre, so depth and motion carry no jitter (`motionVectorsJittered = eFalse`).
+5. **Unchanged:**
+   - the color (`result`);
+   - the depth (`kBufferTypeLinearDepth` as it is);
+   - the motion: ours is current minus previous, DLSS wants current → previous normalized, so `mvecScale = { -1/width, -1/height }`.
+
+   **The open question is the motion's format:** the guide asks for RG16F or RG32F, ours is RGBA32F. Tried first as it is. If `sl.log` refuses it, `Rg32f` is added to `PassFormat` and the generator (plumbing, Claude).
+6. **The check before step 3:** a temporary checkbox setting `guides = 1`, the outputs looked at in the Viewport:
+   - the metal dragon black in the diffuse albedo, coloured in the specular one;
+   - the Cornell walls coloured in the diffuse albedo, almost black in the specular one;
+   - with `fixed_jitter`, the noisy image shaking sub-pixel from frame to frame, the same over the whole screen.
 
 ### 3. The pass
 

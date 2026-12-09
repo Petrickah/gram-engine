@@ -57,6 +57,8 @@ struct VulkanRendererSpecification
     std::vector<std::string>                 m_ExtensionLayers  = {};
     std::vector<std::string>                 m_DeviceExtensions = {};
     std::vector<std::string>                 m_ValidationLayers = {};
+    vk::PhysicalDeviceVulkan12Features       m_ExtraFeatures12  = {};   // what a library (Streamline) asks for on top of ours
+    vk::PhysicalDeviceVulkan13Features       m_ExtraFeatures13  = {};
     
     VulkanRendererSpecification(Gram::Application* application, const Gram::GLFWApplicationSpecification& spec)
         : m_Application(application)

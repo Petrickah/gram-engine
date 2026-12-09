@@ -18,9 +18,21 @@ bool VulkanRenderer::RecreateSwapchain()
     return m_VulkanFrame.OnRecreateSwapchain(static_cast<vk::Device>(m_VulkanDevice.GetLogicalDevice()), m_VulkanSwapchain.GetImageCount());
 }
 
+VulkanRenderer::~VulkanRenderer()
+{
+#ifdef GRAM_DLSS_ENABLED
+    // Streamline frees what it made on the device: before the members below destroy it (they go in reverse order).
+    static_cast<vk::Device>(m_VulkanDevice.GetLogicalDevice()).waitIdle();
+    m_Streamline.Shutdown();
+#endif // #ifdef GRAM_DLSS_ENABLED
+}
+
 VulkanRenderer::VulkanRenderer(const VulkanRendererSpecification *rendererSpec)
     : m_RendererSpec(
         * rendererSpec
+    )
+    , m_Streamline(
+        & m_RendererSpec
     )
     , m_VulkanInstance(
         & m_RendererSpec
@@ -68,6 +80,10 @@ VulkanRenderer::VulkanRenderer(const VulkanRendererSpecification *rendererSpec)
         , m_SceneTarget)
 #endif // #ifndef GRAM_EDITOR_ENABLED
 {
+#ifdef GRAM_DLSS_ENABLED
+    m_Streamline.SetDevice(m_VulkanInstance.GetInstance(), m_VulkanDevice.GetPhysicalDevice(), m_VulkanDevice.GetLogicalDevice(), *m_VulkanDevice.GetQueueFamilyIndices().m_GraphicsComputeFamily);
+#endif // #ifdef GRAM_DLSS_ENABLED
+
     // The game adds its own passes (AddPass); the renderer's own come after them, as members: the present
     // pass (no editor: Release, Final), then ImGui (Debug, Release), always drawn last.
     m_Profiler.Create(m_VulkanDevice);

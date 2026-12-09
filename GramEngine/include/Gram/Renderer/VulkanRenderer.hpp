@@ -12,6 +12,7 @@
 #include "Gram/Renderer/VulkanShader.hpp"
 #include "Gram/Renderer/VulkanSurface.hpp"
 #include "Gram/Renderer/VulkanSwapchain.hpp"
+#include "Gram/Renderer/Streamline/Streamline.hpp"
 
 #include <chrono>
 #include <functional>
@@ -31,6 +32,7 @@ struct ImGuiApplicationLayer;
 class VulkanRenderer: public Renderer, public Layer<GLFWApplication>
 {
 public:
+    ~VulkanRenderer();
     VulkanRenderer(const VulkanRendererSpecification* rendererSpec);
 
     template<std::derived_from<VulkanPass> T, typename... Args>
@@ -105,6 +107,9 @@ private:
 
 private:
     VulkanRendererSpecification m_RendererSpec;
+#ifdef GRAM_DLSS_ENABLED
+    Streamline m_Streamline;
+#endif // #ifdef GRAM_DLSS_ENABLED
     VulkanInstance m_VulkanInstance;
     VulkanSurface m_VulkanSurface;
     VulkanDevice m_VulkanDevice;
