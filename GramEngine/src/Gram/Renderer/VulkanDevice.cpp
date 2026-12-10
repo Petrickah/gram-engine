@@ -550,6 +550,30 @@ bool VulkanDevice::IsExtensionEnabled(std::string_view name) const
     return std::find(m_EnabledExtensions.begin(), m_EnabledExtensions.end(), name) != m_EnabledExtensions.end();
 }
 
+VulkanDevice::MemoryBudget VulkanDevice::GetMemoryBudget() const
+{
+    MemoryBudget result;
+    if (!m_VkPhysicalDevice) return result;
+
+    // Core 1.1's vkGetPhysicalDeviceMemoryProperties2, the budget chained after it when the extension is enabled.
+    vk::PhysicalDeviceMemoryBudgetPropertiesEXT budget {};
+    vk::PhysicalDeviceMemoryProperties2         properties {};
+    result.HasBudget = IsExtensionEnabled(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    if (result.HasBudget) properties.pNext = &budget;
+    m_VkPhysicalDevice.getMemoryProperties2(&properties);
+
+    const vk::PhysicalDeviceMemoryProperties& memory = properties.memoryProperties;
+    for (uint32_t heap = 0; heap < memory.memoryHeapCount; heap++)
+    {
+        if (!(memory.memoryHeaps[heap].flags & vk::MemoryHeapFlagBits::eDeviceLocal)) continue;
+        result.Size += memory.memoryHeaps[heap].size;
+        if (!result.HasBudget) continue;
+        result.Usage  += budget.heapUsage[heap];
+        result.Budget += budget.heapBudget[heap];
+    }
+    return result;
+}
+
 std::array<uint8_t, VK_UUID_SIZE> VulkanDevice::GetDeviceUUID() const
 {
     std::array<uint8_t, VK_UUID_SIZE> uuid {};

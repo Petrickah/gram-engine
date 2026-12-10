@@ -9,6 +9,16 @@ GRAM_NAMESPACE_BEGIN
 
 void ProfilerPanel::DrawContents()
 {
+    // Video memory (Task 5.12): the device-local heaps, what this process uses of what the driver lets it use.
+    constexpr double mib = 1024.0 * 1024.0;
+    const VulkanDevice::MemoryBudget memory = m_Renderer.GetDevice().GetMemoryBudget();
+    if (memory.HasBudget)
+    {
+        ImGui::Text("VRAM %.0f of %.0f MiB", static_cast<double>(memory.Usage) / mib, static_cast<double>(memory.Budget) / mib);
+        ImGui::SetItemTooltip("This process's use of the GPU's own memory, of the budget the driver gives it now\n(the heaps hold %.0f MiB; other programs use the rest)", static_cast<double>(memory.Size) / mib);
+    }
+    else ImGui::TextDisabled("VRAM: %.0f MiB, no budget (VK_EXT_memory_budget unavailable)", static_cast<double>(memory.Size) / mib);
+
     const std::vector<VulkanProfiler::Timing>& timings = m_Renderer.GetProfiler().GetTimings();
     if (timings.empty())
     {

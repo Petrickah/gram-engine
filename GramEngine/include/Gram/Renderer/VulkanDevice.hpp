@@ -44,6 +44,11 @@ public:
 
     // Whether an extension was enabled on the logical device: a required one, or an optional one the device offered.
     bool IsExtensionEnabled(std::string_view name) const;
+
+    // The device-local heaps' memory, summed: what this process uses and what the driver lets it use (VK_EXT_memory_budget,
+    // read when asked: cheap, once a frame is fine), or without the extension only their size (Usage 0, HasBudget false).
+    struct MemoryBudget { uint64_t Usage = 0; uint64_t Budget = 0; uint64_t Size = 0; bool HasBudget = false; };
+    MemoryBudget GetMemoryBudget() const;
     // The device's UUID (VkPhysicalDeviceIDProperties), the same one CUDA and OpenImageDenoise report for this GPU.
     std::array<uint8_t, VK_UUID_SIZE> GetDeviceUUID() const;
     // Acceleration structures and ray queries enabled on the logical device (vkRayQueryExtensions and their features).

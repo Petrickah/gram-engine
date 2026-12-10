@@ -82,8 +82,10 @@ struct VulkanRendererSpecification
     std::vector<const char*> GetValidationLayers() const { return ToCStrings(m_ValidationLayers); }
 
     // Enabled when the chosen device offers them, never a reason to reject one: VulkanDevice::IsExtensionEnabled.
+    // Memory budget: what the device's heaps hold and may hold, the Profiler's VRAM line (VulkanDevice::GetMemoryBudget).
     // External memory: buffers another API imports (OpenImageDenoise on CUDA or Metal, VulkanBuffer::CreateExported).
     std::vector<const char*> m_OptionalDeviceExtensions = {
+        VK_EXT_MEMORY_BUDGET_EXTENSION_NAME,
 #ifdef GRAM_VULKAN_EXTERNAL_MEMORY
         vkExternalMemoryExtension,
 #endif // #ifdef GRAM_VULKAN_EXTERNAL_MEMORY

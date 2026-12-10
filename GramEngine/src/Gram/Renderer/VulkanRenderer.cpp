@@ -340,6 +340,9 @@ BenchmarkRecorder::Settings VulkanRenderer::EngineBenchmarkSettings() const
     add("driver",      driver.driverName.data());
     add("driver_info", driver.driverInfo.data());
     add("ray_queries", m_VulkanDevice.HasRayQuery() ? "supported" : "not supported");   // the device's, not the path used
+    // Video memory when the settings are collected (a recording's start, a capture's end): this process's use of the budget.
+    const VulkanDevice::MemoryBudget memory = m_VulkanDevice.GetMemoryBudget();
+    add("vram", memory.HasBudget ? std::format("{} of {} MiB", memory.Usage >> 20, memory.Budget >> 20) : std::string("unknown"));
 
     if (m_SceneTarget)
     {
