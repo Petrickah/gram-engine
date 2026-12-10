@@ -56,6 +56,13 @@ Pass(
         Field(name: "prev_right",           ty: Vec3),
         Field(name: "prev_up",              ty: Vec3),
         Field(name: "prev_forward",         ty: Vec3),
+        // DLSS Ray Reconstruction (Task 5.8, docs/interlude-5.5-dlss.md, step 2): the guides it wants, and one sample
+        // position per frame for the whole image, which it is told (Constants::jitterOffset).
+        Field(name: "guides",               ty: U32),    // 0 = OIDN's (the albedo with its specular share, averaged with the accumulation);
+                                                         // 1 = RR's (diffuse albedo, specular albedo, roughness in the normal's alpha, this frame's own)
+        Field(name: "fixed_jitter",         ty: U32),    // 1: every camera ray of the frame through the same point of its pixel, `jitter`; 0: a random one each
+        Field(name: "jitter",               ty: Vec2),   // pixels from the pixel's centre, in [-0.5, 0.5) (a Halton(2, 3) sequence)
+        Field(name: "show_guide",           ty: U32),    // a check: 0 = the image; 1 diffuse albedo, 2 specular albedo, 3 normal, 4 roughness, written into `result`
     ],
     buffers: [
         Buffer(name: "spheres", element: "SphereData", fields: [
@@ -138,5 +145,6 @@ Pass(
         Storage(name: "albedo", format: Rgba32f),        // auxiliary; primary hit color, no shading
         Storage(name: "normal", format: Rgba32f),        // auxiliary; primary hit normal
         Storage(name: "motion", format: Rgba32f),        // Task 5.6: xy = this pixel minus where its point was last frame, in pixels (written by the raygen, step 2)
+        Storage(name: "specular_albedo", format: Rgba16f), // Task 5.8: the first hit's specular reflectance (EnvBRDFApprox2), with `guides` = 1 only
     ],
 )

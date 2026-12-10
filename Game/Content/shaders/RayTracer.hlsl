@@ -238,10 +238,12 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 
     g_Seed = InitRandom(id.xy, width, Params.FrameIndex);
 
-    float  depth  = 1e6f;
-    float3 color  = 0.0f;
-    float3 albedo = 0.0f;
-    float3 normal = 0.0f;
+    float  depth     = 1e6f;
+    float  roughness = 0.0f;
+    float3 color     = 0.0f;
+    float3 albedo    = 0.0f;
+    float3 specular  = 0.0f;
+    float3 normal    = 0.0f;
     bool   primaryHits = false;
 
     Ray       primary;
@@ -264,10 +266,12 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const uint paths = (!heatMap || wholePath) ? Params.Samples : 0u;
     for (uint sampleCount = 0; sampleCount < paths; sampleCount++)
     {
-        float3 firstAlbedo, firstNormal;
-        color  += RayColor(CalculateRay(Params, id.xy, uint2(width, height)), firstAlbedo, firstNormal) * Params.SampleScale;
-        albedo += firstAlbedo * Params.SampleScale;
-        normal += firstNormal * Params.SampleScale;
+        float3 firstAlbedo, firstNormal, firstSpecular; float firstRoughness;
+        color     += RayColor(CalculateRay(Params, id.xy, uint2(width, height)), firstAlbedo, firstNormal, firstSpecular, firstRoughness) * Params.SampleScale;
+        albedo    += firstAlbedo    * Params.SampleScale;
+        normal    += firstNormal    * Params.SampleScale;
+        specular  += firstSpecular  * Params.SampleScale;
+        roughness += firstRoughness * Params.SampleScale;
     }
 
     if (heatMap)

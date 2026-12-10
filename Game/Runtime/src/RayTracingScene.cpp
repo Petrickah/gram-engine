@@ -72,7 +72,9 @@ RayTracingScene::RayTracingScene(const SkySetup& sky, Gram::VulkanDevice& device
     // The depth also a copy's source: the temporal pass keeps this frame's for the next (Task 5.6).
     m_OutputDepth  = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32Sfloat,          vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc) : nullptr;
     m_OutputMotion = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32G32B32A32Sfloat, vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc) : nullptr;
-    GramCheckVoid(m_OutputColor && m_OutputAlbedo && m_OutputNormal && m_OutputDepth && m_OutputMotion, "the output images were not created; no render target recieved");
+    // DLSS Ray Reconstruction's specular albedo (Task 5.8): written only with RR's guides.
+    m_OutputSpecular = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR16G16B16A16Sfloat, vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc) : nullptr;
+    GramCheckVoid(m_OutputColor && m_OutputAlbedo && m_OutputNormal && m_OutputDepth && m_OutputMotion && m_OutputSpecular, "the output images were not created; no render target recieved");
 
     // The per-frame buffers, host-visible: Upload writes this frame's copy.
     m_SphereBuffers   = Gram::VulkanBuffer::Create<Gram::StorageBuffer<SphereData>>  (device, m_SphereCount);
@@ -99,7 +101,7 @@ static Gram::VulkanBuffer CreateStatic(Gram::VulkanDevice& device, std::span<con
 // the TLAS rebuilt when an instance moved, the outputs at the scene's size, the uniform, and this frame's buffers.
 bool RayTracingScene::Record(vk::CommandBuffer, Gram::VulkanPass::Context ctx)
 {
-    GramCheck(m_OutputColor && m_OutputAlbedo && m_OutputNormal && m_OutputDepth && m_OutputMotion && m_Target, "RayTracingScene: at least one of the images were nullptr");
+    GramCheck(m_OutputColor && m_OutputAlbedo && m_OutputNormal && m_OutputDepth && m_OutputMotion && m_OutputSpecular && m_Target, "RayTracingScene: at least one of the images were nullptr");
 
     // The meshes: packed the first time, and again, with their software trees, once a path that walks them is chosen.
     const bool softwareMeshes = m_PathIndex < m_Paths.size() && m_Paths[m_PathIndex].SoftwareMeshes;
@@ -110,7 +112,7 @@ bool RayTracingScene::Record(vk::CommandBuffer, Gram::VulkanPass::Context ctx)
     if (m_TlasDirty && ctx.Device.HasRayQuery()) BuildTlas(ctx.Device);
 
     // Before the ray tracers record: a resize recreates the images, which their base passes see as a new generation.
-    for (const std::shared_ptr<Gram::VulkanRenderTarget>& output : { m_OutputColor, m_OutputAlbedo, m_OutputNormal, m_OutputDepth, m_OutputMotion })
+    for (const std::shared_ptr<Gram::VulkanRenderTarget>& output : { m_OutputColor, m_OutputAlbedo, m_OutputNormal, m_OutputDepth, m_OutputMotion, m_OutputSpecular })
     {
         output->RequestExtent(m_Target->GetImage().GetExtent(), m_Quality.RenderScale);
         output->ApplyRequestedExtent();
@@ -580,6 +582,21 @@ bool RayTracingScene::PackScene()
     return spheresChanged || instancesChanged || materialsChanged || lightsChanged;
 }
 
+// The radical inverse of `index` in `base`: its digits mirrored behind the point. Successive indexes fill [0, 1)
+// evenly, each new one in the largest gap left (a Halton sequence: one base per axis, 2 and 3).
+static float Halton(uint32_t index, uint32_t base)
+{
+    float fraction = 1.0f;
+    float result   = 0.0f;
+    while (index > 0)
+    {
+        fraction /= static_cast<float>(base);
+        result   += fraction * static_cast<float>(index % base);
+        index    /= base;
+    }
+    return result;
+}
+
 // The camera and the settings, once per frame: what every ray tracer's uniform holds (CopyParams). The compute
 // kernel's own fields (the BVH switch, the heat map) get their defaults here; that pass sets them after the copy.
 void RayTracingScene::UpdateParams()
@@ -646,6 +663,11 @@ void RayTracingScene::UpdateParams()
     m_Changed                        = restart;
     const uint32_t accumulatedFrames = m_Accumulation ? m_Accumulation(restart) : 0u;
 
+    // One sample position per frame for the whole image (Task 5.8): DLSS Ray Reconstruction is told where it sampled.
+    // Halton(2, 3) over 32 frames, from index 1 (index 0 is the pixel's corner), centred on the pixel.
+    const uint32_t  phase  = m_FrameCounter % 32u + 1u;
+    const glm::vec2 jitter = m_FixedJitter ? glm::vec2(Halton(phase, 2) - 0.5f, Halton(phase, 3) - 0.5f) : glm::vec2(0.0f);
+
     m_Params = RayTracingParams
     {
         .Position            = position, .TanHalfFovY  = tanHalfFovY,
@@ -681,6 +703,10 @@ void RayTracingScene::UpdateParams()
         .PrevRight           = last.Right,
         .PrevUp              = last.Up,
         .PrevForward         = last.Forward,
+        .Guides              = m_DlssGuides ? 1u : 0u,
+        .FixedJitter         = m_FixedJitter ? 1u : 0u,
+        .Jitter              = jitter,
+        .ShowGuide           = m_ShowGuide,
     };
 }
 
@@ -1001,6 +1027,25 @@ void RayTracingScene::DrawRayTracerUI()
         changed |= ImGui::SliderScalar("Glossy bounces",       ImGuiDataType_U32, &m_CameraControls.GlossyBounces,       &minBounces, &maxBounces);
         changed |= ImGui::SliderScalar("Transmission bounces", ImGuiDataType_U32, &m_CameraControls.TransmissionBounces, &noBounces, &maxBounces);
         changed |= ImGui::Checkbox("Caustics", &m_CameraControls.Caustics);   // off, as the fireflies they make never settle without MIS
+    }
+
+    // DLSS Ray Reconstruction's inputs (Task 5.8, step 2), checked by eye before its pass exists.
+    if (ImGui::CollapsingHeader("DLSS Ray Reconstruction"))
+    {
+        bool guides = m_DlssGuides;
+        if (ImGui::Checkbox("RR guides", &guides)) SetDlssGuides(guides);
+        ImGui::SetItemTooltip("Diffuse and specular albedo, roughness in the normal's alpha, each frame its own.\nOff: OIDN's guides.");
+        ImGui::Checkbox("One jitter per frame", &m_FixedJitter);
+        ImGui::SetItemTooltip("Every camera ray of a frame through the same point of its pixel (Halton 2, 3).\nOff: a random point per ray.");
+        if (m_FixedJitter) ImGui::TextDisabled("jitter %+.3f, %+.3f px", m_Params.Jitter.x, m_Params.Jitter.y);
+
+        constexpr std::array shown { "Image", "Diffuse albedo", "Specular albedo", "Normal", "Roughness" };
+        int show = static_cast<int>(m_ShowGuide);
+        if (ImGui::Combo("Show", &show, shown.data(), static_cast<int>(shown.size())))
+        {
+            m_ShowGuide    = static_cast<uint32_t>(show);
+            m_SceneChanged = true;   // the accumulation starts over on what's shown
+        }
     }
 
     // The lights are entities (DirectionalLight, edited in the Inspector); here, what isn't one: the sky's share.

@@ -94,9 +94,11 @@ void RayGen()
     g_Seed = InitRandom(pixel, size.x, Params.FrameIndex);
 
     float  depth       = 1e6f;
+    float  roughness   = 0.0f;
     float3 color       = 0.0f;
     float3 albedo      = 0.0f;
     float3 normal      = 0.0f;
+    float3 specular    = 0.0f;
     float2 motion      = 0.0f;
     bool   valid       = false;
     bool   primaryHits = false;
@@ -130,23 +132,29 @@ void RayGen()
     // The paths: for the image. RayColor's one call: one copy of it.
     for (uint sampleCount = 0; sampleCount < Params.Samples; sampleCount++)
     {
-        float3 firstAlbedo, firstNormal;
-        color  += RayColor(CalculateRay(Params, pixel, size), firstAlbedo, firstNormal) * Params.SampleScale;
-        albedo += firstAlbedo * Params.SampleScale;
-        normal += firstNormal * Params.SampleScale;
+        float3 firstAlbedo, firstNormal, firstSpecular; float firstRoughness;
+        color     += RayColor(CalculateRay(Params, pixel, size), firstAlbedo, firstNormal, firstSpecular, firstRoughness) * Params.SampleScale;
+        albedo    += firstAlbedo    * Params.SampleScale;
+        normal    += firstNormal    * Params.SampleScale;
+        specular  += firstSpecular  * Params.SampleScale;
+        roughness += firstRoughness * Params.SampleScale;
     }
 
-    if (Params.AccumulatedFrames > 0)
+    if (Params.AccumulatedFrames > 0 && Params.Guides == 0)
     {
         const float weight = 1.0f / float(Params.AccumulatedFrames + 1);
-        albedo = lerp(Albedo[pixel].rgb, albedo, weight);
-        normal = lerp(Normal[pixel].rgb, normal, weight);
+        albedo   = lerp(        Albedo[pixel].rgb, albedo,   weight);
+        normal   = lerp(        Normal[pixel].rgb, normal,   weight);
+        specular = lerp(SpecularAlbedo[pixel].rgb, specular, weight);
     }
 
-    Depth [pixel] = depth;
-    Albedo[pixel] = float4(albedo, 1.0f);
-    Normal[pixel] = float4(normal, 1.0f);
-    Motion[pixel] = float4(motion, 0.0f, valid ? 1.0f : 0.0f);
+    if (Params.Guides != 0 && dot(normal, normal) > 0.0f) normal = normalize(normal);
+
+            Depth [pixel] = depth;
+            Albedo[pixel] = float4(albedo,   1.0f);
+            Normal[pixel] = float4(normal,   Params.Guides != 0 ? roughness : 1.0f); // RR: roughness in alpha (ePacked)
+            Motion[pixel] = float4(motion,   0.0f, valid ? 1.0f : 0.0f);
+    SpecularAlbedo[pixel] = float4(specular, 1.0f);
 
     // The Ray Tracer panel's Mark non-finite samples (Task 5.1b): a NaN or infinite sample in magenta, kept until the
     // accumulation restarts. Alpha 0.5 marks it, for this shader next frame and for Accumulate, which takes it whole
@@ -161,7 +169,11 @@ void RayGen()
         }
     }
 
-    Result[pixel] = float4(color, 1.0f);
+         if (Params.ShowGuide == 0) Result[pixel] = float4(color,    1.0f);
+    else if (Params.ShowGuide == 1) Result[pixel] = float4(albedo,   1.0f);
+    else if (Params.ShowGuide == 2) Result[pixel] = float4(specular, 1.0f);
+    else if (Params.ShowGuide == 3) Result[pixel] = float4(normal * 0.5f + 0.5f, 1.0f);
+    else if (Params.ShowGuide == 4) Result[pixel] = float4(roughness.xxx, 1.0f);
 }
 
 [shader("miss")]

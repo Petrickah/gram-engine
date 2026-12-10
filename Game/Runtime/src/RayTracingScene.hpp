@@ -108,6 +108,13 @@ public:
     std::shared_ptr<Gram::VulkanRenderTarget>& GetOutputAlbedo() { return m_OutputAlbedo; }
     std::shared_ptr<Gram::VulkanRenderTarget>& GetOutputNormal() { return m_OutputNormal; }
     std::shared_ptr<Gram::VulkanRenderTarget>& GetOutputMotion() { return m_OutputMotion; }   // Task 5.6: the motion vectors
+    std::shared_ptr<Gram::VulkanRenderTarget>& GetOutputSpecularAlbedo() { return m_OutputSpecular; }   // Task 5.8: RR's guide
+
+    // DLSS Ray Reconstruction's inputs (Task 5.8): its guides instead of OIDN's, and one sample position per frame.
+    // This frame's jitter, in pixels from the pixel's centre: what Constants::jitterOffset is told (0 without it).
+    void      SetDlssGuides(bool enabled) { if (m_DlssGuides != enabled) { m_DlssGuides = enabled; m_SceneChanged = true; } }
+    void      SetFixedJitter(bool enabled) { m_FixedJitter = enabled; }
+    glm::vec2 GetJitter() const { return m_Params.Jitter; }
     vk::Extent2D GetExtent() const { return m_OutputColor ? m_OutputColor->GetImage().GetExtent() : vk::Extent2D {}; }
 
     // The lens's settings, for the depth of field post-process (the same camera, simulated afterwards).
@@ -167,7 +174,11 @@ private:
     std::shared_ptr<Gram::VulkanRenderTarget> m_OutputAlbedo;
     std::shared_ptr<Gram::VulkanRenderTarget> m_OutputNormal;
     std::shared_ptr<Gram::VulkanRenderTarget> m_OutputMotion;
-    SkySun                                    m_SkySun;   // before m_Skybox: loading the sky fills it
+    std::shared_ptr<Gram::VulkanRenderTarget> m_OutputSpecular;
+    bool                                      m_DlssGuides  = false;   // Task 5.8: RR's guides (the uniform's `guides`)
+    bool                                      m_FixedJitter = false;   // one sample position per frame, Halton(2, 3)
+    uint32_t                                  m_ShowGuide   = 0;       // a check: a guide written into the color instead
+    SkySun                                   m_SkySun;   // before m_Skybox: loading the sky fills it
     Gram::VulkanImage                         m_Skybox;
 
     RayTracingParams        m_Params           = {};             // this frame's uniform, for every pass (CopyParams)
@@ -292,6 +303,7 @@ void RayTracingScene::Bind(Pass& pass, Gram::VulkanDevice& device, Bound& bound)
         pass.SetImage(Params::NormalBinding, m_OutputNormal);
         pass.SetImage(Params::DepthBinding,  m_OutputDepth);
         pass.SetImage(Params::MotionBinding, m_OutputMotion);
+        pass.SetImage(Params::SpecularAlbedoBinding, m_OutputSpecular);
     }
 
     // The buffers, again whenever the meshes were packed again (PackGeometries waited for the queue first).

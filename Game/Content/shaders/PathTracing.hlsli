@@ -38,6 +38,32 @@ static const uint  g_NoObject    = 0xFFFFFFFF;   // HitRecord's Instance or Sphe
 static const float g_TieDistance = 1e-4f;   // metres: two hits closer than this are a tie (coplanar faces, objects touching)
 static const float g_Epsilon     = 1e-4f;   // a denominator's floor (products of cosines, densities): no unit, unlike g_TieDistance
 
+// Nvidia DLSS Ray Reconstruction BRDF
+float3 EnvBRDFApprox2(float3 SpecularColor, float alpha, float NoV) 
+{ 
+    NoV = abs(NoV); 
+    // [Ray Tracing Gems, Chapter 32]
+    float4 X; 
+    X.x = 1.f; 
+    X.y = NoV; 
+    X.z = NoV * NoV; 
+    X.w = NoV * X.z; 
+    float4 Y; 
+    Y.x = 1.f; 
+    Y.y = alpha; 
+    Y.z = alpha * alpha; 
+    Y.w = alpha * Y.z; 
+    float2x2 M1 = float2x2(0.99044f, -1.28514f, 1.29678f, -0.755907f); 
+    float3x3 M2 = float3x3(1.f, 2.92338f, 59.4188f, 20.3225f, -27.0302f, 222.592f, 121.563f, 626.13f, 316.627f); 
+    float2x2 M3 = float2x2(0.0365463f, 3.32707, 9.0632f, -9.04756); 
+    float3x3 M4 = float3x3(1.f, 3.59685f, -1.36772f, 9.04401f, -16.3174f, 9.22949f, 5.56589f, 19.7886f, -20.2123f); 
+    float bias = dot(mul(M1, X.xy), Y.xy) * rcp(dot(mul(M2, X.xyw), Y.xyw)); 
+    float scale = dot(mul(M3, X.xy), Y.xy) * rcp(dot(mul(M4, X.xzw), Y.xyw)); 
+    // This is a hack for specular reflectance of 0
+    bias *= saturate(SpecularColor.g * 50); 
+    return mad(SpecularColor, max(0, scale), max(0, bias));
+}
+
 float Reflectance(float cosine, float refractionIndex)
 {
     float r0 = (1.0f - refractionIndex) / (1.0f + refractionIndex);
@@ -236,7 +262,10 @@ uint InitRandom(uint2 pixel, uint width, uint frame)
 
 Ray CalculateRay(in PassParams cam, uint2 pixel, uint2 size)
 {
-    const float2 jitter = float2(RandomFloat(g_Seed), RandomFloat(g_Seed));
+    float2 jitter;
+    if (cam.FixedJitter != 0) jitter = cam.Jitter + 0.5f;
+    else                      jitter = float2(RandomFloat(g_Seed), RandomFloat(g_Seed));
+
     float2  pixelSample = (pixel + jitter) / float2(size) * 2.0f - 1.0f;
     pixelSample.y = -pixelSample.y;
 
@@ -656,18 +685,30 @@ float3 HeatRamp(float t)
 
 // The denoiser's guides through see-through surfaces (Transparency): every layer in its share, the same values
 // the color's samples average to, but in one frame, without noise (Task 5.13).
-void TransparentGuides(in Ray ray, in HitRecord hit, out float3 albedo, out float3 normal)
+void TransparentGuides(in Ray ray, in HitRecord hit, out float3 albedo, out float3 normal, out float3 specular, out float roughness)
 {
-    albedo = 0.0f;
-    normal = 0.0f;
+    albedo       = 0.0f;
+    normal       = 0.0f;
+    specular     = 0.0f;
+    roughness    = 0.0f;
     float weight = 1.0f;                       // how much of the ray still goes on
+
     for (uint layer = 0; layer < 4; layer++)
     {
-        const MaterialData m = Materials[hit.MaterialIndex];
-        const float share = weight * (1.0f - m.Transparency);
-        albedo += share * (m.Transmission > 0.0f ? 1.0f : m.Albedo);   // rough glass white, as RayColor's
+        const MaterialData mat = Materials[hit.MaterialIndex];
+        const float3 V     = -1.0f * ray.Direction;
+        const float3 N     = hit.Normal;
+        const float3 F0    = lerp(0.04f, mat.Albedo, mat.Metallic);
+        const float  share = weight * (1.0f - mat.Transparency);
+        if (Params.Guides == 1)
+        {
+            albedo    += share * mat.Albedo * (1.0f - mat.Metallic) * (1.0f - mat.Transmission);
+            specular  += share * lerp(EnvBRDFApprox2(F0, mat.Roughness * mat.Roughness, dot(N, V)), 1.0f, mat.Transmission);
+            roughness += share * mat.Roughness;
+        }
+        else albedo += share * (mat.Transmission > 0.0f ? 1.0f : mat.Albedo);   // OIDN's: rough glass white
         normal += share * hit.Normal;
-        weight *= m.Transparency;
+        weight *= mat.Transparency;
 
         if (weight < 0.01f) return;
 
@@ -678,7 +719,7 @@ void TransparentGuides(in Ray ray, in HitRecord hit, out float3 albedo, out floa
 
 // One path's light: its rays (the HitScene at the top of the loop) and, at each diffuse hit, one shadow ray to one
 // light (SampleLight). Called once in the kernel (see HitScene for why it matters).
-float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal)
+float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal, out float3 firstSpecular, out float firstRoughness)
 {
     float3 radiance     = 0.0f;
     float3 attenuation  = 1.0f;
@@ -688,8 +729,10 @@ float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal)
     uint3  bounces      = 0;       // per lobe (diffuse, glossy, transmission), against Params' limits; MaxBounces caps them all
     bool   auxDone      = false;   // the denoiser's albedo and normal are set: the first surface past smooth glass
 
-    firstAlbedo = 0.0f;            // `out`: never the caller's value; stays 0 when the camera's ray reaches the sky
-    firstNormal = 0.0f;
+    firstAlbedo    = 0.0f;         // `out`: never the caller's value; stays 0 when the camera's ray reaches the sky
+    firstNormal    = 0.0f;
+    firstSpecular  = 0.0f;
+    firstRoughness = 0.0f;
 
     for (uint bounce = 0; bounce < Params.MaxBounces; bounce++)
     {
@@ -719,18 +762,31 @@ float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal)
         {
             if (bounce == 0 && mat.Transparency > 0.0f)
             {
-                TransparentGuides(ray, hitRecord, firstAlbedo, firstNormal);
+                TransparentGuides(ray, hitRecord, firstAlbedo, firstNormal, firstSpecular, firstRoughness);
                 auxDone = true;
             }
             else if (!smoothGlass)
             {
-                firstAlbedo = saturate(attenuation * (mat.Transmission > 0.0f ? 1.0f : mat.Albedo));
                 firstNormal = N;
+                if (Params.Guides == 1)
+                {
+                    const float3 F0 = lerp(0.04f, mat.Albedo, mat.Metallic);
+                    firstAlbedo     = attenuation * mat.Albedo * (1.0f - mat.Metallic) * (1.0f - mat.Transmission);
+                    firstSpecular   = attenuation * lerp(EnvBRDFApprox2(F0, mat.Roughness * mat.Roughness, dot(N, V)), 1.0f, mat.Transmission);
+                    firstRoughness  = mat.Roughness;
+                }
+                else firstAlbedo = saturate(attenuation * (mat.Transmission > 0.0f ? 1.0f : mat.Albedo));   // OIDN's, as before
             }
             else if (bounce == 0)
             {
-                firstAlbedo = 1.0f;
                 firstNormal = N;
+                firstAlbedo = 1.0f;
+                if (Params.Guides == 1)
+                {
+                    firstAlbedo    = 0.0f;
+                    firstSpecular  = 1.0f;
+                    firstRoughness = mat.Roughness;
+                }
             }
         }
 

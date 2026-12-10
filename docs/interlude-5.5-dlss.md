@@ -5,8 +5,8 @@
 | Step | State |
 |---|---|
 | 1. Streamline up | Done: RR supported on the RTX, without an NVIDIA application ID |
-| 2. The scene's inputs | Next: the guides RR wants and a jitter per frame, in the shaders (*The next session starts here*) |
-| 3. `DlssRRPass` | Then: the frame's constants, the options, the tags, the evaluation |
+| 2. The scene's inputs | Done 2026-12-10: RR's guides and one jitter per frame, checked by eye |
+| 3. `DlssRRPass` | Next: the frame's constants, the options, the tags, the evaluation |
 | 4. Measurements | Last: against Task 5.13's `Both` |
 
 DLSS Ray Reconstruction (RR) denoises and upscales in one pass, over time: it takes the noisy 1-spp image at a lower resolution, plus the guides and the motion, and returns the clean image at the screen's resolution. Task 5.13 left the alternative at its best: OIDN between two temporal passes, 30.6 FPS on the dragon's orbit, still blotchy in motion. RR is measured against that, on the same recordings and captures. NVIDIA only, through NVIDIA's Streamline SDK on Vulkan. OIDN and the temporal passes stay for every other GPU.
@@ -84,7 +84,7 @@ The gate: until `slIsFeatureSupported` says yes on the RTX, nothing else is wort
 - **The guides for RR are the first hit's**, like `TransparentGuides` for the pane: a per-frame, clean value.
 - **The jitter.** Today every ray picks a random point in its pixel. RR needs one offset per frame for the whole image (a Halton(2,3) sequence), given as `Constants::jitterOffset` in pixels, with no jitter in the projection matrices. At 1 spp, `CalculateRay` takes the frame's offset instead of a random one.
 
-**The next session starts here (2026-12-09).** The work, in the shaders and `RayTracingScene` (`ProgrammingGuideDLSS_RR.md` §4.1–4.2):
+**What step 2 did (done 2026-12-10).** In the shaders (the user) and `RayTracingScene` (Claude: the uniform's fields, the `specular_albedo` output, Halton in `UpdateParams`, the panel's *DLSS Ray Reconstruction* header with *RR guides*, *One jitter per frame* and *Show*) (`ProgrammingGuideDLSS_RR.md` §4.1–4.2):
 
 1. **`RayTracing.pass.ron`:**
    - `guides` (U32): 0 = OIDN's guides, as now; 1 = RR's;
