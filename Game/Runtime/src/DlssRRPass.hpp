@@ -41,6 +41,8 @@ public:
     // The ray tracer's resolution for a scene target this size in the current mode: asked by the scene every frame
     // on this chain (RayTracingScene::SetRenderExtent), so cached per (mode, size).
     std::optional<vk::Extent2D> GetRenderExtent(vk::Extent2D target);
+    // Any mode's, for the UI: asked again each time, not cached, not logged.
+    std::optional<vk::Extent2D> PreviewRenderExtent(Mode mode, vk::Extent2D target) const { return m_Streamline.GetRenderExtent(mode, target); }
 
     // DLSS's resources are freed when the chain is left (the denoiser switched back to OIDN): after this frame is
     // submitted (OnPresented), as for a mode change.

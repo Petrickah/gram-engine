@@ -31,7 +31,9 @@ struct Streamline::Api
     PFun_slFreeResources*           FreeResources          = nullptr;
     PFun_slDLSSDGetOptimalSettings* GetOptimalSettings     = nullptr;
     PFun_slDLSSDSetOptions*         SetOptions             = nullptr;
-    sl::FeatureRequirements         Requirements {};
+    PFN_vkGetDeviceProcAddr         GetDeviceProcAddr      = nullptr;
+    SwapchainFunctions              SwapchainFunctions     = {};
+    sl::FeatureRequirements         Requirements           = {};
 };
 
 // Adds a name to a list of extensions unless it's already there, comparing the text.
@@ -171,7 +173,18 @@ bool Streamline::SetDevice(VkInstance instance, VkPhysicalDevice physicalDevice,
     {
         m_Api->GetFeatureFunction(sl::kFeatureDLSS_RR, "slDLSSDGetOptimalSettings", reinterpret_cast<void*&>(m_Api->GetOptimalSettings));
         m_Api->GetFeatureFunction(sl::kFeatureDLSS_RR, "slDLSSDSetOptions",         reinterpret_cast<void*&>(m_Api->SetOptions));
-        m_Supported = m_Api->GetOptimalSettings && m_Api->SetOptions;
+
+        auto& swapchainFunctions = m_Api->SwapchainFunctions;
+        if (!m_Api->GetDeviceProcAddr) { GramError("Streamline: sl.interposer exports no vkGetDeviceProcAddr"); return false; }
+        swapchainFunctions.CreateSwapchainKHR    = reinterpret_cast<PFN_vkCreateSwapchainKHR   >(m_Api->GetDeviceProcAddr(device, "vkCreateSwapchainKHR"   ));
+        swapchainFunctions.DestroySwapchainKHR   = reinterpret_cast<PFN_vkDestroySwapchainKHR  >(m_Api->GetDeviceProcAddr(device, "vkDestroySwapchainKHR"  ));
+        swapchainFunctions.GetSwapchainImagesKHR = reinterpret_cast<PFN_vkGetSwapchainImagesKHR>(m_Api->GetDeviceProcAddr(device, "vkGetSwapchainImagesKHR"));
+        swapchainFunctions.AcquireNextImageKHR   = reinterpret_cast<PFN_vkAcquireNextImageKHR  >(m_Api->GetDeviceProcAddr(device, "vkAcquireNextImageKHR"  ));
+        swapchainFunctions.QueuePresentKHR       = reinterpret_cast<PFN_vkQueuePresentKHR      >(m_Api->GetDeviceProcAddr(device, "vkQueuePresentKHR"      ));
+        swapchainFunctions.DeviceWaitIdle        = reinterpret_cast<PFN_vkDeviceWaitIdle       >(m_Api->GetDeviceProcAddr(device, "vkDeviceWaitIdle"       ));
+
+        if (const char* missing = swapchainFunctions.FirstMissing()) GramError("Streamline: the manual hooking has no proxy for {}", missing);
+        m_Supported = m_Api->GetOptimalSettings && m_Api->SetOptions && swapchainFunctions.IsComplete();
     }
 
     return m_Supported;
@@ -218,6 +231,7 @@ Streamline::Streamline(Gram::VulkanRendererSpecification* renderSpec)
     m_Api->SetTagForFrame         = m_Api->Library.FindSymbol<PFun_slSetTagForFrame*>("slSetTagForFrame");
     m_Api->EvaluateFeature        = m_Api->Library.FindSymbol<PFun_slEvaluateFeature*>("slEvaluateFeature");
     m_Api->FreeResources          = m_Api->Library.FindSymbol<PFun_slFreeResources*>("slFreeResources");
+    m_Api->GetDeviceProcAddr      = m_Api->Library.FindSymbol<PFN_vkGetDeviceProcAddr>("vkGetDeviceProcAddr");
 
     sl::Preferences pref {};
     pref.renderAPI = sl::RenderAPI::eVulkan;
@@ -355,6 +369,11 @@ void Streamline::FreeResources()
 
     const sl::Result freeResult = m_Api->FreeResources(sl::kFeatureDLSS_RR, sl::ViewportHandle { 0u });
     if (freeResult != sl::Result::eOk) { GramError("Streamline: free resources {}", sl::getResultAsStr(freeResult)); return; }
+}
+
+const SwapchainFunctions& Streamline::GetSwapchainFunctions() const
+{
+    return m_Api->SwapchainFunctions;
 }
 
 GRAM_NAMESPACE_END

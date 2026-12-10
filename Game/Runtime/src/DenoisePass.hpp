@@ -66,11 +66,7 @@ public:
     void AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings& settings) const;
 
 #ifdef GRAM_IMGUI_ENABLED
-    void DrawDenoiserUI();
-    void RegisterPanels(std::unique_ptr<Gram::Editor>& editor)
-    {
-        editor->AddPanel("Debug/Denoiser", [this] { DrawDenoiserUI(); });
-    }
+    void DrawDenoiserUI();   // drawn by main.cpp's Debug/Denoiser panel, under its OIDN header
 #endif // #ifdef GRAM_IMGUI_ENABLED
 
 private:

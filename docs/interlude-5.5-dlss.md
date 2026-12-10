@@ -6,9 +6,9 @@
 |---|---|
 | 1. Streamline up | Done: RR supported on the RTX, without an NVIDIA application ID |
 | 2. The scene's inputs | Done 2026-12-10: RR's guides and one jitter per frame, checked by eye |
-| 3. `DlssRRPass` | Done 2026-12-10: RR draws, from its first frame; the game crashes on exit after an RR run |
-| 3e. The manual hooking's swapchain proxies | Next: `presentCommon()` never runs without them, the likely cause of the crash |
-| 4. Measurements | Last: against Task 5.13's `Both` |
+| 3. `DlssRRPass` | Done 2026-12-10: RR draws, from its first frame |
+| 3e. The manual hooking's swapchain proxies | Done 2026-12-10: the crash on exit after an RR run is gone |
+| 4. Measurements | Next: against Task 5.13's `Both` |
 
 DLSS Ray Reconstruction (RR) denoises and upscales in one pass, over time: it takes the noisy 1-spp image at a lower resolution, plus the guides and the motion, and returns the clean image at the screen's resolution. Task 5.13 left the alternative at its best: OIDN between two temporal passes, 30.6 FPS on the dragon's orbit, still blotchy in motion. RR is measured against that, on the same recordings and captures. NVIDIA only, through NVIDIA's Streamline SDK on Vulkan. OIDN and the temporal passes stay for every other GPU.
 
@@ -155,6 +155,26 @@ First look (`build/episode-5.5/captures/5.8-first-look/`, the dragon paused, 64 
 ### 3e. The manual hooking's swapchain proxies
 
 With `eUseManualHooking`, `ProgrammingGuideManualHooking.md` (sections 2.0 and 4.2) makes some Vulkan calls mandatory through Streamline's proxies: `vkCreateSwapchainKHR`, `vkDestroySwapchainKHR`, `vkGetSwapchainImagesKHR`, `vkAcquireNextImageKHR`, `vkQueuePresentKHR`, `vkDeviceWaitIdle` (and the surface's, `vkCreateWin32SurfaceKHR`/`vkDestroySurfaceKHR`, which GLFW makes here). The proxies come from the `vkGetDeviceProcAddr` that `sl.interposer.dll` exports; every other call stays Vulkan's own. Without the present, `sl.common`'s `presentCommon()` never runs: "incorrect behavior and memory growth", the likely cause of the exception at shutdown. The user's: `VulkanSwapchain` and `VulkanFrame` call the proxies when Streamline is ready.
+
+Done 2026-12-10 (started by the user, finished by Claude):
+- `Gram::SwapchainFunctions` (`Renderer/SwapchainFunctions.hpp`): the six `PFN_vk*`, `IsComplete`, `FirstMissing`. Plain Vulkan, so it compiles without DLSS (the Mac, mingw).
+- `Streamline::SetDevice` fills it through the interposer's `vkGetDeviceProcAddr`; RR is supported only when all six are there. `GetSwapchainFunctions`.
+- `VulkanRenderer::InitStreamline`, the swapchain's last constructor argument in the initializer list: `SetDevice` before the swapchain is made, then the functions, or `nullptr` (Vulkan's own) when DLSS isn't supported.
+- `VulkanSwapchain` wraps each call (`CreateSwapchainKHR`, `DestroySwapchainKHR`, `GetSwapchainImagesKHR` private; `AcquireNextImage`, `Present`, `WaitIdle` public): the proxy when it has the functions, else Vulkan's own. `VulkanFrame::Begin` acquires through it, `VulkanDevice::Submit` presents through it, `Recreate` waits through it.
+- `~VulkanRenderer`: after `slShutdown`, `ForgetFunctions`, so the swapchain's destructor (a member, run after the body) doesn't call a proxy Streamline no longer has.
+
+Checked: `Shutdown Result::eOk` and exit 0 in DLAA, Quality (twice) and Performance, and on OIDN's chain (Release, the dragon, 8 frames). Debug's validation layers are silent. A window resize with RR on (`Recreate` through the proxies) is still to be tried by hand.
+
+After 3e, from trying RR in the editor (2026-12-10):
+- **The jitter.** A still image shook with *One jitter per frame* on, and stood still with it off. Two causes:
+  - The guides and the motion came from `PrimaryHit`'s ray through the pixel's centre, while the colour was jittered. On a still camera the motion was `-jitter`, a new one every frame. The user's fix: `PrimaryHit` and `RayGen`'s motion start from `pixel + Jitter + 0.5`, as `CalculateRay` does.
+  - What was left, on random-objects' and book's fine edges: the sign. DLSS wants our jitter negated on both axes (`DlssRRPass`: `frame.Jitter = -m_Scene.GetJitter()`), found by flipping each axis live.
+- **The *Debug/Denoiser* panel** holds both chains: the radio buttons, then only the chosen one's collapsing header.
+  - *OIDN + Temporal*: OIDN's settings (no panel of its own now) and the accumulation's (the old *Debug/Accumulation*).
+  - *DLSS Ray Reconstruction*: the mode, each with its render resolution and `render -> output` next to it; the history; and RR's inputs (guides, jitter, *Show*), moved from the *Ray Tracer* panel.
+  - No temporal pass on RR's chain: RR keeps its own history and wants the raw 1-spp frame.
+- **The Profiler** lists the last frame's passes only, in their order: the inactive chain's passes leave it, and the GPU total no longer adds them. Their smoothed times are kept for when they run again.
+- **First impressions, unmeasured:** 4K Quality ~30 FPS and Ultra Performance ~60 in motion; 1080p Quality ~80 and Ultra Performance ~145. The fastest modes trail in motion, the best ones far less. To look at in step 4: the Halton sequence has 32 phases, and DLSS asks for at least 8 × the scale squared (72 in Ultra Performance).
 
 ### 4. Measured
 

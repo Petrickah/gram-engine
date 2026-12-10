@@ -48,12 +48,17 @@ void VulkanProfiler::BeginFrame(vk::CommandBuffer cmd, uint32_t frameIndex)
 
         if (read == vk::Result::eSuccess)
         {
+            // Only this frame's passes, in the order they ran: one that stopped running (an inactive chain, Task 5.8)
+            // leaves the list, and comes back with its old smoothed time if it runs again.
+            std::vector<Timing> smoothed;
+            smoothed.reserve(names.size());
             for (size_t i = 0; i < names.size(); i++)
             {
                 const float ms = static_cast<float>(stamps[2 * i + 1] - stamps[2 * i]) * m_Period / 1'000'000.0f;   // ticks → ns → ms
-                Smooth(names[i], ms);
+                smoothed.push_back({ names[i], Smooth(names[i], ms) });
                 m_FrameTimings.push_back({ names[i], ms });
             }
+            m_Timings = std::move(smoothed);
         }
     }
 
@@ -77,14 +82,12 @@ void VulkanProfiler::End(vk::CommandBuffer cmd)
     cmd.writeTimestamp2(vk::PipelineStageFlagBits2::eAllCommands, *m_Pools[m_Frame], m_Query++);
 }
 
-void VulkanProfiler::Smooth(const std::string& name, float ms)
+float VulkanProfiler::Smooth(const std::string& name, float ms)
 {
-    for (Timing& timing : m_Timings)
-    {
-        if (timing.Name == name) { timing.Ms = 0.9f * timing.Ms + 0.1f * ms; return; }   // mostly the past, a bit of the new
-    }
-    
-    m_Timings.push_back({ name, ms });   // first time seen: keeps the order passes run in
+    // Every pass ever measured keeps its smoothed time here, so switching chains back and forth doesn't start over.
+    const auto [it, first] = m_History.try_emplace(name, ms);
+    if (!first) it->second = 0.9f * it->second + 0.1f * ms;   // mostly the past, a bit of the new
+    return it->second;
 }
 
 GRAM_NAMESPACE_END

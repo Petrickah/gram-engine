@@ -120,13 +120,21 @@ void RayGen()
             prevPos = mul(inst.PrevObjectToWorld, float4(local, 1.0f)).xyz;
         }
 
-        motion      = float2(pixel + 0.5f) - PrevCameraProjection(prevPos - Params.PrevPosition, size, valid);
+        float2 offset;
+        if (Params.FixedJitter != 0) offset = Params.Jitter + 0.5f;
+        else                         offset = 0.5f;
+
+        motion      = float2(pixel + offset) - PrevCameraProjection(prevPos - Params.PrevPosition, size, valid);
         depth       = primaryHit.Distance * dot(primary.Direction, Params.Forward);   // along the camera's axis; 1e6 = sky
         primaryHits = true;
     }
     else
     {
-        motion = float2(pixel + 0.5f) - PrevCameraProjection(primary.Direction, size, valid);
+        float2 offset;
+        if (Params.FixedJitter != 0) offset = Params.Jitter + 0.5f;
+        else                         offset = 0.5f;
+
+        motion = float2(pixel + offset) - PrevCameraProjection(primary.Direction, size, valid);
     }
 
     // The paths: for the image. RayColor's one call: one copy of it.

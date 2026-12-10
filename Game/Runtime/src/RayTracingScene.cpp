@@ -1036,25 +1036,6 @@ void RayTracingScene::DrawRayTracerUI()
         changed |= ImGui::Checkbox("Caustics", &m_CameraControls.Caustics);   // off, as the fireflies they make never settle without MIS
     }
 
-    // DLSS Ray Reconstruction's inputs (Task 5.8, step 2), checked by eye before its pass exists.
-    if (ImGui::CollapsingHeader("DLSS Ray Reconstruction"))
-    {
-        bool guides = m_DlssGuides;
-        if (ImGui::Checkbox("RR guides", &guides)) SetDlssGuides(guides);
-        ImGui::SetItemTooltip("Diffuse and specular albedo, roughness in the normal's alpha, each frame its own.\nOff: OIDN's guides.");
-        ImGui::Checkbox("One jitter per frame", &m_FixedJitter);
-        ImGui::SetItemTooltip("Every camera ray of a frame through the same point of its pixel (Halton 2, 3).\nOff: a random point per ray.");
-        if (m_FixedJitter) ImGui::TextDisabled("jitter %+.3f, %+.3f px", m_Params.Jitter.x, m_Params.Jitter.y);
-
-        constexpr std::array shown { "Image", "Diffuse albedo", "Specular albedo", "Normal", "Roughness" };
-        int show = static_cast<int>(m_ShowGuide);
-        if (ImGui::Combo("Show", &show, shown.data(), static_cast<int>(shown.size())))
-        {
-            m_ShowGuide    = static_cast<uint32_t>(show);
-            m_SceneChanged = true;   // the accumulation starts over on what's shown
-        }
-    }
-
     // The lights are entities (DirectionalLight, edited in the Inspector); here, what isn't one: the sky's share.
     if (ImGui::CollapsingHeader("Lights", ImGuiTreeNodeFlags_DefaultOpen))
     {
@@ -1086,6 +1067,25 @@ void RayTracingScene::DrawRayTracerUI()
     }
 
     if (changed) m_SceneChanged = true;
+}
+
+// DLSS Ray Reconstruction's inputs (Task 5.8, step 2): in the Debug/Denoiser panel, under RR's header.
+void RayTracingScene::DrawDlssInputsUI()
+{
+    bool guides = m_DlssGuides;
+    if (ImGui::Checkbox("RR guides", &guides)) SetDlssGuides(guides);
+    ImGui::SetItemTooltip("Diffuse and specular albedo, roughness in the normal's alpha, each frame its own.\nOff: OIDN's guides.");
+    ImGui::Checkbox("One jitter per frame", &m_FixedJitter);
+    ImGui::SetItemTooltip("Every camera ray of a frame through the same point of its pixel (Halton 2, 3).\nOff: a random point per ray.");
+    if (m_FixedJitter) ImGui::TextDisabled("jitter %+.3f, %+.3f px", m_Params.Jitter.x, m_Params.Jitter.y);
+
+    constexpr std::array shown { "Image", "Diffuse albedo", "Specular albedo", "Normal", "Roughness" };
+    int show = static_cast<int>(m_ShowGuide);
+    if (ImGui::Combo("Show", &show, shown.data(), static_cast<int>(shown.size())))
+    {
+        m_ShowGuide    = static_cast<uint32_t>(show);
+        m_SceneChanged = true;   // the accumulation starts over on what's shown
+    }
 }
 #endif // #ifdef GRAM_IMGUI_ENABLED
 

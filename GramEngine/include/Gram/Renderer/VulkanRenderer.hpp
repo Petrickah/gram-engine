@@ -109,6 +109,9 @@ private:
     void RequestBenchmarkCapture();
     bool SaveScreenshot(const std::filesystem::path& path);
 
+    // After the device, before the swapchain: Streamline sees the swapchain created (manual hooking).
+    const SwapchainFunctions* InitStreamline();
+
 private:
     VulkanRendererSpecification m_RendererSpec;
 #ifdef GRAM_DLSS_ENABLED

@@ -4,6 +4,7 @@
 GRAM_NAMESPACE_BEGIN
 
 class VulkanFrame;
+class VulkanSwapchain;
 struct VulkanRendererSpecification;
 
 // One family does graphics and compute (the spec guarantees one exists on any device with
@@ -28,7 +29,8 @@ public:
 
 public:
     // Returns the present result as-is: eSuboptimalKHR / eErrorOutOfDateKHR mean "recreate the swapchain", not "failed".
-    vk::Result Submit(vk::Fence fence, const vk::SubmitInfo& submitInfo, const vk::PresentInfoKHR& presentInfo);
+    // Submits, then presents through the swapchain (its own functions or Streamline's proxy, Task 5.8 step 3e).
+    vk::Result Submit(vk::Fence fence, const vk::SubmitInfo& submitInfo, const vk::PresentInfoKHR& presentInfo, VulkanSwapchain& swapchain);
     vk::Result Submit(std::function<vk::Result(vk::CommandBuffer)> callback);
     bool AreExtensionsSupported(const VulkanRendererSpecification* rendererSpec);
 

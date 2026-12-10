@@ -82,7 +82,7 @@ std::optional<VulkanFrame::Active> VulkanFrame::Begin(vk::Device device, VulkanS
 {
     GramVulkanCheck_(device.waitForFences(1, &m_InFlightFences[m_FrameIndex], vk::True, UINT64_MAX), "VulkanFrame::Begin: wait for fences failed", return std::nullopt);
 
-    vk::Result result = device.acquireNextImageKHR(swapChain.GetSwapchain(), UINT64_MAX, m_CompleteSemaphores[m_FrameIndex], nullptr, &m_ImageIndex);
+    vk::Result result = swapChain.AcquireNextImage(m_CompleteSemaphores[m_FrameIndex], m_ImageIndex);
     if (result == vk::Result::eErrorOutOfDateKHR)
     {
         // Nothing was acquired (the semaphore isn't signaled and the fence is still signaled),
@@ -199,7 +199,7 @@ bool VulkanFrame::End(VulkanFrame::Active& frame, VulkanDevice& device, VulkanSw
         .pResults             = nullptr       // Optional
     };
 
-    const vk::Result result = device.Submit(static_cast<vk::Fence>(GetInFlightFence(frame.FrameIndex)), submitInfo, presentInfo);
+    const vk::Result result = device.Submit(static_cast<vk::Fence>(GetInFlightFence(frame.FrameIndex)), submitInfo, presentInfo, swapChain);
 
     // The member, not frame.FrameIndex: Active is this frame's copy, the next Begin reads m_FrameIndex.
     // Advanced on the stale path too: the submit happened, so this frame's fence is in use.

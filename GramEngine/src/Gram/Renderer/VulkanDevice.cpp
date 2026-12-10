@@ -1,5 +1,6 @@
 #include "Gram/Renderer/Common.hpp"
 #include "Gram/Renderer/VulkanDevice.hpp"
+#include "Gram/Renderer/VulkanSwapchain.hpp"
 
 #ifdef GRAM_IMGUI_ENABLED
 #include <imgui.h>
@@ -69,7 +70,7 @@ VulkanDevice::~VulkanDevice()
     if (m_VkDevice) m_VkDevice.destroy();
 }
 
-vk::Result VulkanDevice::Submit(vk::Fence fence, const vk::SubmitInfo& submitInfo, const vk::PresentInfoKHR& presentInfo)
+vk::Result VulkanDevice::Submit(vk::Fence fence, const vk::SubmitInfo& submitInfo, const vk::PresentInfoKHR& presentInfo, VulkanSwapchain& swapchain)
 {
     if (!m_QueueFamilyIndices.IsComplete())
     {
@@ -82,11 +83,8 @@ vk::Result VulkanDevice::Submit(vk::Fence fence, const vk::SubmitInfo& submitInf
 
     GramVulkanCheckResult(graphicsQueue.submit(1, &submitInfo, fence), "request failed to submit");
 
-    // The C call on purpose: vk::Queue::presentKHR asserts on anything but success/suboptimal
-    // under VULKAN_HPP_NO_EXCEPTIONS, and eErrorOutOfDateKHR is a normal outcome on resize
-    // or minimize that the caller recovers from by recreating the swapchain.
-    const VkPresentInfoKHR& rawPresentInfo = presentInfo;
-    return static_cast<vk::Result>(vkQueuePresentKHR(static_cast<VkQueue>(presentQueue), &rawPresentInfo));
+    // Through the swapchain: Vulkan's own vkQueuePresentKHR, or Streamline's proxy when DLSS is on.
+    return swapchain.Present(presentQueue, presentInfo);
 }
 
 vk::Result VulkanDevice::Submit(std::function<vk::Result(vk::CommandBuffer)> callback)

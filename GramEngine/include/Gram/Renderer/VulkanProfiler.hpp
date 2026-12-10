@@ -2,6 +2,8 @@
 
 #include "Gram/Renderer/VulkanDevice.hpp"
 
+#include <unordered_map>
+
 #ifdef GRAM_VULKAN_RENDERER
 GRAM_NAMESPACE_BEGIN
 
@@ -26,7 +28,7 @@ public:
     const std::vector<Timing>& GetFrameTimings() const { return m_FrameTimings; }   // the same frame, raw: for recordings
 
 private:
-    void Smooth(const std::string& name, float ms);
+    float Smooth(const std::string& name, float ms);   // the name's smoothed time, with ms in it
 
     vk::Device m_Device = {};
     float      m_Period = 0.0f;   // ns per tick
@@ -40,7 +42,8 @@ private:
     uint32_t m_Frame = 0;   // the slot being recorded now
     uint32_t m_Query = 0;   // the next free query in it
 
-    std::vector<Timing> m_Timings;
+    std::vector<Timing> m_Timings;        // the passes of the last frame read back, in their order
+    std::unordered_map<std::string, float> m_History;   // every pass measured, smoothed: kept while its chain is off
     std::vector<Timing> m_FrameTimings;   // empty when nothing was read back this frame
 };
 

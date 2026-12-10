@@ -2,6 +2,7 @@
 #include "Gram/Renderer/VulkanRenderTarget.hpp"
 #include "Gram/Renderer/VulkanRenderer.hpp"
 #include "Gram/Renderer/VulkanBuffer.hpp"
+#include "Gram/Renderer/Streamline/Streamline.hpp"
 
 // stb_image_write's code, compiled once, here (its reader, stb_image, is compiled in VulkanImage.cpp).
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -27,6 +28,8 @@ VulkanRenderer::~VulkanRenderer()
     // (sl.common's shutdown raised an exception with the feature still allocated).
     m_Passes.clear();
     m_Streamline.Shutdown();
+    // The proxies are gone with Streamline: the swapchain's destructor (a member, after this body) uses Vulkan's own.
+    m_VulkanSwapchain.ForgetFunctions();
 #endif // #ifdef GRAM_DLSS_ENABLED
 }
 
@@ -56,6 +59,7 @@ VulkanRenderer::VulkanRenderer(const VulkanRendererSpecification *rendererSpec)
         , static_cast<vk::PhysicalDevice>(m_VulkanDevice.GetPhysicalDevice())
         , static_cast<vk::SurfaceKHR>(m_VulkanSurface.GetSurface())
         , m_VulkanDevice.AreExtensionsSupported(&m_RendererSpec)
+        , InitStreamline()
     )
     , m_VulkanFrame(
         & m_RendererSpec
@@ -83,21 +87,6 @@ VulkanRenderer::VulkanRenderer(const VulkanRendererSpecification *rendererSpec)
         , m_SceneTarget)
 #endif // #ifndef GRAM_EDITOR_ENABLED
 {
-#ifdef GRAM_DLSS_ENABLED
-    m_Streamline.SetDevice(m_VulkanInstance.GetInstance(), m_VulkanDevice.GetPhysicalDevice(), m_VulkanDevice.GetLogicalDevice(), *m_VulkanDevice.GetQueueFamilyIndices().m_GraphicsComputeFamily);
-    std::optional<vk::Extent2D> inputExtent            = m_VulkanSwapchain.GetExtent2D();
-    std::optional<vk::Extent2D> outputDlaa             = m_Streamline.GetRenderExtent(Streamline::DlssMode::Dlaa,             inputExtent.value());
-    std::optional<vk::Extent2D> outputQuality          = m_Streamline.GetRenderExtent(Streamline::DlssMode::Quality,          inputExtent.value());
-    std::optional<vk::Extent2D> outputBalanced         = m_Streamline.GetRenderExtent(Streamline::DlssMode::Balanced,         inputExtent.value());
-    std::optional<vk::Extent2D> outputPerformance      = m_Streamline.GetRenderExtent(Streamline::DlssMode::Performance,      inputExtent.value());
-    std::optional<vk::Extent2D> outputUltraPerformance = m_Streamline.GetRenderExtent(Streamline::DlssMode::UltraPerformance, inputExtent.value());
-    if (outputDlaa.has_value())             GramInfo("Streamline: DLSS Mode DLAA, output extent {}x{} px, render extent {}x{} px",              inputExtent->width, inputExtent->height, outputDlaa->width, outputDlaa->height);
-    if (outputQuality.has_value())          GramInfo("Streamline: DLSS Mode Quality, output extent {}x{} px, render extent {}x{} px",           inputExtent->width, inputExtent->height, outputQuality->width, outputQuality->height);
-    if (outputBalanced.has_value())         GramInfo("Streamline: DLSS Mode Balanced, output extent {}x{} px, render extent {}x{} px",          inputExtent->width, inputExtent->height, outputBalanced->width, outputBalanced->height);
-    if (outputPerformance.has_value())      GramInfo("Streamline: DLSS Mode Performance, output extent {}x{} px, render extent {}x{} px",       inputExtent->width, inputExtent->height, outputPerformance->width, outputPerformance->height);
-    if (outputUltraPerformance.has_value()) GramInfo("Streamline: DLSS Mode Ultra Performance, output extent {}x{} px, render extent {}x{} px", inputExtent->width, inputExtent->height, outputUltraPerformance->width, outputUltraPerformance->height);
-#endif // #ifdef GRAM_DLSS_ENABLED
-
     // The game adds its own passes (AddPass); the renderer's own come after them, as members: the present
     // pass (no editor: Release, Final), then ImGui (Debug, Release), always drawn last.
     m_Profiler.Create(m_VulkanDevice);
@@ -367,6 +356,17 @@ BenchmarkRecorder::Settings VulkanRenderer::EngineBenchmarkSettings() const
     }
     add("disabled_passes", disabled.empty() ? "none" : disabled);
     return settings;
+}
+
+// Runs in the initializer list, before the swapchain is made: with DLSS its calls go through Streamline's proxies
+// (manual hooking, Task 5.8 step 3e), so the device must be known to Streamline first. nullptr = Vulkan's own.
+const SwapchainFunctions* VulkanRenderer::InitStreamline()
+{
+#ifdef GRAM_DLSS_ENABLED
+    m_Streamline.SetDevice(m_VulkanInstance.GetInstance(), m_VulkanDevice.GetPhysicalDevice(), m_VulkanDevice.GetLogicalDevice(), *m_VulkanDevice.GetQueueFamilyIndices().m_GraphicsComputeFamily);
+    if (m_Streamline.IsSupported()) return &m_Streamline.GetSwapchainFunctions();
+#endif
+    return nullptr;
 }
 
 GRAM_NAMESPACE_END

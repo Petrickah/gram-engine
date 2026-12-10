@@ -157,9 +157,11 @@ Gram::Streamline::DlssFrame DlssRRPass::BuildFrame()
         .NormalRoughness = Describe(*m_Scene.GetOutputNormal()),
     };
 
-    // Ours: in pixels, from the pixel's centre. Our motion is this frame's position minus the last one's, in pixels;
+    // The jitter: ours is where the scene sampled, in pixels from the centre (y down); DLSS wants it negated on both
+    // axes (tried 2026-12-10: either sign kept shakes a still image, both flipped it's as steady as without jitter).
+    // Our motion is this frame's position minus the last one's, in pixels;
     // DLSS wants the last one's minus this one's, normalized: -1 / size.
-    frame.Jitter      = m_Scene.GetJitter();
+    frame.Jitter      = -m_Scene.GetJitter();
     frame.MotionScale = glm::vec2(-1.0f / static_cast<float>(render.width), -1.0f / static_cast<float>(render.height));
 
     frame.CameraPosition = params.Position;

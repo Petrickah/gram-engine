@@ -445,7 +445,7 @@ private:
         DenoisePass& denoisePass = m_VulkanRenderer->AddPass<DenoisePass>(device, std::array { accumulatePass.GetOutput(), scene.GetOutputAlbedo(), scene.GetOutputNormal() }, vk::Format::eR32G32B32A32Sfloat);
         clean = denoisePass.GetOutputColor();
         denoiserLatency = [&denoisePass] { return denoisePass.IsEnabled() ? denoisePass.GetLatency() : 0u; };
-        GramImGuiOnly(denoisePass.RegisterPanels(m_Editor));
+        m_DenoisePass = &denoisePass;   // its settings under the Debug/Denoiser panel's OIDN header
         m_VulkanRenderer->SetBenchmarkSettings([this, &scene, &denoisePass](Gram::BenchmarkRecorder::Settings& settings)
         {
             settings.push_back({ "scene", std::string(m_Scene.Name) });
@@ -470,7 +470,7 @@ private:
         // keeps), and this pass keeps a history of the denoised frames through motion, so they stop flickering. It
         // writes back into the denoised image, so the passes after it read it either way. With it, Accumulate is
         // disabled (one frame through to the denoiser); without it, Accumulate averages before the denoiser, as
-        // before. UseTemporal picks one: the Debug/Accumulation panel or GRAM_ACCUMULATION=accumulate|temporal; the
+        // before. UseTemporal picks one: the Debug/Denoiser panel (OIDN's header) or GRAM_ACCUMULATION=accumulate|temporal; the
         // temporal one by default on the pipeline path, the only one writing motion vectors.
         auto& temporalPass = m_VulkanRenderer->AddPass<TemporalPass>(device, temporal, clean, scene.GetOutputMotion(), scene.GetOutputDepth(),
             [this, &scene]
@@ -496,7 +496,7 @@ private:
         m_TemporalPass       = &temporalPass;
         m_TemporalBeforePass = &temporalBeforePass;
         m_RayTracingScene    = &scene;
-        // GRAM_TEMPORAL_ORDER=after|before|both: where the temporal pass runs (the Debug/Accumulation panel's Order).
+        // GRAM_TEMPORAL_ORDER=after|before|both: where the temporal pass runs (the Debug/Denoiser panel's Order).
         if (const char* order = std::getenv("GRAM_TEMPORAL_ORDER"))
         {
             const std::string_view value = order;
@@ -621,7 +621,6 @@ private:
                 if (parsed) dlssPass.SetMode(*parsed);
                 else GramWarning("GRAM_DLSS_MODE: {} is none of dlaa, quality, balanced, performance, ultra-performance", mode);
             }
-            GramImGuiOnly(m_Editor->AddPanel("Debug/Denoiser", [this] { DrawDenoiserUI(); }));
         }
 #endif // #ifdef GRAM_DLSS_ENABLED
         // GRAM_DENOISER=oidn|dlss-rr: which chain draws (OIDN + Temporal by default).
@@ -666,7 +665,7 @@ private:
     enum class TemporalOrder { After, Before, Both };
     static constexpr const char* TemporalOrderNames[] = { "after", "before", "both" };
 
-    // The temporal pass's settings (Task 5.6), the Debug/Accumulation panel's, and its count.
+    // The temporal pass's settings (Task 5.6), under the Debug/Denoiser panel's OIDN header, and its count.
     struct TemporalSettings
     {
         uint32_t      MaxHistory     = 32;      // frames kept while anything moves
@@ -686,6 +685,9 @@ private:
     TemporalPass*          m_TemporalPass       = nullptr;   // after the denoiser
     TemporalPass*          m_TemporalBeforePass = nullptr;   // before it
     RayTracingScene*       m_RayTracingScene    = nullptr;
+#ifdef GRAM_OIDN_ENABLED
+    DenoisePass*           m_DenoisePass        = nullptr;
+#endif // #ifdef GRAM_OIDN_ENABLED
 
     // Which chain draws (Task 5.8): OIDN's (Accumulate or the temporal passes, Denoise, DepthOfField, ToneMapping,
     // Resample, Sharpen) or DLSS Ray Reconstruction's (DlssRR, ToneMappingRR). The other one's passes are inactive.
@@ -1057,30 +1059,80 @@ private:
         ImGui::EndDisabled();
     }
 
-#ifdef GRAM_DLSS_ENABLED
-    // Task 5.8: which chain denoises, and DLSS RR's mode (its render resolution for the scene's size).
+    // The Debug/Denoiser panel (Task 5.8): which chain draws, where DLSS RR is supported, then only that chain's
+    // settings. RR keeps its own history: the temporal passes and Accumulate aren't on its chain.
     void DrawDenoiserUI()
     {
-        if (ImGui::RadioButton("OIDN + Temporal", !m_UseDlss)) UseDlss(false);
-        ImGui::SetItemTooltip("OpenImageDenoise on each frame, the temporal passes around it (Debug/Accumulation), FSR 1 for the render scale");
-        ImGui::SameLine();
-        if (ImGui::RadioButton("DLSS Ray Reconstruction", m_UseDlss)) UseDlss(true);
-        ImGui::SetItemTooltip("NVIDIA's denoiser and upscaler in one, from 1 sample per pixel at its render resolution, with its own history");
-
-        ImGui::BeginDisabled(!m_UseDlss);
-        int mode = static_cast<int>(m_DlssPass->GetMode());
-        if (ImGui::Combo("Mode", &mode, DlssRRPass::ModeNames, static_cast<int>(std::size(DlssRRPass::ModeNames))))
+#ifdef GRAM_DLSS_ENABLED
+        if (m_DlssPass)
         {
-            m_DlssPass->SetMode(static_cast<DlssRRPass::Mode>(mode));
-            RestartAccumulation();
+            if (ImGui::RadioButton("OIDN + Temporal", !m_UseDlss)) UseDlss(false);
+            ImGui::SetItemTooltip("OpenImageDenoise on each frame, the temporal passes around it, FSR 1 for the render scale");
+            ImGui::SameLine();
+            if (ImGui::RadioButton("DLSS Ray Reconstruction", m_UseDlss)) UseDlss(true);
+            ImGui::SetItemTooltip("NVIDIA's denoiser and upscaler in one, from 1 sample per pixel at its render resolution, with its own history");
+        }
+        if (m_UseDlss)
+        {
+            if (ImGui::CollapsingHeader("DLSS Ray Reconstruction##header", ImGuiTreeNodeFlags_DefaultOpen)) DrawDlssUI();
+            return;
+        }
+#endif // #ifdef GRAM_DLSS_ENABLED
+        if (!ImGui::CollapsingHeader("OIDN + Temporal##header", ImGuiTreeNodeFlags_DefaultOpen)) return;
+#ifdef GRAM_OIDN_ENABLED
+        if (m_DenoisePass)
+        {
+            ImGui::SeparatorText("OpenImageDenoise");
+            ImGui::PushID("oidn");
+            m_DenoisePass->DrawDenoiserUI();
+            ImGui::PopID();
+        }
+#endif // #ifdef GRAM_OIDN_ENABLED
+        ImGui::SeparatorText("Accumulation");
+        DrawAccumulationUI();
+    }
+
+#ifdef GRAM_DLSS_ENABLED
+    // DLSS RR's mode (its render resolution for the scene's size), its history, then the scene's inputs to it.
+    void DrawDlssUI()
+    {
+        // Each mode with the resolution RR starts from to reach the scene's (the viewport's, or Display's fixed one).
+        const vk::Extent2D output = m_VulkanRenderer->GetSceneTarget()->GetImage().GetExtent();
+        const auto modeLabel = [&](DlssRRPass::Mode mode)
+        {
+            const char* name = DlssRRPass::ModeNames[static_cast<uint32_t>(mode)];
+            const std::optional<vk::Extent2D> render = m_DlssPass->PreviewRenderExtent(mode, output);
+            return render ? std::format("{} ({} x {})", name, render->width, render->height) : std::string(name);
+        };
+        const DlssRRPass::Mode current = m_DlssPass->GetMode();
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 16.0f);
+        if (ImGui::BeginCombo("Mode", modeLabel(current).c_str()))
+        {
+            for (uint32_t i = 0; i < std::size(DlssRRPass::ModeNames); ++i)
+            {
+                const auto mode = static_cast<DlssRRPass::Mode>(i);
+                if (ImGui::Selectable(modeLabel(mode).c_str(), mode == current) && mode != current)
+                {
+                    m_DlssPass->SetMode(mode);
+                    RestartAccumulation();
+                }
+                if (mode == current) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
         }
         ImGui::SetItemTooltip("The ray tracer's resolution: DLAA the scene's own, Quality 2/3 of it on each axis, Balanced 58%%, Performance half, Ultra Performance a third");
+        if (const std::optional<vk::Extent2D> render = m_DlssPass->PreviewRenderExtent(current, output))
+        {
+            ImGui::SameLine();
+            ImGui::TextDisabled("%u x %u -> %u x %u", render->width, render->height, output.width, output.height);
+        }
         if (m_RayTracingScene)
         {
             const vk::Extent2D render = m_RayTracingScene->GetExtent();
             ImGui::Text("Ray tracer: %u x %u, %llu frames of history", render.width, render.height, static_cast<unsigned long long>(m_AccumulatedSamples / std::max(1u, m_RayTracingScene->GetSamplesPerFrame())));
+            ImGui::SeparatorText("Inputs");
+            m_RayTracingScene->DrawDlssInputsUI();
         }
-        ImGui::EndDisabled();
     }
 #endif // #ifdef GRAM_DLSS_ENABLED
 #endif // #ifdef GRAM_VULKAN_RENDERER
@@ -1092,7 +1144,7 @@ private:
         // The game's own panels: in Debug next to the engine's, in Release the only ones, to test the game with.
         m_Editor->AddPanel("Debug/Greeting", [this] { DrawGameUI(); });
         m_Editor->AddPanel("Debug/Display",  [this] { DrawDisplayUI(); });
-        GramVulkanOnly(m_Editor->AddPanel("Debug/Accumulation", [this] { DrawAccumulationUI(); }));
+        GramVulkanOnly(m_Editor->AddPanel("Debug/Denoiser", [this] { DrawDenoiserUI(); }));   // OIDN + Temporal, or DLSS RR
         GramEditorOnly(m_Editor->GetInspector().Select(m_GreetingEntity));
     }
 

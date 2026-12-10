@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Gram/Renderer/VulkanImage.hpp"
+#include "Gram/Renderer/SwapchainFunctions.hpp"
 
 #ifdef GRAM_VULKAN_RENDERER
 GRAM_NAMESPACE_BEGIN
@@ -23,7 +24,7 @@ struct SwapChainSupportDetails
 class VulkanSwapchain : private UniqueObject
 {
 public:
-    VulkanSwapchain(const VulkanRendererSpecification* rendererSpec, QueueFamilyIndices& indices, vk::Device device, vk::PhysicalDevice physicalDevice, vk::SurfaceKHR surface, bool extensionsSupported = false);
+    VulkanSwapchain(const VulkanRendererSpecification* rendererSpec, QueueFamilyIndices& indices, vk::Device device, vk::PhysicalDevice physicalDevice, vk::SurfaceKHR surface, bool extensionsSupported = false, const SwapchainFunctions* functions = nullptr);
     ~VulkanSwapchain();
 
 public:
@@ -50,15 +51,27 @@ public:
     const vk::ImageView&        GetSwapchainImageView(uint32_t imageIndex)  const { return m_SwapchainImages[imageIndex].View; }
     // How the image was last used, for VulkanFrame's transitions. Rebuilt with the images in Recreate().
     VulkanImage::State&         GetSwapchainImageState(uint32_t imageIndex)       { return m_SwapchainImages[imageIndex]; }
+
+    // The swapchain's calls, through the functions given at construction (Streamline's proxies, Task 5.8 step 3e) or
+    // Vulkan's own. The results as Vulkan gives them: eSuboptimalKHR and eErrorOutOfDateKHR mean "recreate".
+    vk::Result AcquireNextImage(vk::Semaphore signal, uint32_t& imageIndex);
+    vk::Result Present(vk::Queue queue, const vk::PresentInfoKHR& presentInfo);
+    vk::Result WaitIdle();
+    // The functions are given until the one who gave them is gone: after slShutdown, Vulkan's own again.
+    void ForgetFunctions() { m_Functions = nullptr; }
     
 private:
     bool Build(bool showDebug);
     bool CreateSwapchain(std::vector<VulkanImage::State>& swapchainImages, QueueFamilyIndices& indices, uint32_t requestedImageCount, const vk::SurfaceFormatKHR& surfaceFormat, const vk::Extent2D& extent, const vk::PresentModeKHR& presentMode);
     bool CreateSwapchainImageView(vk::ImageView& imageView, const vk::Image& image, const vk::SurfaceFormatKHR& surfaceFormat);
     bool QuerySwapchainSupport(const vk::PhysicalDevice& device, SwapChainSupportDetails& supportDetails, bool extensionsSupported);
+    vk::Result CreateSwapchainKHR(const vk::SwapchainCreateInfoKHR& info, vk::SwapchainKHR& swapchain);
+    void       DestroySwapchainKHR(vk::SwapchainKHR swapchain);
+    vk::Result GetSwapchainImagesKHR(uint32_t& count, vk::Image* images);
 
 private:
     const VulkanRendererSpecification* m_RendererSpec = nullptr;
+    const SwapchainFunctions*          m_Functions    = nullptr;   // nullptr: Vulkan's own
     QueueFamilyIndices* m_Indices = nullptr;
     bool m_ExtensionsSupported = false;
 

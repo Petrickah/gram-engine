@@ -1,12 +1,18 @@
 #pragma once
 
+#include "Gram/Renderer/SwapchainFunctions.hpp"
+
 #ifdef GRAM_DLSS_ENABLED
 GRAM_NAMESPACE_BEGIN
 
 class Streamline: public Gram::UniqueObject
 {
+private:
+    struct Api;
+
 public:
     enum class DlssMode : uint32_t { Dlaa, Quality, Balanced, Performance, UltraPerformance };
+
     explicit Streamline(Gram::VulkanRendererSpecification* renderSpec);
     ~Streamline();
 
@@ -59,8 +65,11 @@ public:
     // DLSS's own resources (its history, its network) for the viewport: on a mode change, or when the chain is left.
     void FreeResources();
 
+    // The manual hooking's proxies for the swapchain's calls (from sl.interposer's vkGetDeviceProcAddr, after SetDevice):
+    // the swapchain and the frame call them instead of Vulkan's, so sl.common sees every present.
+    const SwapchainFunctions& GetSwapchainFunctions() const;
+
 private:
-    struct Api;
     std::unique_ptr<Api> m_Api;
     bool                 m_Supported = false;
     bool                 m_Ready     = false;

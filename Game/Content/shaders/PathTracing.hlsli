@@ -865,7 +865,11 @@ float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal, out 
 
 bool PrimaryHit(in PassParams cam, uint2 pixel, uint2 size, out Ray ray, out HitRecord hit)
 {
-    float2 ndc = (pixel + 0.5f) / float2(size) * 2.0f - 1.0f;
+    float2 offset;
+    if (cam.FixedJitter != 0) offset = cam.Jitter + 0.5f;
+    else                      offset = 0.5f;
+
+    float2 ndc = (pixel + offset) / float2(size) * 2.0f - 1.0f;
     ndc.y = -ndc.y;
 
     ray.Origin    = cam.Position;

@@ -97,6 +97,8 @@ public:
 
 #ifdef GRAM_IMGUI_ENABLED
     void DrawRayTracerUI();
+    // DLSS RR's inputs (guides, jitter, what's shown): drawn by main.cpp's Debug/Denoiser panel, under RR's header.
+    void DrawDlssInputsUI();
     void RegisterPanels(std::unique_ptr<Gram::Editor>& editor)
     {
         editor->AddPanel("Debug/Ray Tracer", [this] { DrawRayTracerUI(); });

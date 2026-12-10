@@ -12,11 +12,12 @@ VulkanSwapchain::~VulkanSwapchain()
     vk::Device device = m_Device;
     for (VulkanImage::State& image : m_SwapchainImages) device.destroyImageView(image.View);
     
-    if (m_Swapchain) device.destroySwapchainKHR(m_Swapchain);
+    if (m_Swapchain) DestroySwapchainKHR(m_Swapchain);
 }
 
-VulkanSwapchain::VulkanSwapchain(const VulkanRendererSpecification* rendererSpec, QueueFamilyIndices& indices, vk::Device device, vk::PhysicalDevice physicalDevice, vk::SurfaceKHR surface, bool extensionsSupported)
+VulkanSwapchain::VulkanSwapchain(const VulkanRendererSpecification* rendererSpec, QueueFamilyIndices& indices, vk::Device device, vk::PhysicalDevice physicalDevice, vk::SurfaceKHR surface, bool extensionsSupported, const SwapchainFunctions* functions)
     : m_RendererSpec(rendererSpec)
+    , m_Functions(functions && functions->IsComplete() ? functions : nullptr)
     , m_Indices(&indices)
     , m_ExtensionsSupported(extensionsSupported)
     , m_Device(device)
@@ -34,10 +35,57 @@ bool VulkanSwapchain::Recreate()
     if (!m_RendererSpec || !m_Device || !m_PhysicalDevice) return false;
 
     // The old images and views may still be in flight.
-    vk::Device device = m_Device;
-    GramVulkanCheck(device.waitIdle(), "waiting for the device before recreating the swapchain failed");
+    GramVulkanCheck(WaitIdle(), "waiting for the device before recreating the swapchain failed");
 
     return Build(false);
+}
+
+vk::Result VulkanSwapchain::CreateSwapchainKHR(const vk::SwapchainCreateInfoKHR& info, vk::SwapchainKHR& swapchain)
+{
+    vk::Device device = m_Device;
+    if (!m_Functions) return device.createSwapchainKHR(&info, nullptr, &swapchain);
+
+    VkSwapchainKHR handle = VK_NULL_HANDLE;
+    const VkResult result = m_Functions->CreateSwapchainKHR(m_Device, reinterpret_cast<const VkSwapchainCreateInfoKHR*>(&info), nullptr, &handle);
+    swapchain = handle;
+    return static_cast<vk::Result>(result);
+}
+
+void VulkanSwapchain::DestroySwapchainKHR(vk::SwapchainKHR swapchain)
+{
+    vk::Device device = m_Device;
+    if (!m_Functions) { device.destroySwapchainKHR(swapchain); return; }
+    m_Functions->DestroySwapchainKHR(m_Device, static_cast<VkSwapchainKHR>(swapchain), nullptr);
+}
+
+vk::Result VulkanSwapchain::GetSwapchainImagesKHR(uint32_t& count, vk::Image* images)
+{
+    vk::Device device = m_Device;
+    if (!m_Functions) return device.getSwapchainImagesKHR(m_Swapchain, &count, images);
+    return static_cast<vk::Result>(m_Functions->GetSwapchainImagesKHR(m_Device, static_cast<VkSwapchainKHR>(m_Swapchain), &count, reinterpret_cast<VkImage*>(images)));
+}
+
+vk::Result VulkanSwapchain::AcquireNextImage(vk::Semaphore signal, uint32_t& imageIndex)
+{
+    vk::Device device = m_Device;
+    if (!m_Functions) return device.acquireNextImageKHR(m_Swapchain, UINT64_MAX, signal, nullptr, &imageIndex);
+    return static_cast<vk::Result>(m_Functions->AcquireNextImageKHR(m_Device, static_cast<VkSwapchainKHR>(m_Swapchain), UINT64_MAX, static_cast<VkSemaphore>(signal), VK_NULL_HANDLE, &imageIndex));
+}
+
+vk::Result VulkanSwapchain::Present(vk::Queue queue, const vk::PresentInfoKHR& presentInfo)
+{
+    // The C call either way: vk::Queue::presentKHR asserts on anything but success/suboptimal under
+    // VULKAN_HPP_NO_EXCEPTIONS, and eErrorOutOfDateKHR is a normal outcome on resize or minimize.
+    const VkPresentInfoKHR* info = reinterpret_cast<const VkPresentInfoKHR*>(&presentInfo);
+    if (!m_Functions) return static_cast<vk::Result>(vkQueuePresentKHR(static_cast<VkQueue>(queue), info));
+    return static_cast<vk::Result>(m_Functions->QueuePresentKHR(static_cast<VkQueue>(queue), info));
+}
+
+vk::Result VulkanSwapchain::WaitIdle()
+{
+    vk::Device device = m_Device;
+    if (!m_Functions) return device.waitIdle();
+    return static_cast<vk::Result>(m_Functions->DeviceWaitIdle(m_Device));
 }
 
 bool VulkanSwapchain::Build(bool showDebug)
@@ -154,17 +202,17 @@ bool VulkanSwapchain::CreateSwapchain(std::vector<VulkanImage::State>& swapchain
     };
 
     vk::SwapchainKHR newSwapchain;
-    GramVulkanCheck(vkDevice.createSwapchainKHR(&swapchainCreateInfo, nullptr, &newSwapchain), "couldn't create the surface swapchain");
+    GramVulkanCheck(CreateSwapchainKHR(swapchainCreateInfo, newSwapchain), "couldn't create the surface swapchain");
 
     // The old swapchain is retired by the create call above; its resources can go now.
-    if (m_Swapchain) vkDevice.destroySwapchainKHR(m_Swapchain);
+    if (m_Swapchain) DestroySwapchainKHR(m_Swapchain);
     m_Swapchain = newSwapchain;
 
     uint32_t imageCount = 0;
-    GramVulkanCheck(vkDevice.getSwapchainImagesKHR(m_Swapchain, &imageCount, nullptr), "swapchain surface images not found");
-    
+    GramVulkanCheck(GetSwapchainImagesKHR(imageCount, nullptr), "swapchain surface images not found");
+
     std::vector<vk::Image> images(imageCount); // swapchainImages.resize(imageCount);
-    GramVulkanCheck(vkDevice.getSwapchainImagesKHR(m_Swapchain, &imageCount, images.data()), "swapchain surface images not found");
+    GramVulkanCheck(GetSwapchainImagesKHR(imageCount, images.data()), "swapchain surface images not found");
 
     for (const vk::Image& image: images)
     {
