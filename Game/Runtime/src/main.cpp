@@ -410,6 +410,8 @@ private:
                 GramInfo("GRAM_BENCHMARK: {} s into benchmarks/{}", m_Benchmark->Seconds, m_Benchmark->Folder);
             }
         }
+        // GRAM_VSYNC=0|1: the Display panel's V-Sync without the editor (Task 5.8: RR runs faster than the screen refreshes).
+        if (const char* vsync = std::getenv("GRAM_VSYNC")) m_VulkanRenderer->SetVSync(std::string_view(vsync) != "0");
         // GRAM_PAUSE=1: the systems held from the start (Release plays at once), for a recording of a still scene.
         if (const char* pause = std::getenv("GRAM_PAUSE"); pause && std::string_view(pause) == "1" && m_GameAPI) m_GameAPI->Pause();
 

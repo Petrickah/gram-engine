@@ -8,7 +8,7 @@
 | 2. The scene's inputs | Done 2026-12-10: RR's guides and one jitter per frame, checked by eye |
 | 3. `DlssRRPass` | Done 2026-12-10: RR draws, from its first frame |
 | 3e. The manual hooking's swapchain proxies | Done 2026-12-10: the crash on exit after an RR run is gone |
-| 4. Measurements | Next: against Task 5.13's `Both` |
+| 4. Measurements | Done 2026-12-10: RR Quality 89.6 FPS, Ultra Performance 176, against `Both`'s 29.2; no trails in the last frames |
 
 DLSS Ray Reconstruction (RR) denoises and upscales in one pass, over time: it takes the noisy 1-spp image at a lower resolution, plus the guides and the motion, and returns the clean image at the screen's resolution. Task 5.13 left the alternative at its best: OIDN between two temporal passes, 30.6 FPS on the dragon's orbit, still blotchy in motion. RR is measured against that, on the same recordings and captures. NVIDIA only, through NVIDIA's Streamline SDK on Vulkan. OIDN and the temporal passes stay for every other GPU.
 
@@ -184,3 +184,21 @@ The same as Task 5.13 (`benchmarks/5.13-order/`):
 - a 4096-spp reference capture for the still image.
 
 Done when the blotches are gone in motion without trails (the Interlude's goal), with the frame time next to `Both`'s 32.7 ms.
+
+**Measured 2026-12-10** (Release, RTX 5060 Ti at 175 Hz, the dragon's orbit, 1080p output, 1 spp, 10 s each, `GRAM_VSYNC=0`, the same build for both chains; `benchmarks/5.8-rr/`, copied with the last frames into `build/episode-5.5/captures/5.8-measured/`):
+
+| Chain | Ray tracer | RayTracing ms | Denoiser ms | frame ms | FPS | slowest ms |
+|---|---|---|---|---|---|---|
+| OIDN + Temporal, `Both` (5.13's default) | 1920x1080 | 14.0 | 3.7 (`Denoise`) | 34.3 | 29.2 | 41.5 |
+| RR DLAA | 1920x1080 | 9.0 | 6.4 (`DlssRR`) | 18.0 | 55.6 | 20.3 |
+| RR Quality | 1280x720 | 4.4 | 4.0 | 11.2 | 89.6 | 19.2 |
+| RR Balanced | 1114x626 | 3.2 | 2.9 | 8.8 | 114.1 | 10.5 |
+| RR Performance | 960x540 | 2.6 | 2.6 | 7.8 | 127.6 | 9.6 |
+| RR Ultra Performance | 640x360 | 1.3 | 1.6 | 5.7 | 176.2 | 13.9 |
+
+- **Time.** RR's DLAA, at the same resolution as `Both`, is already 1.9× as fast: no OIDN round trip, no temporal passes, and its ray tracing 5 ms shorter (OIDN's asynchronous work no longer overlaps it). Quality is 3×, Ultra Performance 6×.
+- `Both` measured 30.6 FPS on 2026-12-09 with V-Sync on; 29.2 here. The ray tracing is 3 ms slower in this run, and the cause isn't known.
+- **The last frames.** `Both` trails along the box's outer edges: streaks past the right wall and a smear on the left one. RR has none, even in Ultra Performance from 640x360, and the dragon keeps more of its shape there than through OIDN.
+- The frames aren't the same moment of the orbit. The time step is fixed per frame, so a faster chain gets further in 10 s. A frame-matched comparison would need a capture at a fixed frame count.
+- **The Interlude's goal:** met. The user's live check, after the jitter fix: no trails in motion, in any mode.
+- **What's left:** a haze on the front glass in motion, gone with the glass removed. The likely cause is the reflection's motion. The guides and the motion vectors describe the surface behind the pane (`TransparentGuides`, `PrimaryHit` through it), but what the pane reflects moves with the reflected object's depth, not the surface's. RR reprojects the reflection with the wrong motion and drops it over a few frames: the ghost games show in a puddle's reflection when the camera turns. RR's optional input `kBufferTypeSpecularHitDistance` (the distance to what the specular ray hit) lets it place reflections; an idea for later.
