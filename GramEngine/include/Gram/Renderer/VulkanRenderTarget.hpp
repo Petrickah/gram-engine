@@ -31,6 +31,7 @@ public:
 
     VulkanImage& GetImage()            { return m_Image;  }
     vk::Format   GetFormat()     const { return m_Format; }
+    vk::ImageUsageFlags GetUsage() const { return m_Usage; }
     // Bumped on every recreation: what holds the image's view (an ImGui texture) rebuilds it on change.
     uint64_t     GetGeneration() const { return m_Generation; }
 

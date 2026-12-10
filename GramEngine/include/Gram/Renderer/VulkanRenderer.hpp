@@ -54,6 +54,10 @@ public:
     const VulkanSwapchain& GetSwapchain() const { return m_VulkanSwapchain; }
     // The image a game renders its scene into, shown by the editor's viewport panel.
     std::shared_ptr<VulkanRenderTarget>& GetSceneTarget() { return m_SceneTarget; }
+#ifdef GRAM_DLSS_ENABLED
+    // NVIDIA's Streamline (Task 5.8): DLSS Ray Reconstruction, for the game's pass. IsSupported() before anything else.
+    Streamline& GetStreamline() { return m_Streamline; }
+#endif // #ifdef GRAM_DLSS_ENABLED
     GramImGuiOnly(LayerOwner<ImGuiApplicationLayer>& GetImGuiApplication() { return m_VulkanImGui; })
     // V-Sync: the swapchain is recreated with the new present mode at the start of the next frame.
     void SetVSync(bool on) { m_VulkanSwapchain.SetVSync(on); m_VulkanFrame.MarkSwapchainStale(); }

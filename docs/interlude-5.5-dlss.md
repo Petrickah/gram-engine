@@ -1,12 +1,13 @@
 # Interlude 5.5 — DLSS Ray Reconstruction (Task 5.8, plan, 2026-12-09)
 
-**Where it is (2026-12-09):**
+**Where it is (2026-12-10):**
 
 | Step | State |
 |---|---|
 | 1. Streamline up | Done: RR supported on the RTX, without an NVIDIA application ID |
 | 2. The scene's inputs | Done 2026-12-10: RR's guides and one jitter per frame, checked by eye |
-| 3. `DlssRRPass` | Next: the frame's constants, the options, the tags, the evaluation |
+| 3. `DlssRRPass` | Done 2026-12-10: RR draws, from its first frame; the game crashes on exit after an RR run |
+| 3e. The manual hooking's swapchain proxies | Next: `presentCommon()` never runs without them, the likely cause of the crash |
 | 4. Measurements | Last: against Task 5.13's `Both` |
 
 DLSS Ray Reconstruction (RR) denoises and upscales in one pass, over time: it takes the noisy 1-spp image at a lower resolution, plus the guides and the motion, and returns the clean image at the screen's resolution. Task 5.13 left the alternative at its best: OIDN between two temporal passes, 30.6 FPS on the dragon's orbit, still blotchy in motion. RR is measured against that, on the same recordings and captures. NVIDIA only, through NVIDIA's Streamline SDK on Vulkan. OIDN and the temporal passes stay for every other GPU.
@@ -133,6 +134,27 @@ The gate: until `slIsFeatureSupported` says yes on the RTX, nothing else is wort
 5. `slEvaluateFeature(sl::kFeatureDLSS_RR, *token, inputs = { &viewport }, 1, cmd)`. After it, Streamline has changed the command buffer's state: the next pass binds everything again (each pass does already).
 
 In the panel: a *Denoiser* combo (OIDN + Temporal, DLSS RR) and RR's quality mode. In the benchmark settings: `denoiser: dlss-rr <mode>`.
+
+**Done 2026-12-10.** Split in four:
+- **3a (user):** `Streamline::GetRenderExtent(mode, output)` through `slDLSSDGetOptimalSettings`. For 1920x1080: DLAA 1920x1080, Quality 1280x720, Balanced 1114x626, Performance 960x540, Ultra Performance 640x360.
+- **3b (Claude):**
+  - `VulkanPass::SetActive`: an inactive pass is neither recorded nor bypassed nor measured. `main.cpp` keeps two chains: OIDN's (Accumulate, both temporal passes, Denoise, DepthOfField, ToneMapping, Resample, Sharpen) and RR's (`DlssRR` + `ToneMappingRR`, a second ToneMapping, `PostProcessPass::SetName`). `UseDlss` activates one.
+  - On RR's chain the scene gets `SetDlssGuides`, `SetFixedJitter` and `SetRenderExtent` (the ray tracer's resolution is RR's, the *Render scale* combo disabled). Accumulate's count stays 0, so the guides aren't averaged.
+  - `Game/Runtime/src/DlssRRPass.*`: the output (`rgba16f`, the scene target's size), the six inputs to `eShaderReadOnlyOptimal` and the output to `eGeneral` before the evaluation, the `DlssFrame` (images with their layout, format and usage; jitter; `MotionScale = {-1/w, -1/h}`; the camera from the uniform; FOV `2 atan(TanHalfFovY)`, near 0.01, far 1000).
+  - Reset on the first frame, on a new input or output image, on a mode change and on `Restart()` (a capture, a recording). Not on the scene's `HasChanged`, which is true at every frame anything moves.
+  - The frame index grows every frame, evaluated or not: a failed frame's constants stay on its token (`eErrorDuplicatedConstants` on every frame after, the first try).
+  - `FreeResources` only after the frame is submitted (`OnPresented`), and only once something was evaluated. Freed from the panel while the frame was being recorded, NGX destroyed images the command buffer still used: the buffer turned invalid and the submit asserted.
+  - The *Debug/Denoiser* panel, `GRAM_DENOISER=oidn|dlss-rr`, `GRAM_DLSS_MODE=dlaa|quality|balanced|performance|ultra-performance`, `denoiser: dlss-rr <mode>` and `accumulation: none (…)` in the settings, and the history's length as the capture's sample count.
+- **3c (user):** `Streamline::Evaluate`, as above. The matrices go from glm to Streamline by a plain copy: Streamline's are row vectors stored by rows, glm's column vectors stored by columns, so the same 64 bytes. One `ResourceTag` per image, each with its own `BufferType` (an ID, not a flag) and its own extent.
+- **3d (user):** `DlssRRPass::FillMatrices`. The camera's basis (right, up, forward) is left-handed, as Streamline's view space is, so its columns with the position are the view-to-world matrix; the projection is `glm::perspectiveLH_ZO`, without the jitter. Last frame's from the uniform's `prev_*` vectors.
+
+First look (`build/episode-5.5/captures/5.8-first-look/`, the dragon paused, 64 frames): RR's light and colours match the 4096-spp reference. It smooths the dragon's scales (a metal: its detail comes through the specular and normal guides), which OIDN keeps better. One frame: DLAA 18.7 ms, Quality 9.4, Performance 6.8; OIDN + Temporal 33.8.
+
+**The crash on exit.** After an RR run, `slShutdown` returns `eErrorExceptionHandler`: an exception in `sl.common`'s shutdown, after `sl.dlss_d` shut down cleanly (Streamline writes a minidump in `C:\ProgramData\NVIDIA\Streamline\Game\`). Then the process segfaults. Every time in Quality, not always in DLAA and Performance; never on OIDN's chain. Not the cause: the passes destroyed (and RR's resources freed) before `slShutdown`, now done in `~VulkanRenderer`; the queue indices 0 instead of 1.
+
+### 3e. The manual hooking's swapchain proxies
+
+With `eUseManualHooking`, `ProgrammingGuideManualHooking.md` (sections 2.0 and 4.2) makes some Vulkan calls mandatory through Streamline's proxies: `vkCreateSwapchainKHR`, `vkDestroySwapchainKHR`, `vkGetSwapchainImagesKHR`, `vkAcquireNextImageKHR`, `vkQueuePresentKHR`, `vkDeviceWaitIdle` (and the surface's, `vkCreateWin32SurfaceKHR`/`vkDestroySurfaceKHR`, which GLFW makes here). The proxies come from the `vkGetDeviceProcAddr` that `sl.interposer.dll` exports; every other call stays Vulkan's own. Without the present, `sl.common`'s `presentCommon()` never runs: "incorrect behavior and memory growth", the likely cause of the exception at shutdown. The user's: `VulkanSwapchain` and `VulkanFrame` call the proxies when Streamline is ready.
 
 ### 4. Measured
 

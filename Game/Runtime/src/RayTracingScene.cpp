@@ -112,9 +112,14 @@ bool RayTracingScene::Record(vk::CommandBuffer, Gram::VulkanPass::Context ctx)
     if (m_TlasDirty && ctx.Device.HasRayQuery()) BuildTlas(ctx.Device);
 
     // Before the ray tracers record: a resize recreates the images, which their base passes see as a new generation.
+    // With DLSS Ray Reconstruction (Task 5.8) its render resolution, for the scene target's size, instead of the scale.
+    const vk::Extent2D                target = m_Target->GetImage().GetExtent();
+    const std::optional<vk::Extent2D> forced = m_RenderExtent ? m_RenderExtent(target) : std::nullopt;
+    m_RenderExtentForced = forced.has_value();
     for (const std::shared_ptr<Gram::VulkanRenderTarget>& output : { m_OutputColor, m_OutputAlbedo, m_OutputNormal, m_OutputDepth, m_OutputMotion, m_OutputSpecular })
     {
-        output->RequestExtent(m_Target->GetImage().GetExtent(), m_Quality.RenderScale);
+        if (forced) output->RequestExtent(*forced);
+        else        output->RequestExtent(target, m_Quality.RenderScale);
         output->ApplyRequestedExtent();
     }
 
@@ -718,7 +723,7 @@ void RayTracingScene::AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings&
 
     if (m_PathIndex < m_Paths.size()) add("ray_tracing_path", m_Paths[m_PathIndex].Describe());   // what the chosen ray tracer actually ran
     add("ray_tracer_resolution", std::format("{}x{}", extent.width, extent.height));
-    add("render_scale",          std::format("{:.0f}%", m_Quality.RenderScale * 100.0f));
+    add("render_scale",          m_RenderExtentForced ? std::string("DLSS Ray Reconstruction's") : std::format("{:.0f}%", m_Quality.RenderScale * 100.0f));
     add("fsr",                   UsesFsr() ? std::format("on, sharpening {:.2f}", m_Quality.Sharpening) : "off");
     constexpr std::array curves { "none", "Reinhard", "ACES", "AgX" };
     add("tone_mapping",          std::format("{}, exposure {:+.1f} EV, contrast {:.2f}, saturation {:.2f}", curves[static_cast<uint32_t>(m_ToneMapping.Curve)], m_ToneMapping.Exposure, m_ToneMapping.Contrast, m_ToneMapping.Saturation));
@@ -1003,10 +1008,12 @@ void RayTracingScene::DrawRayTracerUI()
         constexpr std::array scales { 0.5f, 0.67f, 0.75f, 1.0f, 2.0f, 4.0f };
         constexpr std::array names  { "50% (upscaled)", "67% (upscaled)", "75% (upscaled)", "100%", "200% (SSAA 2x)", "400% (SSAA 4x)" };
         int scale = static_cast<int>(std::ranges::find(scales, m_Quality.RenderScale) - scales.begin());
+        ImGui::BeginDisabled(m_RenderExtentForced);   // DLSS Ray Reconstruction picks it (its mode, Debug/Denoiser)
         if (ImGui::Combo("Render scale", &scale, names.data(), static_cast<int>(names.size())))
         {
             m_Quality.RenderScale = scales[scale];   // the images are recreated next frame, which resets the accumulation
         }
+        ImGui::EndDisabled();
         const vk::Extent2D rendered = m_OutputColor->GetImage().GetExtent();
         ImGui::TextDisabled("ray tracing %u x %u", rendered.width, rendered.height);
 

@@ -35,6 +35,11 @@ public:
     // frame's bookkeeping must still do then (the accumulation's sample count, a capture waiting on it).
     void SetOnBypass(std::function<void()> onBypass) { m_OnBypass = std::move(onBypass); }
 
+    // What the profiler calls it: the shader's name unless told otherwise (two passes of one shader, Task 5.8's
+    // second ToneMapping after DLSS Ray Reconstruction).
+    void SetName(const char* name) { m_Name = name; }
+    const char* GetName() const override { return m_Name ? m_Name : Params::Shader; }
+
     // An intermediate pass: owns its output, which follows the size of the first input. `extraUsage`: what else
     // the output is for (eStorage: another pass writes it too, Accumulate's and the temporal pass's, Task 5.6).
     PostProcessPass(Gram::VulkanDevice& device, const Gram::VulkanShader& shader, std::vector<std::shared_ptr<Gram::VulkanRenderTarget>> inputs, vk::Format format, FillFunction fill, vk::ImageUsageFlags extraUsage = {})
@@ -157,6 +162,7 @@ protected:
 private:
     FillFunction          m_Fill;
     std::function<void()> m_OnBypass;
+    const char*           m_Name = nullptr;
 
     std::shared_ptr<Gram::VulkanRenderTarget>              m_TargetOutput;
     std::vector<std::shared_ptr<Gram::VulkanRenderTarget>> m_TargetInputs;

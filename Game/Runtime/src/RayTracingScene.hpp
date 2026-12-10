@@ -115,6 +115,12 @@ public:
     void      SetDlssGuides(bool enabled) { if (m_DlssGuides != enabled) { m_DlssGuides = enabled; m_SceneChanged = true; } }
     void      SetFixedJitter(bool enabled) { m_FixedJitter = enabled; }
     glm::vec2 GetJitter() const { return m_Params.Jitter; }
+    // The ray tracer's resolution for a scene target's size, asked every frame before the outputs are resized: DLSS's
+    // render resolution on its path, nullopt to follow the Render scale again. Not set: always the scale.
+    using RenderExtentFunction = std::function<std::optional<vk::Extent2D>(vk::Extent2D target)>;
+    void SetRenderExtent(RenderExtentFunction renderExtent) { m_RenderExtent = std::move(renderExtent); }
+    // This frame's uniform: the camera (now and one frame ago), its FOV and aspect, the jitter. For DLSS's constants.
+    const RayTracingParams& GetParams() const { return m_Params; }
     vk::Extent2D GetExtent() const { return m_OutputColor ? m_OutputColor->GetImage().GetExtent() : vk::Extent2D {}; }
 
     // The lens's settings, for the depth of field post-process (the same camera, simulated afterwards).
@@ -178,7 +184,9 @@ private:
     bool                                      m_DlssGuides  = false;   // Task 5.8: RR's guides (the uniform's `guides`)
     bool                                      m_FixedJitter = false;   // one sample position per frame, Halton(2, 3)
     uint32_t                                  m_ShowGuide   = 0;       // a check: a guide written into the color instead
-    SkySun                                   m_SkySun;   // before m_Skybox: loading the sky fills it
+    RenderExtentFunction                      m_RenderExtent;
+    bool                                      m_RenderExtentForced = false;   // this frame's resolution was RenderExtent's
+    SkySun                                    m_SkySun;   // before m_Skybox: loading the sky fills it
     Gram::VulkanImage                         m_Skybox;
 
     RayTracingParams        m_Params           = {};             // this frame's uniform, for every pass (CopyParams)

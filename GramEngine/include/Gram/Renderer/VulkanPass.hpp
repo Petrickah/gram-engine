@@ -39,6 +39,11 @@ public:
     // that input into its output, so the passes after it see the chain as if this one weren't there.
     virtual bool Bypass(vk::CommandBuffer cmd, VulkanPass::Context ctx) { return true; }
 
+    // Whether the pass is part of the frame at all: the game's choice between two chains (OIDN's or DLSS Ray
+    // Reconstruction's, Task 5.8). An inactive pass is neither recorded nor bypassed, and not measured.
+    bool IsActive() const       { return m_Active;   }
+    void SetActive(bool active) { m_Active = active; }
+
 protected:
     // See VulkanFrame::BeginSwapchainRendering: the first pass to call it this frame clears, the later
     // ones load. Passes don't pick: their order isn't theirs to know. End it with cmd.endRendering().
@@ -49,6 +54,7 @@ protected:
 
 private:
     bool m_Enabled = true;
+    bool m_Active  = true;
 };
 
 GRAM_NAMESPACE_END

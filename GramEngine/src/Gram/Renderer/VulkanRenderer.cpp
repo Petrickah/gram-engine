@@ -22,7 +22,10 @@ VulkanRenderer::~VulkanRenderer()
 {
 #ifdef GRAM_DLSS_ENABLED
     // Streamline frees what it made on the device: before the members below destroy it (they go in reverse order).
-    static_cast<vk::Device>(m_VulkanDevice.GetLogicalDevice()).waitIdle();
+    GramVulkanCheckVoid(static_cast<vk::Device>(m_VulkanDevice.GetLogicalDevice()).waitIdle(), "error waiting for device");
+    // The game's passes first: DlssRRPass frees DLSS's resources in its destructor, which must come before slShutdown
+    // (sl.common's shutdown raised an exception with the feature still allocated).
+    m_Passes.clear();
     m_Streamline.Shutdown();
 #endif // #ifdef GRAM_DLSS_ENABLED
 }
@@ -82,6 +85,17 @@ VulkanRenderer::VulkanRenderer(const VulkanRendererSpecification *rendererSpec)
 {
 #ifdef GRAM_DLSS_ENABLED
     m_Streamline.SetDevice(m_VulkanInstance.GetInstance(), m_VulkanDevice.GetPhysicalDevice(), m_VulkanDevice.GetLogicalDevice(), *m_VulkanDevice.GetQueueFamilyIndices().m_GraphicsComputeFamily);
+    std::optional<vk::Extent2D> inputExtent            = m_VulkanSwapchain.GetExtent2D();
+    std::optional<vk::Extent2D> outputDlaa             = m_Streamline.GetRenderExtent(Streamline::DlssMode::Dlaa,             inputExtent.value());
+    std::optional<vk::Extent2D> outputQuality          = m_Streamline.GetRenderExtent(Streamline::DlssMode::Quality,          inputExtent.value());
+    std::optional<vk::Extent2D> outputBalanced         = m_Streamline.GetRenderExtent(Streamline::DlssMode::Balanced,         inputExtent.value());
+    std::optional<vk::Extent2D> outputPerformance      = m_Streamline.GetRenderExtent(Streamline::DlssMode::Performance,      inputExtent.value());
+    std::optional<vk::Extent2D> outputUltraPerformance = m_Streamline.GetRenderExtent(Streamline::DlssMode::UltraPerformance, inputExtent.value());
+    if (outputDlaa.has_value())             GramInfo("Streamline: DLSS Mode DLAA, output extent {}x{} px, render extent {}x{} px",              inputExtent->width, inputExtent->height, outputDlaa->width, outputDlaa->height);
+    if (outputQuality.has_value())          GramInfo("Streamline: DLSS Mode Quality, output extent {}x{} px, render extent {}x{} px",           inputExtent->width, inputExtent->height, outputQuality->width, outputQuality->height);
+    if (outputBalanced.has_value())         GramInfo("Streamline: DLSS Mode Balanced, output extent {}x{} px, render extent {}x{} px",          inputExtent->width, inputExtent->height, outputBalanced->width, outputBalanced->height);
+    if (outputPerformance.has_value())      GramInfo("Streamline: DLSS Mode Performance, output extent {}x{} px, render extent {}x{} px",       inputExtent->width, inputExtent->height, outputPerformance->width, outputPerformance->height);
+    if (outputUltraPerformance.has_value()) GramInfo("Streamline: DLSS Mode Ultra Performance, output extent {}x{} px, render extent {}x{} px", inputExtent->width, inputExtent->height, outputUltraPerformance->width, outputUltraPerformance->height);
 #endif // #ifdef GRAM_DLSS_ENABLED
 
     // The game adds its own passes (AddPass); the renderer's own come after them, as members: the present
@@ -135,6 +149,8 @@ bool VulkanRenderer::OnDrawFrame()
     bool allRecorded = true;
     for (auto& pass : m_Passes)
     {
+        if (!pass->IsActive()) continue;   // not in this frame's chain (Task 5.8: OIDN's or DLSS's)
+
         m_Profiler.Begin(frame->CommandBuffer, pass->GetName());
         // A disabled pass is bypassed, not failed: measured too, so the panel shows what its copy costs.
         const bool recorded = pass->IsEnabled() ? pass->Record(frame->CommandBuffer, ctx) : pass->Bypass(frame->CommandBuffer, ctx);
@@ -347,7 +363,7 @@ BenchmarkRecorder::Settings VulkanRenderer::EngineBenchmarkSettings() const
     std::string disabled;
     for (const std::unique_ptr<VulkanPass>& pass : m_Passes)
     {
-        if (!pass->IsEnabled()) disabled += (disabled.empty() ? "" : ", ") + std::string(pass->GetName());
+        if (pass->IsActive() && !pass->IsEnabled()) disabled += (disabled.empty() ? "" : ", ") + std::string(pass->GetName());   // an inactive one is the other chain's
     }
     add("disabled_passes", disabled.empty() ? "none" : disabled);
     return settings;
