@@ -943,12 +943,19 @@ void RayTracingScene::BuildTlas(Gram::VulkanDevice &device)
         // in m_Instances, so the ones that remain still find their data.
         if (!m_Blases[m_Instances[index].Geometry].IsValid()) continue;
 
+        const MaterialData& material = m_Materials[m_Instances[index].Material];
+        vk::GeometryInstanceFlagsKHR flags = vk::GeometryInstanceFlagBitsKHR::eTriangleFacingCullDisable
+                                           | (material.AlphaTexture != 0 
+                                           ? vk::GeometryInstanceFlagBitsKHR::eForceNoOpaque
+                                           : vk::GeometryInstanceFlagBitsKHR::eForceOpaque)
+                                           ;
+
         instancesVector.push_back({
             .transform                              = mat(m_Instances[index].ObjectToWorld),
             .instanceCustomIndex                    = index,
             .mask                                   = 0xFF,
             .instanceShaderBindingTableRecordOffset = 0,
-            .flags                                  = static_cast<VkGeometryInstanceFlagsKHR>(vk::GeometryInstanceFlagBitsKHR::eTriangleFacingCullDisable),
+            .flags                                  = static_cast<VkGeometryInstanceFlagsKHR>(flags),
             .accelerationStructureReference         = m_Blases[m_Instances[index].Geometry].GetDeviceAddress()
         });
     }

@@ -25,7 +25,7 @@ bool HitInstancesPipeline(in Ray ray, float tmin, float tmax, bool anyHit, out H
     rayDesc.TMax      = tmax;
 
     Payload payload;
-    const uint flags = RAY_FLAG_FORCE_OPAQUE | (anyHit ? RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH : RAY_FLAG_NONE);
+    const uint flags = anyHit ? RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH : RAY_FLAG_NONE;
     TraceRay(Scene, flags, 0xFF, 0, 0, 0, rayDesc, payload);
 
     if (payload.Distance > 0)
@@ -198,4 +198,24 @@ void ClosestHit(inout Payload payload, in BuiltInTriangleIntersectionAttributes 
     payload.Primitive    = PrimitiveIndex();
     payload.Barycentrics = attributes.barycentrics;
     payload.FrontFace    = HitKind() == HIT_KIND_TRIANGLE_FRONT_FACE ? 1 : 0;
+}
+
+[shader("anyhit")]
+void AnyHit(inout Payload payload, in BuiltInTriangleIntersectionAttributes attributes)
+{
+    // AnyHit: Looks for the instance a ray hit and reads its material, geometry and primitive associated with the object;
+    // It uses them to find if the ray hit something using the alpha texture, if the sampled point is less than 0.5f then it ignores the hit.
+    const InstanceData  instance  = Instances [InstanceID()];
+    const MaterialData  material  = Materials [instance.Material];
+    const GeometryData  geometry  = Geometries[instance.Geometry];
+    const PrimitiveData primitive = Primitives[geometry.FirstPrimitive + PrimitiveIndex()];
+    const VertexData    v0        = Vertices[primitive.Vertex0];
+    const VertexData    v1        = Vertices[primitive.Vertex1];
+    const VertexData    v2        = Vertices[primitive.Vertex2];
+    const float2        texCoord  = TexCoordAt(v0, v1, v2, attributes.barycentrics);
+    if (material.AlphaTexture != 0)
+    {
+        const float mask = Textures[NonUniformResourceIndex(material.AlphaTexture - 1)].SampleLevel(TexturesSampler, float2(texCoord.x, 1.0f - texCoord.y), 0).r;
+        if (mask < 0.5f) IgnoreHit();
+    }
 }

@@ -416,6 +416,11 @@ bool Replaces(in HitRecord candidate, in HitRecord closest)
     return candidate.Distance < closest.Distance + g_TieDistance && candidate.FrontFace && !closest.FrontFace;
 }
 
+float2 TexCoordAt(in VertexData v0, in VertexData v1, in VertexData v2, float2 barycentrics)
+{
+    return (1.0f - barycentrics.x - barycentrics.y) * v0.Uv + barycentrics.x * v1.Uv + barycentrics.y * v2.Uv;
+}
+
 // The record of a hit on primitive `primitive` (Primitives, Vertices; object space), once a BLAS walk has kept it:
 // the file's normals blended with the barycentrics into the shading normal (a corner without one, (0, 0, 0), gets
 // the face's flat one), turned to the side the ray came from.
@@ -436,7 +441,7 @@ HitRecord TriangleHit(uint primitive, uint material, in Ray ray, float distance,
     HitRecord rec;
     rec.Distance      = distance;
     rec.Position      = RayAt(ray, distance);
-    rec.TexCoord      = (1.0f - barycentrics.x - barycentrics.y) * v0.Uv + barycentrics.x * v1.Uv + barycentrics.y * v2.Uv;
+    rec.TexCoord      = TexCoordAt(v0, v1, v2, barycentrics);
     rec.FrontFace     = frontFace;                         // the flat normal decides the side: inside or outside
     rec.Normal        = frontFace ? smooth : -smooth;      // the smooth one is what Scatter bends light around
     rec.MaterialIndex = material;
@@ -451,7 +456,6 @@ MaterialData MaterialAt(in HitRecord hit)
     MaterialData mat = Materials[hit.MaterialIndex];
     const float2 texCoord = float2(hit.TexCoord.x, 1.0f - hit.TexCoord.y);   // OBJ's v grows upwards, an image's rows downwards
     if (mat.AlbedoTexture != 0) mat.Albedo *= Textures[NonUniformResourceIndex(mat.AlbedoTexture - 1)].SampleLevel(TexturesSampler, texCoord, 0).rgb;
-    // if (mat.AlphaTexture  != 0) mat.Transparency = Textures[NonUniformResourceIndex(mat.AlphaTexture  - 1)].SampleLevel(TexturesSampler, hit.TexCoord, 0).rgb
     return mat;
 }
 

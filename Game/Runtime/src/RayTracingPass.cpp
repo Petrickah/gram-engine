@@ -60,6 +60,9 @@ RayTracingPass::RayTracingPass(Gram::VulkanDevice& device, Gram::VulkanShader sh
                 .closestHitShader = index
             });
             break;
+        case Gram::PassShaderStage::AnyHit:
+            groups.back().anyHitShader = index;
+            break;
         }
     }
     

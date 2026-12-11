@@ -10,6 +10,7 @@ Pass(
         RayGen("RayGen"),
         Miss("Miss"),
         ClosestHit("ClosestHit"),
+        AnyHit("AnyHit"),
     ],
     uniform: [                                           // the camera, and what the shader needs per frame
         Field(name: "position",       ty: Vec3),
