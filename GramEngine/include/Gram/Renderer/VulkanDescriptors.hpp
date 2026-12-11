@@ -12,7 +12,7 @@ GRAM_NAMESPACE_BEGIN
 class VulkanDescriptors : private MoveObject
 {
 public:
-    static VulkanDescriptors Create(VulkanDevice& device, uint32_t setCount, std::span<const vk::DescriptorSetLayoutBinding> bindings)
+    static VulkanDescriptors Create(VulkanDevice& device, uint32_t setCount, std::span<const vk::DescriptorSetLayoutBinding> bindings, std::span<const vk::DescriptorBindingFlags> flags = {}, uint32_t variableCount = 0)
     {
         std::vector<vk::DescriptorPoolSize> poolSizes;
         std::for_each(bindings.begin(), bindings.end(), [&poolSizes, setCount](const vk::DescriptorSetLayoutBinding& binding)
@@ -32,17 +32,31 @@ public:
         });
         GramVulkanCheck_(descriptorPool.result, "error creating the descriptor pool", return VulkanDescriptors());
 
+        const vk::DescriptorSetLayoutBindingFlagsCreateInfo bindingFlags
+        {
+            .bindingCount  = static_cast<uint32_t>(flags.size()),
+            .pBindingFlags = flags.data(),
+        };
+
         auto descriptorLayout = logicalDevice.createDescriptorSetLayoutUnique(vk::DescriptorSetLayoutCreateInfo
         {
+            .pNext        = flags.empty() ? nullptr : &bindingFlags,
             .bindingCount = static_cast<uint32_t>(bindings.size()),
             .pBindings    = bindings.data(),
         });
 
         GramVulkanCheck_(descriptorLayout.result, "error creating the descriptor layout", return VulkanDescriptors());
 
-        std::vector<vk::DescriptorSetLayout> layouts(setCount, *descriptorLayout.value);
+        const std::vector<uint32_t> counts(setCount, variableCount);
+        const std::vector<vk::DescriptorSetLayout> layouts(setCount, *descriptorLayout.value);
+        const vk::DescriptorSetVariableDescriptorCountAllocateInfo variable
+        {
+            .descriptorSetCount = setCount,
+            .pDescriptorCounts  = counts.data(),
+        };
         auto descriptorSets = logicalDevice.allocateDescriptorSetsUnique(vk::DescriptorSetAllocateInfo 
         {
+            .pNext              = flags.empty() ? nullptr : &variable,
             .descriptorPool     = *descriptorPool.value,
             .descriptorSetCount = static_cast<uint32_t>(layouts.size()),
             .pSetLayouts        = layouts.data(),
@@ -90,6 +104,71 @@ public:
                 .descriptorType  = GetType(binding),
                 .pBufferInfo     = &bufferInfo
             }, {});
+        }
+    }
+
+    // A sampler alone (vk::DescriptorType::eSampler): only .sampler in the image info.
+    void Write(VulkanDevice& device, uint32_t binding, vk::Sampler sampler)
+    {
+        // like the image Write: a vk::DescriptorImageInfo { .sampler = sampler }, one updateDescriptorSets per set
+        auto logicalDevice = static_cast<vk::Device>(device.GetLogicalDevice());
+        vk::DescriptorImageInfo imageInfo
+        {
+            .sampler = sampler,
+        };
+
+        for (uint32_t setIndex = 0; setIndex < m_Sets.size(); setIndex++)
+        {
+            logicalDevice.updateDescriptorSets(vk::WriteDescriptorSet {
+                .dstSet          = *m_Sets[setIndex],
+                .dstBinding      = binding,
+                .descriptorCount = 1,
+                .descriptorType  = GetType(binding),
+                .pImageInfo      = &imageInfo
+            }, {});
+        }
+    }
+
+    // A bindless array: element i = images[i]. An invalid image is skipped: a hole, which ePartiallyBound allows.
+    void Write(VulkanDevice& device, uint32_t binding, std::span<const VulkanImage> images)
+    {
+        // for each set, for each valid image i:
+        //   vk::DescriptorImageInfo { .imageView = images[i].GetView(), .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal }
+        //   WriteDescriptorSet { .dstSet, .dstBinding = binding, .dstArrayElement = i, .descriptorCount = 1, .descriptorType, .pImageInfo }
+        auto logicalDevice = static_cast<vk::Device>(device.GetLogicalDevice());
+
+        std::vector<vk::DescriptorImageInfo> infos;
+        std::vector<vk::WriteDescriptorSet>  writes;
+        infos.reserve(images.size());   // no reallocation: the writes keep pointers into it
+
+        for (uint32_t imageIndex = 0; imageIndex < images.size(); imageIndex++)
+        {
+            if (!images[imageIndex].IsValid()) continue;
+            
+            infos.push_back(vk::DescriptorImageInfo
+            {
+                .imageView = images[imageIndex].GetView(),
+                .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal
+            });
+            
+            writes.push_back(vk::WriteDescriptorSet {
+                /* .dstSet       = *m_Sets[setIndex] // written at updateDescriptorSets call */ 
+                .dstBinding      = binding,
+                .dstArrayElement = imageIndex,
+                .descriptorCount = 1,
+                .descriptorType  = GetType(binding),
+                .pImageInfo      = &infos.back()
+            });
+        }
+
+        for (uint32_t setIndex = 0; setIndex < m_Sets.size(); setIndex++)
+        {
+            for (vk::WriteDescriptorSet& write : writes)
+            {
+                write.dstSet = *m_Sets[setIndex];
+            }
+
+            logicalDevice.updateDescriptorSets(writes, {});
         }
     }
 

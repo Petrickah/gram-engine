@@ -96,6 +96,22 @@ void RayTracingScene::LoadTextures(Gram::VulkanDevice& device)
 {
     const std::vector<std::filesystem::path>& paths = m_MeshStore.GetTextures();
 
+    vk::SamplerCreateInfo samplerInfo
+    {
+        .magFilter     = vk::Filter::eLinear,
+        .minFilter     = vk::Filter::eLinear,
+        .mipmapMode    = vk::SamplerMipmapMode::eLinear,
+        .addressModeU  = vk::SamplerAddressMode::eRepeat,
+        .addressModeV  = vk::SamplerAddressMode::eRepeat,
+        .addressModeW  = vk::SamplerAddressMode::eRepeat,
+        .maxLod        = 0.0f,
+    };
+
+    vk::Device logical = static_cast<vk::Device>(device.GetLogicalDevice());
+    auto sampler = logical.createSamplerUnique(samplerInfo);
+    GramVulkanCheckVoid(sampler.result, "Textures: loading failed, no sampler created");
+    m_TextureSampler = std::move(sampler.value);
+
     std::vector<bool> linear(paths.size(), false);
     for (const Gram::MeshStore::Material& material : m_MeshStore.GetMaterials())
     {
@@ -1140,7 +1156,7 @@ void RayTracingScene::DrawRayTracerUI()
         constexpr std::array curves { "None (clip at 1)", "Reinhard", "ACES (Narkowicz)", "AgX (Blender)" };
         int curve = static_cast<int>(m_ToneMapping.Curve);
         if (ImGui::Combo("Curve", &curve, curves.data(), static_cast<int>(curves.size()))) m_ToneMapping.Curve = static_cast<ToneCurve>(curve);
-        ImGui::SliderFloat("Exposure (EV)",    &m_ToneMapping.Exposure,   -3.0f, 3.0f, "%+.1f");
+        ImGui::SliderFloat("Exposure (EV)",    &m_ToneMapping.Exposure,   -6.0f, 6.0f, "%+.1f");
         ImGui::SliderFloat("Contrast (Power)",   &m_ToneMapping.Contrast,    0.5f, 2.0f, "%.2f");
         ImGui::SliderFloat("Saturation (Sat)", &m_ToneMapping.Saturation,  0.0f, 2.0f, "%.2f");
     }

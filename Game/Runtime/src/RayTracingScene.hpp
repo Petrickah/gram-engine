@@ -143,6 +143,7 @@ public:
         ToneCurve Curve      = ToneCurve::AgX;    // Blender's default view transform
     };
     const ToneMappingControls& GetToneMapping() const { return m_ToneMapping; }
+    void SetExposure(float ev) { m_ToneMapping.Exposure = ev; }   // a scene's own starting exposure (SceneSetup::Exposure)
     float GetSharpening() const { return m_Quality.Sharpening; }
     uint32_t GetSamplesPerFrame() const { return m_Quality.Samples; }   // what one frame adds to the accumulation
     // Whether this frame's image starts over: the scene moved or changed, or the outputs were recreated (Task 5.6:
@@ -194,6 +195,7 @@ private:
     // The scene's textures (MeshStore::GetTextures' order: a material's AlbedoTexture/AlphaTexture minus one), each its own
     // device-local image, mip 0 only; bound as one array by the bindless descriptor (Task 5.12 step 2, the user's).
     std::vector<Gram::VulkanImage>            m_Textures;
+    vk::UniqueSampler                         m_TextureSampler;
 
     RayTracingParams        m_Params           = {};             // this frame's uniform, for every pass (CopyParams)
     bool                    m_SceneChanged     = false;
@@ -239,9 +241,9 @@ private:
     // walks them is chosen (none yet: nothing packed). Never dropped: choosing that path again costs nothing.
     std::optional<bool> m_SoftwareMeshes;
     uint64_t            m_ResourceGeneration = 0;            // bumped by every PackGeometries: the passes bind the buffers again
-    uint64_t          m_NodesVersion    = 0;                  // bumped whenever the forest changes: Upload copies it only then
-    bool              m_RebuildTree  = false;                    // set by the Build combo: rebuild even if the scene didn't change
-    BVHTree::Strategy m_TreeStrategy = BVHTree::Strategy::Sah;
+    uint64_t            m_NodesVersion    = 0;                  // bumped whenever the forest changes: Upload copies it only then
+    bool                m_RebuildTree  = false;                    // set by the Build combo: rebuild even if the scene didn't change
+    BVHTree::Strategy   m_TreeStrategy = BVHTree::Strategy::Sah;
 
     // The cost knobs of the Quality panel: the ray tracer renders at RenderScale times the screen's size on each
     // axis (under 1: magnified by the last pass; over 1: averaged, SSAA), and
@@ -321,6 +323,9 @@ void RayTracingScene::Bind(Pass& pass, Gram::VulkanDevice& device, Bound& bound)
         pass.SetImage(Params::DepthBinding,  m_OutputDepth);
         pass.SetImage(Params::MotionBinding, m_OutputMotion);
         pass.SetImage(Params::SpecularAlbedoBinding, m_OutputSpecular);
+        
+        // Set 2: the base writes the textures' descriptor in its Record, again whenever a target is recreated.
+        pass.SetTextures(device, *m_TextureSampler, m_Textures);
     }
 
     // The buffers, again whenever the meshes were packed again (PackGeometries waited for the queue first).

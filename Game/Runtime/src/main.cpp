@@ -38,13 +38,13 @@ static Gram::Material ToMaterialComponent(const Gram::MeshStore::Material& mater
 {
     return Gram::Material
     {
-        .Albedo       = material.Albedo,
-        .Metallic     = material.Metallic,
-        .Emission     = material.Emission,
-        .Roughness    = material.Roughness,
-        .Transmission = material.Transmission.x,
-        .Ior          = material.Ior,
-        .Transparency = 1.0f - material.Dissolve,   // the Cornell box's pane: Alpha 0.25, three rays in four pass straight through
+        .Albedo        = material.Albedo,
+        .Metallic      = material.Metallic,
+        .Emission      = material.Emission,
+        .Roughness     = material.Roughness,
+        .Transmission  = material.Transmission.x,
+        .Ior           = material.Ior,
+        .Transparency  = 1.0f - material.Dissolve,   // the Cornell box's pane: Alpha 0.25, three rays in four pass straight through
         .AlbedoTexture = material.AlbedoTexture,
         .AlphaTexture  = material.AlphaTexture,
     };
@@ -63,6 +63,7 @@ struct SceneSetup
     void           (*Populate)(Gram::World&) = nullptr;
     float            Scale        = 1.0f;            // the file's units to metres (Sponza's centimetres: 0.01)
     bool             RandomColors = false;           // every material a plain diffuse of its own colour (untextured Sponza, Task 5.12 step 1)
+    float            Exposure     = 0.0f;            // the tone mapping's starting exposure, EV (Sponza's atrium, lit through its roof: +3); the auto exposure's compensation once it exists
 };
 
 // A material's colour while its textures aren't loaded: picked from its name, so one material has one colour wherever
@@ -201,7 +202,7 @@ static const std::array<SceneSetup, 7> s_Scenes
     SceneSetup { .Name  = "sponza",
                  .Transform = { .Position = { 12.0f, 2.0f, -0.4f }, .Rotation = { 5.0f, -90.0f, 0.0f }, .Scale = glm::vec3(1.0f) },
                  .Camera    = { .FovY = 55.0f, .FStop = 22.0f, .FocusDistance = 10.0f },
-                 .Sky       = { .Hdr = "textures/autumn_field_puresky_4k.hdr" }, .Caustics = false, .Scale = 0.01f, .RandomColors = true },
+                 .Sky       = { .Hdr = "textures/autumn_field_puresky_4k.hdr" }, .Caustics = false, .Scale = 0.01f, .RandomColors = false, .Exposure = 3.0f },
 };
 
 // Which scene loads, first found: the one just picked in the Display panel (the application is made again for it,
@@ -321,6 +322,7 @@ private:
         // whichever ray tracer then draws it (the panel's Path).
         RayTracingScene& scene = m_VulkanRenderer->AddPass<RayTracingScene>(sky, device, *m_World, *m_MeshStore, m_VulkanRenderer->GetSceneTarget());
         scene.SetCameraControls(CameraControls { .Caustics = m_Scene.Caustics });
+        scene.SetExposure(m_Scene.Exposure);
 
 #ifdef GRAM_COMPUTE_RAY_TRACER
         // The compute kernel (optional, GRAM_COMPUTE_RAY_TRACER): the software BVH, and its GRAM_RAY_QUERY variant,

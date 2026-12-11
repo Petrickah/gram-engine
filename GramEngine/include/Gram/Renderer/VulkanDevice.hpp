@@ -55,6 +55,7 @@ public:
     bool HasRayQuery() const { return m_RayQuery; }
     // The ray tracing pipeline (vkRayTracingPipelineExtension) enabled too: only with ray queries (Task 5.5).
     bool HasRayTracingPipeline() const { return m_RayTracingPipeline; }
+    bool HasBindless() const { return m_Bindless; }
 
     // Whether a physical device offers vkRayQueryExtensions and supports their features.
     static bool SupportsRayQuery(const vk::PhysicalDevice& deviceInstance, const std::vector<std::string>& extensions);
@@ -109,6 +110,7 @@ private:
     uint32_t m_TimestampValidBits = 0;
     bool     m_RayQuery           = false;
     bool     m_RayTracingPipeline = false;
+    bool     m_Bindless           = false;
     RayTracingProperties              m_RayTracingProperties;
     vk::detail::DispatchLoaderDynamic m_Dispatch;
 };

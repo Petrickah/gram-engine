@@ -18,7 +18,6 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     if (Params.Reset != 0) { Result[id.xy] = float4(color, 1.0f); return; }
 
     const float2 prevPixel = float2(id.xy) + 0.5f - motion.xy;
-    const float2 uv        = prevPixel / float2(width, height);
 
     // The 4 history pixels around prevPixel, each kept only if it's the same surface (its depth), weighted bilinearly.
     const float2 pos  = prevPixel - 0.5f;      // pixel centres at whole numbers

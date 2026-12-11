@@ -487,9 +487,27 @@ bool VulkanDevice::CreateLogicalDevice(const VulkanRendererSpecification* render
         .accelerationStructure = vk::True
     };
     
+    // Is bindless supported? Asked on structures of their own: the chain below is what gets enabled.
+    vk::PhysicalDeviceVulkan12Features supported12 {};
+    vk::PhysicalDeviceFeatures2        supported   { .pNext = &supported12 };
+    m_VkPhysicalDevice.getFeatures2(&supported);
+    m_Bindless = supported12.runtimeDescriptorArray
+            && supported12.shaderSampledImageArrayNonUniformIndexing
+            && supported12.descriptorBindingPartiallyBound
+            && supported12.descriptorBindingVariableDescriptorCount;
+    GramInfo("Bindless status: {}", m_Bindless ? "active" : "inactive");
+
     vk::PhysicalDeviceVulkan12Features features12 = rendererSpec->m_ExtraFeatures12;   // what Streamline asks for
     features12.pNext = m_RayQuery ? static_cast<void*>(&accelerationFeatures) : nullptr;
-    if (m_RayQuery) features12.bufferDeviceAddress = vk::True;                         // acceleration structures need device addresses
+    if (m_RayQuery) features12.bufferDeviceAddress = vk::True;
+
+    if (m_Bindless)
+    {
+        features12.runtimeDescriptorArray                    = vk::True;
+        features12.shaderSampledImageArrayNonUniformIndexing = vk::True;
+        features12.descriptorBindingPartiallyBound           = vk::True;
+        features12.descriptorBindingVariableDescriptorCount  = vk::True;
+    }
 
     vk::PhysicalDeviceVulkan13Features features13 = rendererSpec->m_ExtraFeatures13;
     features13.pNext            = &features12;

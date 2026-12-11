@@ -15,11 +15,11 @@ bool HitBlas(uint root, uint firstPrimitive, uint material, in Ray ray, float tm
     const float3 invDirection = SafeInverse(ray.Direction);
 
     // The closest hit so far, as little as names it: the record is made once, at the end (TriangleHit).
-    bool   hitAnything  = false;
-    float  hitClosest   = tmax;
-    uint   hitPrimitive = 0;
-    float2 hitUV        = 0.0f;
-    bool   hitFront     = false;
+    bool   hitAnything     = false;
+    float  hitClosest      = tmax;
+    uint   hitPrimitive    = 0;
+    float2 hitBarycentrics = 0.0f;
+    bool   hitFront        = false;
 
     uint top = 0;
     uint stack[g_StackSize];
@@ -39,10 +39,10 @@ bool HitBlas(uint root, uint firstPrimitive, uint material, in Ray ray, float tm
                 const PrimitiveData p         = Primitives[primitive];
 
                 float  distance;
-                float2 uv;
+                float2 barycentrics;
                 bool   front;
                 // Task 5.12 step 0: the corners through Vertices (Primitives holds only their indices now).
-                if (IntersectTriangle(Vertices[p.Vertex0].Position, Vertices[p.Vertex1].Position, Vertices[p.Vertex2].Position, ray, tmin, reach, distance, uv, front))
+                if (IntersectTriangle(Vertices[p.Vertex0].Position, Vertices[p.Vertex1].Position, Vertices[p.Vertex2].Position, ray, tmin, reach, distance, barycentrics, front))
                 {
                     // Replaces' rule, on what's kept: clearly nearer wins; a tie goes to the front face.
                     bool replaces = !hitAnything || distance < hitClosest - g_TieDistance;
@@ -50,11 +50,11 @@ bool HitBlas(uint root, uint firstPrimitive, uint material, in Ray ray, float tm
 
                     if (replaces)
                     {
-                        hitAnything  = true;
-                        hitClosest   = distance;
-                        hitPrimitive = primitive;
-                        hitUV        = uv;
-                        hitFront     = front;
+                        hitAnything     = true;
+                        hitClosest      = distance;
+                        hitPrimitive    = primitive;
+                        hitBarycentrics = barycentrics;
+                        hitFront        = front;
                         if (anyHit) break;   // a shadow ray: anything in the way is enough
                     }
                 }
@@ -79,7 +79,7 @@ bool HitBlas(uint root, uint firstPrimitive, uint material, in Ray ray, float tm
         }
     }
 
-    if (hitAnything) hitRecord = TriangleHit(hitPrimitive, material, ray, hitClosest, hitUV, hitFront);
+    if (hitAnything) hitRecord = TriangleHit(hitPrimitive, material, ray, hitClosest, hitBarycentrics, hitFront);
     return hitAnything;
 }
 
@@ -177,15 +177,15 @@ bool HitInstancesInline(in Ray ray, float tmin, float tmax, bool anyHit, out Hit
 
     if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
     {
-        const InstanceData instance = Instances [q.CommittedInstanceID()];
-        const GeometryData geometry = Geometries[instance.Geometry];
-        const uint   hitMaterial    = instance.Material;
-        const uint   hitPrimitive   = geometry.FirstPrimitive + q.CommittedPrimitiveIndex();
-        const float  hitDistance    = q.CommittedRayT();
-        const bool   hitFront       = q.CommittedTriangleFrontFace();
-        const float2 hitUV          = q.CommittedTriangleBarycentrics();
+        const InstanceData instance  = Instances [q.CommittedInstanceID()];
+        const GeometryData geometry  = Geometries[instance.Geometry];
+        const uint   hitMaterial     = instance.Material;
+        const uint   hitPrimitive    = geometry.FirstPrimitive + q.CommittedPrimitiveIndex();
+        const float  hitDistance     = q.CommittedRayT();
+        const bool   hitFront        = q.CommittedTriangleFrontFace();
+        const float2 hitBarycentrics = q.CommittedTriangleBarycentrics();
 
-        hitRecord = TriangleHit(hitPrimitive, hitMaterial, ray, hitDistance, hitUV, hitFront);
+        hitRecord = TriangleHit(hitPrimitive, hitMaterial, ray, hitDistance, hitBarycentrics, hitFront);
         hitRecord.Normal = normalize(mul(hitRecord.Normal, (float3x3)instance.WorldToObject));
         hitRecord.Instance = q.CommittedInstanceID();
         hitAnything = true;

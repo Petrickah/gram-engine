@@ -139,6 +139,7 @@ Pass(
     // The TLAS over Instances (Task 5.5): `Scene` in the shaders; in the compute kernel only in its GRAM_RAY_QUERY
     // variant (RayTracer.rayquery.compute.spv).
     acceleration_structures: ["scene"],
+    texture_array: "textures",
     inputs: [
         Sampled(name: "skybox"),
     ],

@@ -30,15 +30,15 @@ bool HitInstancesPipeline(in Ray ray, float tmin, float tmax, bool anyHit, out H
 
     if (payload.Distance > 0)
     {
-        const InstanceData instance = Instances [payload .Instance];
-        const GeometryData geometry = Geometries[instance.Geometry];
-        const uint   hitMaterial    = instance.Material;
-        const uint   hitPrimitive   = geometry.FirstPrimitive + payload.Primitive;
-        const float  hitDistance    = payload.Distance;
-        const bool   hitFront       = payload.FrontFace;
-        const float2 hitUV          = payload.Barycentrics;
+        const InstanceData instance  = Instances [payload .Instance];
+        const GeometryData geometry  = Geometries[instance.Geometry];
+        const uint   hitMaterial     = instance.Material;
+        const uint   hitPrimitive    = geometry.FirstPrimitive + payload.Primitive;
+        const float  hitDistance     = payload.Distance;
+        const bool   hitFront        = payload.FrontFace;
+        const float2 hitBarycentrics = payload.Barycentrics;
 
-        hitRecord = TriangleHit(hitPrimitive, hitMaterial, ray, hitDistance, hitUV, hitFront);
+        hitRecord = TriangleHit(hitPrimitive, hitMaterial, ray, hitDistance, hitBarycentrics, hitFront);
         hitRecord.Normal = normalize(mul(hitRecord.Normal, (float3x3)instance.WorldToObject));
         hitRecord.Instance = payload.Instance;   // Task 5.6: which instance, for where its point was last frame
         hitAnything = true;

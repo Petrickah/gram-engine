@@ -52,6 +52,11 @@ public:
             m_Uniforms = VulkanBuffer::Create<UniformBuffer<Params>>(device);
             m_Descriptors.Write(device, Params::UniformBinding, m_Uniforms, sizeof(Params));
         }
+
+        if constexpr (HasTextures)
+        {
+            m_TextureDescriptors.emplace(VulkanDescriptors::Create(device, Gram::vkMaxFramesInFlight, LayoutBindings(device, 2), TextureFlags, MaxTextures));
+        }
     }
 
     const char* GetName() const override { return Params::Shader; }
@@ -86,7 +91,15 @@ public:
         m_Descriptors.Write(device, binding, structure.Get());
         return true;
     }
+    // Set 2 (texture_array): its sampler at binding 0 and the textures at 1, written once, before a frame uses them.
+    void SetTextures(VulkanDevice& device, vk::Sampler sampler, std::span<const VulkanImage> textures)
+    {
+        static_assert(HasTextures, "SetTextures: this pass has no texture_array in its .pass.ron");
+        GramCheckVoid(textures.size() <= MaxTextures, "{}: invalid number of textures, requested {}, available {}", Params::Shader, textures.size(), MaxTextures);
 
+        m_TextureDescriptors->Write(device, 0, sampler);
+        m_TextureDescriptors->Write(device, 1, textures);
+    }
 
     // A pass whose .pass.ron has acceleration structures has a second shader, Params::RayQueryShader (compiled with
     // GRAM_RAY_QUERY): its pipeline, with the same layouts, made only on a device with ray queries. Which of the two
@@ -101,10 +114,19 @@ public:
     bool HasRayQueryPipeline() const { return m_RayQueryPipeline.IsValid(); }
 
 protected:
-    static constexpr uint32_t ImageCount = Params::InputCount + Params::OutputCount;
-    static constexpr uint32_t Set0Count  = static_cast<uint32_t>(std::ranges::count_if(Params::Bindings, [](const PassBinding& b) { return b.Set == 0; }));
-    
-    static constexpr bool HasUniform = std::ranges::any_of(    // A
+    static constexpr uint32_t ImageCount  = Params::InputCount + Params::OutputCount;
+    static constexpr uint32_t MaxTextures = 1024;   // the bindless array's slots (set 2)
+    static constexpr uint32_t Set0Count   = static_cast<uint32_t>(std::ranges::count_if(Params::Bindings, [](const PassBinding& b) { return b.Set == 0; }));
+    static constexpr bool     HasTextures = std::ranges::any_of(Params::Bindings, [](const PassBinding& b) { return b.Set == 2; });
+    static constexpr uint32_t SetCount    = HasTextures ? 3 : 2;
+
+    // Set 2's flags, in its bindings' order: the sampler (none), then the array (bindless).
+    static constexpr std::array<vk::DescriptorBindingFlags, 2> TextureFlags
+    {
+        vk::DescriptorBindingFlags {},
+        vk::DescriptorBindingFlagBits::ePartiallyBound | vk::DescriptorBindingFlagBits::eVariableDescriptorCount,
+    };
+    static constexpr bool HasUniform  = std::ranges::any_of(    // A
         Params::Bindings.cbegin(), Params::Bindings.cend(), [](const Gram::PassBinding& binding)
         {
             return binding.Resource == PassResource::Uniform;
@@ -141,6 +163,12 @@ protected:
         case PassResource::AccelerationStructure:
             type = vk::DescriptorType::eAccelerationStructureKHR;
             break;
+        case PassResource::Sampler:
+            type = vk::DescriptorType::eSampler;
+            break;
+        case PassResource::TextureArray:
+            type = vk::DescriptorType::eSampledImage;
+            break;
         }
 
         return type;
@@ -156,10 +184,10 @@ protected:
             if (binding.Resource == PassResource::AccelerationStructure && !device.HasRayQuery()) continue;
 
             layoutBindings.push_back(vk::DescriptorSetLayoutBinding {
-                .binding = binding.Binding,
-                .descriptorType = ToDescriptorType(binding.Resource),
-                .descriptorCount = 1,
-                .stageFlags = ShaderStages
+                .binding         = binding.Binding,
+                .descriptorType  = ToDescriptorType(binding.Resource),
+                .descriptorCount = binding.Resource == PassResource::TextureArray ? MaxTextures : 1,
+                .stageFlags      = ShaderStages
             });
         }
 
@@ -179,7 +207,11 @@ protected:
                                                : vk::PipelineStageFlags2(vk::PipelineStageFlagBits2::eFragmentShader);
 
     // Both sets' layouts, in set order: what a pipeline layout for this pass is made from (a RayTracing pass's own).
-    std::array<vk::DescriptorSetLayout, 2> GetSetLayouts() const { return { m_Descriptors.GetLayout(), m_ImageDescriptors.GetLayout() }; }
+    std::array<vk::DescriptorSetLayout, SetCount> GetSetLayouts() const
+    {
+        if constexpr (HasTextures) return { m_Descriptors.GetLayout(), m_ImageDescriptors.GetLayout(), m_TextureDescriptors->GetLayout() };
+        else                       return { m_Descriptors.GetLayout(), m_ImageDescriptors.GetLayout() };
+    }
 
     static VulkanPipeline CreatePipeline(VulkanDevice& device, const VulkanShader& shader, vk::Format outputFormat, std::span<const vk::DescriptorSetLayout> layouts)
     {
@@ -318,7 +350,8 @@ public:
         VulkanPipeline& pipeline = IsUsingRayQuery() ? m_RayQueryPipeline : m_Pipeline;
         GramCheck(pipeline.IsValid(), "{}: no pipeline to record with", Params::Shader);
         pipeline.Bind(cmd);
-        pipeline.BindDescriptorSets(cmd, 0, std::array { m_Descriptors.Get(frame), m_ImageDescriptors.Get(frame) });
+        if constexpr (HasTextures) pipeline.BindDescriptorSets(cmd, 0, std::array { m_Descriptors.Get(frame), m_ImageDescriptors.Get(frame), m_TextureDescriptors->Get(frame) });
+        else                       pipeline.BindDescriptorSets(cmd, 0, std::array { m_Descriptors.Get(frame), m_ImageDescriptors.Get(frame) });
 
         // 5. What only this pass knows: the dispatch or the draw.
         return OnRecord(cmd, ctx);
@@ -334,6 +367,7 @@ protected:
     std::array<BufferSlot, Set0Count>             m_Buffers;
     VulkanDescriptors                             m_Descriptors;        // set 0
     VulkanDescriptors                             m_ImageDescriptors;   // set 1
+    std::optional<VulkanDescriptors>              m_TextureDescriptors; // set 2, only when HasTextures
     VulkanPipeline                                m_Pipeline;           // D
     VulkanPipeline                                m_RayQueryPipeline;   // Params::RayQueryShader's, when SetRayQueryShader made it
     bool                                          m_UseRayQuery = false;

@@ -18,8 +18,9 @@ struct Ray
 struct HitRecord
 {
     float3 Position;
-    float  Distance;
     float3 Normal;
+    float2 TexCoord;        // the texture coordinate at the hit (Task 5.12); (0, 0) on a sphere
+    float  Distance;
     bool   FrontFace;
     uint   MaterialIndex;
     uint   Instance;        // what was hit (Task 5.6, where it was last frame): Instances[Instance], or g_NoObject
@@ -311,18 +312,19 @@ bool HitSurface(float3 center, float radius, float outwardSign, in Ray ray, floa
     const float3 normal = outwardSign * (rec.Position - center) / radius;   // already unit length: |P - C| = radius
     rec.FrontFace = dot(ray.Direction, normal) < 0.0f;
     rec.Normal    = rec.FrontFace ? normal : -normal;
+    rec.TexCoord  = 0.0f;
     return true;
 }
 
 // Möller–Trumbore: where the ray crosses the triangle (p0, p1, p2), if it does between tmin and tmax: its distance,
 // barycentrics (u along p1 - p0, v along p2 - p0) and side. Nothing else: a BLAS tests many triangles for the one
 // it keeps, so the normals are read once, for that one (TriangleHit).
-bool IntersectTriangle(float3 p0, float3 p1, float3 p2, in Ray ray, float tmin, float tmax, out float distance, out float2 uv, out bool frontFace)
+bool IntersectTriangle(float3 p0, float3 p1, float3 p2, in Ray ray, float tmin, float tmax, out float distance, out float2 barycentrics, out bool frontFace)
 {
     g_SphereTests++;
-    distance  = 0.0f;
-    uv        = 0.0f;
-    frontFace = false;
+    distance     = 0.0f;
+    barycentrics = 0.0f;
+    frontFace    = false;
 
     const float3 edge1 = p1 - p0;
     const float3 edge2 = p2 - p0;
@@ -346,9 +348,9 @@ bool IntersectTriangle(float3 p0, float3 p1, float3 p2, in Ray ray, float tmin, 
     const float root = invDet * dot(edge2, sCrossEdge1); // the distance along the ray to the triangle's plane
     if (root <= tmin || root >= tmax) return false; // behind the ray (or too close), or farther than the closest hit so far
 
-    distance  = root;
-    uv        = float2(u, v);
-    frontFace = det > 0.0f;   // dot(direction, cross(edge1, edge2)) < 0: det is the same product, the other sign
+    distance     = root;
+    barycentrics = float2(u, v);
+    frontFace    = det > 0.0f;   // dot(direction, cross(edge1, edge2)) < 0: det is the same product, the other sign
     return true;
 }
 
@@ -417,7 +419,7 @@ bool Replaces(in HitRecord candidate, in HitRecord closest)
 // The record of a hit on primitive `primitive` (Primitives, Vertices; object space), once a BLAS walk has kept it:
 // the file's normals blended with the barycentrics into the shading normal (a corner without one, (0, 0, 0), gets
 // the face's flat one), turned to the side the ray came from.
-HitRecord TriangleHit(uint primitive, uint material, in Ray ray, float distance, float2 uv, bool frontFace)
+HitRecord TriangleHit(uint primitive, uint material, in Ray ray, float distance, float2 barycentrics, bool frontFace)
 {
     const PrimitiveData p  = Primitives[primitive];
     const VertexData    v0 = Vertices[p.Vertex0];
@@ -429,17 +431,28 @@ HitRecord TriangleHit(uint primitive, uint material, in Ray ray, float distance,
     float3 n0 = v0.Normal; if (all(n0 == 0.0f)) n0 = flat;
     float3 n1 = v1.Normal; if (all(n1 == 0.0f)) n1 = flat;
     float3 n2 = v2.Normal; if (all(n2 == 0.0f)) n2 = flat;
-    const float3 smooth = normalize((1.0f - uv.x - uv.y) * n0 + uv.x * n1 + uv.y * n2);
+    const float3 smooth = normalize((1.0f - barycentrics.x - barycentrics.y) * n0 + barycentrics.x * n1 + barycentrics.y * n2);
 
     HitRecord rec;
     rec.Distance      = distance;
     rec.Position      = RayAt(ray, distance);
+    rec.TexCoord      = (1.0f - barycentrics.x - barycentrics.y) * v0.Uv + barycentrics.x * v1.Uv + barycentrics.y * v2.Uv;
     rec.FrontFace     = frontFace;                         // the flat normal decides the side: inside or outside
     rec.Normal        = frontFace ? smooth : -smooth;      // the smooth one is what Scatter bends light around
     rec.MaterialIndex = material;
     rec.Instance      = g_NoObject;   // the instance is the caller's: each walk sets it
     rec.Sphere        = g_NoObject;
     return rec;
+}
+
+// The hit's material, its albedo times its texture at the hit's texture coordinate (Task 5.12).
+MaterialData MaterialAt(in HitRecord hit)
+{
+    MaterialData mat = Materials[hit.MaterialIndex];
+    const float2 texCoord = float2(hit.TexCoord.x, 1.0f - hit.TexCoord.y);   // OBJ's v grows upwards, an image's rows downwards
+    if (mat.AlbedoTexture != 0) mat.Albedo *= Textures[NonUniformResourceIndex(mat.AlbedoTexture - 1)].SampleLevel(TexturesSampler, texCoord, 0).rgb;
+    // if (mat.AlphaTexture  != 0) mat.Transparency = Textures[NonUniformResourceIndex(mat.AlphaTexture  - 1)].SampleLevel(TexturesSampler, hit.TexCoord, 0).rgb
+    return mat;
 }
 
 // Everything a ray can hit, closest first; anyHit (a shadow ray): the first hit found, no closer one sought. Defined
@@ -695,11 +708,11 @@ void TransparentGuides(in Ray ray, in HitRecord hit, out float3 albedo, out floa
 
     for (uint layer = 0; layer < 4; layer++)
     {
-        const MaterialData mat = Materials[hit.MaterialIndex];
-        const float3 V     = -1.0f * ray.Direction;
-        const float3 N     = hit.Normal;
-        const float3 F0    = lerp(0.04f, mat.Albedo, mat.Metallic);
-        const float  share = weight * (1.0f - mat.Transparency);
+        const MaterialData mat = MaterialAt(hit);
+        const float3 V         = -1.0f * ray.Direction;
+        const float3 N         = hit.Normal;
+        const float3 F0        = lerp(0.04f, mat.Albedo, mat.Metallic);
+        const float  share     = weight * (1.0f - mat.Transparency);
         if (Params.Guides == 1)
         {
             albedo    += share * mat.Albedo * (1.0f - mat.Metallic) * (1.0f - mat.Transmission);
@@ -750,9 +763,9 @@ float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal, out 
             return radiance + attenuation * sky;
         }
 
-        const MaterialData mat = Materials[hitRecord.MaterialIndex];
-        const float3 N = hitRecord.Normal;
-        const float3 V = -1.0f * ray.Direction;
+        const MaterialData mat = MaterialAt(hitRecord);
+        const float3 N         = hitRecord.Normal;
+        const float3 V         = -1.0f * ray.Direction;
         const bool smoothGlass = mat.Transmission > 0.0f && mat.Roughness < 0.1f;
 
         // The denoiser's guides (OIDN's advice): through smooth glass they're the surface behind it, tinted by the
