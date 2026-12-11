@@ -59,7 +59,21 @@ struct SceneSetup
     bool             Caustics = false;               // the sun off a reflection or through glass onto a diffuse surface: fireflies
     bool             FromFile = true;                // Content/scenes/<Name>/<Name>.obj; false: Populate makes it
     void           (*Populate)(Gram::World&) = nullptr;
+    float            Scale        = 1.0f;            // the file's units to metres (Sponza's centimetres: 0.01)
+    bool             RandomColors = false;           // every material a plain diffuse of its own colour (untextured Sponza, Task 5.12 step 1)
 };
+
+// A material's colour while its textures aren't loaded: picked from its name, so one material has one colour wherever
+// it's used and from run to run. Mid-range, so neither black nor white hides the lighting.
+static Gram::Material RandomColorMaterial(const Gram::MeshStore::Material& material)
+{
+    uint64_t hash = 0xcbf29ce484222325ull;   // FNV-1a
+    for (const char c : material.Name) hash = (hash ^ static_cast<uint8_t>(c)) * 0x100000001b3ull;
+
+    std::mt19937 rng(static_cast<uint32_t>(hash ^ (hash >> 32)));
+    std::uniform_real_distribution<float> channel(0.15f, 0.85f);
+    return Gram::Material { .Albedo = glm::vec3(channel(rng), channel(rng), channel(rng)) };
+}
 
 // The furnace test (3.4i, docs/wave-3-ggx-mis.md): white spheres in a uniform white sky, nothing else. A surface that
 // reflects all the light it gets, lit the same from every direction, sends back exactly that light whatever its
@@ -147,7 +161,7 @@ static Gram::Transform BookTransform()
     };
 }
 
-static const std::array<SceneSetup, 6> s_Scenes
+static const std::array<SceneSetup, 7> s_Scenes
 {
     // Lit by its HDR sky alone (its three point lights are disabled for rendering in the .blend); its sun becomes a light.
     SceneSetup { .Name      = "random-objects",
@@ -179,6 +193,13 @@ static const std::array<SceneSetup, 6> s_Scenes
                  .Transform = BookTransform(),
                  .Camera    = BookCamera(),
                  .Sky       = { .Hdr = "textures/autumn_field_puresky_4k.hdr" }, .Caustics = false, .FromFile  = false, .Populate = PopulateBook },
+    // Crytek's Sponza (Task 5.12; downloaded at configure time, Content/scenes/sponza/NOTICE.md), in centimetres in
+    // the file: 37 m along X, the floor at y = 0. From the atrium's +X end looking down its length, under
+    // random-objects' sky, its sun coming in through the open roof. Untextured for now: a colour per material.
+    SceneSetup { .Name  = "sponza",
+                 .Transform = { .Position = { 12.0f, 2.0f, -0.4f }, .Rotation = { 5.0f, -90.0f, 0.0f }, .Scale = glm::vec3(1.0f) },
+                 .Camera    = { .FovY = 55.0f, .FStop = 22.0f, .FocusDistance = 10.0f },
+                 .Sky       = { .Hdr = "textures/autumn_field_puresky_4k.hdr" }, .Caustics = false, .Scale = 0.01f, .RandomColors = true },
 };
 
 // Which scene loads, first found: the one just picked in the Display panel (the application is made again for it,
@@ -258,8 +279,9 @@ public:
                 
                 Gram::ObjectID entity = m_World->CreateEntity();
                 m_World->Add<Gram::Mesh>(entity, mesh);
-                m_World->Add<Gram::Material>(entity, ToMaterialComponent(materials[objects[i].Material]));
-                m_World->Add<Gram::Transform>(entity, { .Position = objects[i].Pivot, .Rotation = glm::vec3(0.0f), .Scale = glm::vec3(1.0f) });
+                const Gram::MeshStore::Material& material = materials[objects[i].Material];
+                m_World->Add<Gram::Material>(entity, m_Scene.RandomColors ? RandomColorMaterial(material) : ToMaterialComponent(material));
+                m_World->Add<Gram::Transform>(entity, { .Position = objects[i].Pivot * m_Scene.Scale, .Rotation = glm::vec3(0.0f), .Scale = glm::vec3(m_Scene.Scale) });
             }
         }
         

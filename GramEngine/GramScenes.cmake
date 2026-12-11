@@ -26,3 +26,55 @@ function(gram_add_scene target source)
     add_dependencies(${target} ${target}_${id}_scene)
     gram_copy_next_to(${target} scenes ${output})
 endfunction()
+
+# The repository's git-ignored build/downloads/, shared by every build folder (Streamline's archive is there too).
+# A cache variable: the functions below run in the game's directory, which doesn't see GramEngine's variables.
+set(GRAM_DOWNLOADS_DIR ${CMAKE_CURRENT_LIST_DIR}/../build/downloads CACHE INTERNAL "")
+option(GRAM_DOWNLOAD_SCENES "Download the scenes Gram doesn't keep in its repository (Sponza: 78 MB)" ON)
+
+# gram_download_scene(<target> <name> URL <url> SHA256 <hash> FILES <file>...): a scene too large for the
+# repository, or made by someone else, fetched at configure time instead of kept in Content/scenes/. The archive is
+# downloaded once into build/downloads/<name>.zip (checked by its SHA-256, again whenever it's there) and unpacked
+# once into build/downloads/<name>/; each of FILES (paths inside the archive) then goes through gram_add_scene, so
+# the game finds it as <workspace>/scenes/<file name>. A failed download is a warning: the game builds without the
+# scene, which then loads empty. Its licence and credits: Content/scenes/<name>/NOTICE.md.
+function(gram_download_scene target name)
+    cmake_parse_arguments(PARSE_ARGV 2 arg "" "URL;SHA256" "FILES")
+    if(NOT GRAM_DOWNLOAD_SCENES)
+        return()
+    endif()
+
+    set(archive ${GRAM_DOWNLOADS_DIR}/${name}.zip)
+    set(valid FALSE)
+    if(EXISTS ${archive})
+        file(SHA256 ${archive} found)
+        if(found STREQUAL arg_SHA256)
+            set(valid TRUE)
+        endif()
+    endif()
+    if(NOT valid)
+        message(STATUS "Scene ${name}: downloading ${arg_URL} into ${archive}")
+        file(DOWNLOAD ${arg_URL} ${archive} EXPECTED_HASH SHA256=${arg_SHA256} STATUS status)
+        list(GET status 0 code)
+        if(NOT code EQUAL 0)
+            message(WARNING "Scene ${name}: the download failed (${status}); building without it")
+            return()
+        endif()
+    endif()
+
+    set(dir ${GRAM_DOWNLOADS_DIR}/${name})
+    set(unpacked TRUE)
+    foreach(file ${arg_FILES})
+        if(NOT EXISTS ${dir}/${file})
+            set(unpacked FALSE)
+        endif()
+    endforeach()
+    if(NOT unpacked)
+        file(ARCHIVE_EXTRACT INPUT ${archive} DESTINATION ${dir})
+    endif()
+
+    foreach(file ${arg_FILES})
+        gram_add_scene(${target} ${dir}/${file})
+    endforeach()
+    message(STATUS "Scene ${name}: ${dir}")
+endfunction()

@@ -49,6 +49,12 @@ gram_add_scene(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/scenes/cornell-box
 gram_add_scene(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/scenes/cubes/cubes.obj)
 gram_add_scene(Runtime ${CMAKE_CURRENT_SOURCE_DIR}/../Content/scenes/cubes/cubes.mtl)
 
+# Crytek's Sponza (Task 5.12), from Morgan McGuire's Computer Graphics Archive: CC BY 3.0, Content/scenes/sponza/NOTICE.md.
+gram_download_scene(Runtime sponza
+    URL    https://casual-effects.com/g3d/data10/common/model/crytek_sponza/sponza.zip
+    SHA256 da005cbee0be2df2abc8513f3ceb61bcb6f69aac112babcd9c00169a27c2770c
+    FILES  sponza.obj sponza.mtl)
+
 # gram:link:GramEngine begin
 target_link_libraries(Runtime PRIVATE GramEngine)
 # gram:link:GramEngine end

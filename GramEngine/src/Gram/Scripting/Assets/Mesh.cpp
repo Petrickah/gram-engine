@@ -129,7 +129,8 @@ bool MeshStore::LoadScene(const std::filesystem::path& folder, const std::filesy
             continue;
         }
 
-        if (kind == "o")
+        // "g" too: 3ds Max's exporter (Crytek's Sponza) writes groups, never "o".
+        if (kind == "o" || kind == "g")
         {
             std::string name;
             words >> name;
@@ -166,7 +167,17 @@ bool MeshStore::LoadScene(const std::filesystem::path& folder, const std::filesy
         {
             std::string name;
             words >> name;
-            m_Objects[firstObject + current()].Material = FindMaterial(name);
+
+            // An object has one material: a "usemtl" after some of its faces starts the next part as an object of
+            // its own, "<object>.<material>" (Blender writes one per material of a multi-material object).
+            const size_t   object   = current();
+            const uint32_t material = FindMaterial(name);
+            if (!corners[object].empty() && m_Objects[firstObject + object].Material != material)
+            {
+                m_Objects.push_back({ .Name = std::format("{}.{}", m_Objects[firstObject + object].Name, name) });
+                corners.emplace_back();
+            }
+            m_Objects[firstObject + current()].Material = material;
             continue;
         }
 
@@ -207,16 +218,22 @@ bool MeshStore::LoadScene(const std::filesystem::path& folder, const std::filesy
         // "#", "s", "g", anything else: ignored.
     }
 
-    size_t vertices = 0, triangles = 0;
+    // Objects without faces (a group naming nothing) dropped: this file's objects aren't referenced yet.
+    size_t vertices = 0, triangles = 0, kept = firstObject;
     for (size_t i = 0; i < corners.size(); i++)
     {
-        Object& object = m_Objects[firstObject + i];
+        if (corners[i].empty()) continue;
+
+        if (kept != firstObject + i) m_Objects[kept] = std::move(m_Objects[firstObject + i]);
+        Object& object = m_Objects[kept];
         object.Geometry = MakeGeometry(parsed, corners[i], object.Pivot);
         vertices  += object.Geometry.Vertices.size();
         triangles += object.Geometry.PrimitiveCount();
+        kept++;
     }
+    m_Objects.resize(kept);
 
-    GramInfo("{}: {} objects, {} vertices, {} triangles, {} materials", obj.string(), corners.size(), vertices, triangles, m_Materials.size() - 1);
+    GramInfo("{}: {} objects, {} vertices, {} triangles, {} materials", obj.string(), kept - firstObject, vertices, triangles, m_Materials.size() - 1);
     return true;
 }
 
