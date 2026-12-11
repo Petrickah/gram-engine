@@ -692,12 +692,16 @@ bool SampleLight(in HitRecord hit, out Ray shadowRay, out float shadowDistance, 
     else                                     // the emissive triangles: one by power, a uniform point on it
     {
         const float pickNumber = RandomFloat(g_Seed);
-        uint chosen = Params.AreaLightFirst + Params.AreaLightCount - 1;
-        for (uint i = Params.AreaLightFirst; i < Params.AreaLightFirst + Params.AreaLightCount; i++)
+
+        uint lo = Params.AreaLightFirst;
+        uint hi = Params.AreaLightFirst + Params.AreaLightCount - 1;
+        while (lo < hi)
         {
-            if (pickNumber <= Lights[i].Cdf) { chosen = i; break; }
+            const uint mid = (lo + hi) / 2;
+            if (pickNumber <= Lights[mid].Cdf) hi = mid;
+            else                               lo = mid + 1;
         }
-        const LightData light = Lights[chosen];
+        const LightData light = Lights[lo];
 
         float a = RandomFloat(g_Seed);
         float b = RandomFloat(g_Seed);
