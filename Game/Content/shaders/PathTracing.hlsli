@@ -421,6 +421,37 @@ float2 TexCoordAt(in VertexData v0, in VertexData v1, in VertexData v2, float2 b
     return (1.0f - barycentrics.x - barycentrics.y) * v0.Uv + barycentrics.x * v1.Uv + barycentrics.y * v2.Uv;
 }
 
+float Height(uint texture, float2 texCoord)   // texture: BumpTexture - 1
+{
+    return Textures[NonUniformResourceIndex(texture)].SampleLevel(TexturesSampler, float2(texCoord.x, 1.0f - texCoord.y), 0).r;
+}
+
+float3 BumpNormal(in VertexData v0, in VertexData v1, in VertexData v2, in float3 N, in float2 barycentrics, in MaterialData material)
+{
+    const float3 e1   = v1.Position - v0.Position, e2 = v2.Position - v0.Position;
+    const float2 d1   = v1.Uv - v0.Uv,             d2 = v2.Uv - v0.Uv;
+    const float  r    = 1.0f / (d1.x * d2.y - d2.x * d1.y);   // degenerated UVs: when r is infinity, no more bump
+    if (material.BumpTexture == 0 || !isfinite(r)) return N;  // if no bumptexture or UVs are degenerated, use the smooth normal
+
+    float2 texSize  = 0.0f;
+    float2 texCoord = TexCoordAt(v0, v1, v2, barycentrics);
+    Textures[NonUniformResourceIndex(material.BumpTexture - 1)].GetDimensions(texSize.x, texSize.y);
+
+    const float3 dPdu = (e1 * d2.y - e2 * d1.y) * r;
+    const float3 dPdv = (e2 * d1.x - e1 * d2.x) * r;
+    const float  h0   =  Height(material.BumpTexture - 1, texCoord);
+    const float  dhdu = (Height(material.BumpTexture - 1, texCoord + float2(1.0f / texSize.x, 0)) - h0) * texSize.x;   // height per unit of u
+    const float  dhdv = (Height(material.BumpTexture - 1, texCoord + float2(0, 1.0f / texSize.y)) - h0) * texSize.y;   // height per unit of v
+
+    const float  s      = material.BumpStrength;
+    const float  A      = length(cross(dPdu, dPdv));
+    const float  sgn    = sign(dot(cross(dPdu, dPdv), N));   // mirroring UVs: the base is flipped against the normal
+    const float3 bumped = normalize(N * A + sgn * s * (dhdu * cross(N, dPdv) + dhdv * cross(dPdu, N)));
+
+    if (dot(bumped, N) <= 0) return N; // if bumped normal points under the surface, use the smooth normal
+    else return bumped;
+}
+
 // The record of a hit on primitive `primitive` (Primitives, Vertices; object space), once a BLAS walk has kept it:
 // the file's normals blended with the barycentrics into the shading normal (a corner without one, (0, 0, 0), gets
 // the face's flat one), turned to the side the ray came from.
@@ -436,14 +467,15 @@ HitRecord TriangleHit(uint primitive, uint material, in Ray ray, float distance,
     float3 n0 = v0.Normal; if (all(n0 == 0.0f)) n0 = flat;
     float3 n1 = v1.Normal; if (all(n1 == 0.0f)) n1 = flat;
     float3 n2 = v2.Normal; if (all(n2 == 0.0f)) n2 = flat;
-    const float3 smooth = normalize((1.0f - barycentrics.x - barycentrics.y) * n0 + barycentrics.x * n1 + barycentrics.y * n2);
+    const float3 smooth  = normalize((1.0f - barycentrics.x - barycentrics.y) * n0 + barycentrics.x * n1 + barycentrics.y * n2);
+    const float3 shading = BumpNormal(v0, v1, v2, smooth, barycentrics, Materials[material]);
 
     HitRecord rec;
     rec.Distance      = distance;
     rec.Position      = RayAt(ray, distance);
     rec.TexCoord      = TexCoordAt(v0, v1, v2, barycentrics);
     rec.FrontFace     = frontFace;                         // the flat normal decides the side: inside or outside
-    rec.Normal        = frontFace ? smooth : -smooth;      // the smooth one is what Scatter bends light around
+    rec.Normal        = frontFace ? shading : -shading;    // the shading normal is what Scatter bends light around
     rec.MaterialIndex = material;
     rec.Instance      = g_NoObject;   // the instance is the caller's: each walk sets it
     rec.Sphere        = g_NoObject;

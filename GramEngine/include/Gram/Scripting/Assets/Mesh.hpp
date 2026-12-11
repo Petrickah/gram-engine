@@ -39,6 +39,7 @@ public:
         uint32_t    AlbedoTexture = 0;      // map_Kd: into GetTextures, plus one; 0 = none
         uint32_t    AlphaTexture  = 0;      // map_d: a grey mask, its red channel cuts the surface out (leaves, chains); 0 = none
         uint32_t    BumpTexture   = 0;      // map_bump / bump: a height map; 0 = none
+        float       BumpStrength  = 1.0f;   // map_bump's -bm option: how strongly the height map tilts the normal
     };
 
 public:

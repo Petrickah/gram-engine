@@ -10,5 +10,7 @@ Component(
         Field(name: "transparency", ty: F32),   // 1 - Blender's Alpha: the share of rays that pass as if it weren't there (0 = opaque)
         Field(name: "albedo_texture", ty: U32), // map_Kd: the scene's texture plus one (MeshStore::GetTextures), 0 = none; multiplies albedo
         Field(name: "alpha_texture",  ty: U32), // map_d: a grey mask, plus one, 0 = none; where its red is under a half the surface isn't there
+        Field(name: "bump_texture",   ty: U32), // map_bump: a height map, plus one, 0 = none; tilts the shading normal (Task 5.12 step 2c)
+        Field(name: "bump_strength",  ty: F32), // how strongly the height map tilts the normal (the .mtl's -bm, 1 without one): 0 = flat
     ],
 )

@@ -47,6 +47,8 @@ static Gram::Material ToMaterialComponent(const Gram::MeshStore::Material& mater
         .Transparency  = 1.0f - material.Dissolve,   // the Cornell box's pane: Alpha 0.25, three rays in four pass straight through
         .AlbedoTexture = material.AlbedoTexture,
         .AlphaTexture  = material.AlphaTexture,
+        .BumpTexture   = material.BumpTexture,
+        .BumpStrength  = material.BumpStrength,
     };
 }
 

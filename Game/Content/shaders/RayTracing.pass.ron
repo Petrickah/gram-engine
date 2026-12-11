@@ -84,6 +84,8 @@ Pass(
             Field(name: "transparency", ty: F32),   // 1 - alpha: the share of rays that go straight through, untouched
             Field(name: "albedo_texture", ty: U32), // into Textures plus one, 0 = none: multiplies albedo at the hit's UV (Task 5.12)
             Field(name: "alpha_texture",  ty: U32), // into Textures plus one, 0 = none: a grey mask, the surface cut out where its red < 0.5
+            Field(name: "bump_texture",   ty: U32), // into Textures plus one, 0 = none: a height map (its red) tilting the shading normal (step 2c)
+            Field(name: "bump_strength",  ty: F32), // the height map's scale: its slope times this tilts the normal; 0 = flat
         ]),
         Buffer(name: "lights", element: "LightData", fields: [
             Field(name: "direction", ty: Vec3),   // kind 0, a sun: where its light travels, normalized (towards the light = -direction)

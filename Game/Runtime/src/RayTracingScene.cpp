@@ -41,6 +41,8 @@ static MaterialData ToMaterialData(const Gram::Material& material)
         .Transparency = std::clamp(material.Transparency, 0.0f, 1.0f),
         .AlbedoTexture = material.AlbedoTexture,
         .AlphaTexture  = material.AlphaTexture,
+        .BumpTexture   = material.BumpTexture,
+        .BumpStrength  = material.BumpStrength,
     };
 }
 

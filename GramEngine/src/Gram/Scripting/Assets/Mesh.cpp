@@ -272,11 +272,15 @@ bool MeshStore::LoadMaterials(const std::filesystem::path& mtl)
         }
 
         // A texture's path, relative to the .mtl ("textures\sponza_arch_diff.png": 3ds Max's backslashes made
-        // forward), its options ("-bm 1.0") skipped: the last word is the file.
-        const auto texture = [&]() -> uint32_t
+        // forward): the last word is the file. Its options before it are skipped, but for a bump map's "-bm <scale>".
+        const auto texture = [&](float* bumpScale = nullptr) -> uint32_t
         {
             std::string word, path;
-            while (words >> word) path = word;
+            while (words >> word)
+            {
+                if (word == "-bm" && bumpScale && words >> *bumpScale) continue;
+                path = word;
+            }
             std::ranges::replace(path, '\\', '/');
             return path.empty() ? 0 : AddTexture(mtl.parent_path() / path);
         };
@@ -293,7 +297,7 @@ bool MeshStore::LoadMaterials(const std::filesystem::path& mtl)
         else if (kind == "illum" && !illum.empty()) { words >> illum.back();                                 }
         else if (kind == "map_Kd")                     { material.AlbedoTexture = texture(); }
         else if (kind == "map_d")                      { material.AlphaTexture  = texture(); }
-        else if (kind == "map_bump" || kind == "bump") { material.BumpTexture   = texture(); }
+        else if (kind == "map_bump" || kind == "bump") { material.BumpTexture   = texture(&material.BumpStrength); }
         // "#", "Ks", "Ps", "Pc", "Pcr", "aniso", "anisor", "map_Ka", "map_Ks": ignored.
     }
 
