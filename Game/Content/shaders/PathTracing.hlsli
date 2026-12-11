@@ -905,6 +905,26 @@ float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal, out 
         if (lobe == g_LobeTransmission && bounces.z > Params.TransmissionBounces) return radiance;
 
         attenuation *= materialAttenuation;
+
+        if (Params.Roulette == 1)
+        {
+            if (bounce >= Params.RouletteStart)
+            {
+                // Base survival probability on the brightest channel or luminance
+                // Clamping at 0.95 prevents near-infinite loops on pure white surfaces
+                const float survivalProb = clamp(max(attenuation.r, max(attenuation.g, attenuation.b)), 0.05f, 0.95f);
+
+                // Generate random float in [0, 1)
+                if (RandomFloat(g_Seed) >= survivalProb)
+                {
+                    return radiance; // Terminate path
+                }
+
+                // Boost energy of surviving path to remain unbiased
+                attenuation /= survivalProb;
+            }
+        }
+
         lastDiffuse  = diffuse;
         if (diffuse) anyDiffuse = true;
     }

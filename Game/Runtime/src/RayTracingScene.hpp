@@ -37,6 +37,8 @@ struct CameraControls
     uint32_t  GlossyBounces       = 4;
     uint32_t  TransmissionBounces = 12;
     bool      Caustics            = false;   // the sun off a reflection or through glass onto a diffuse surface: fireflies
+    bool      RussianRoulette     = true;    // a path past RouletteStart bounces ends by chance, weighted (GRAM_ROULETTE=0|1)
+    uint32_t  RouletteStart       = 3;
 };
 
 // What lights the scene from outside: an HDR environment map (its sun taken out as a light), or, when there's

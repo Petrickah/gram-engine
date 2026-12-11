@@ -443,7 +443,9 @@ private:
         // The scene first: its Record packs the World, builds the TLAS and uploads this frame's buffers, once, for
         // whichever ray tracer then draws it (the panel's Path).
         RayTracingScene& scene = m_VulkanRenderer->AddPass<RayTracingScene>(sky, device, *m_World, *m_MeshStore, m_VulkanRenderer->GetSceneTarget());
-        scene.SetCameraControls(CameraControls { .Caustics = m_Scene.Caustics });
+        // GRAM_ROULETTE=0|1: Russian roulette (on by default); 0 for captures to compare with the ones made before it.
+        const char* roulette = std::getenv("GRAM_ROULETTE");
+        scene.SetCameraControls(CameraControls { .Caustics = m_Scene.Caustics, .RussianRoulette = !roulette || std::string_view(roulette) != "0" });
         scene.SetExposure(m_Scene.Exposure);
 
 #ifdef GRAM_COMPUTE_RAY_TRACER

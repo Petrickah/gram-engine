@@ -64,6 +64,10 @@ Pass(
         Field(name: "fixed_jitter",         ty: U32),    // 1: every camera ray of the frame through the same point of its pixel, `jitter`; 0: a random one each
         Field(name: "jitter",               ty: Vec2),   // pixels from the pixel's centre, in [-0.5, 0.5) (a Halton(2, 3) sequence)
         Field(name: "show_guide",           ty: U32),    // a check: 0 = the image; 1 diffuse albedo, 2 specular albedo, 3 normal, 4 roughness, written into `result`
+        // Russian roulette (Task 5.12, Bistro's closed room kept every path to its limits): past roulette_start bounces, a path
+        // goes on with a probability from its throughput, divided by it when it does, so the image stays the same on average.
+        Field(name: "roulette",             ty: U32),    // 1: on
+        Field(name: "roulette_start",       ty: U32),    // the bounces every path makes before the roulette may end it
     ],
     buffers: [
         Buffer(name: "spheres", element: "SphereData", fields: [

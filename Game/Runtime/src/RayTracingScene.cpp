@@ -772,6 +772,8 @@ void RayTracingScene::UpdateParams()
         .FixedJitter         = m_FixedJitter ? 1u : 0u,
         .Jitter              = jitter,
         .ShowGuide           = m_ShowGuide,
+        .Roulette            = m_CameraControls.RussianRoulette ? 1u : 0u,
+        .RouletteStart       = m_CameraControls.RouletteStart,
     };
 }
 
@@ -790,6 +792,7 @@ void RayTracingScene::AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings&
     add("samples_per_frame",     std::to_string(m_Quality.Samples));
     add("max_bounces",           std::format("{} (diffuse {}, glossy {}, transmission {})", m_CameraControls.MaxBounces, m_CameraControls.DiffuseBounces, m_CameraControls.GlossyBounces, m_CameraControls.TransmissionBounces));
     add("caustics",                  m_CameraControls.Caustics ? "on" : "off");
+    add("russian_roulette",      m_CameraControls.RussianRoulette ? std::format("from bounce {}", m_CameraControls.RouletteStart) : std::string("off"));
     if (m_MarkNonFinite) add("mark_non_finite", "on");   // magenta pixels in the capture: not an image to compare
     add("depth_of_field",        UsesPostProcessDoF() ? "post-process" : "lens");
     add("spheres",               std::to_string(m_Spheres.size()));
@@ -1145,6 +1148,10 @@ void RayTracingScene::DrawRayTracerUI()
         changed |= ImGui::SliderScalar("Glossy bounces",       ImGuiDataType_U32, &m_CameraControls.GlossyBounces,       &minBounces, &maxBounces);
         changed |= ImGui::SliderScalar("Transmission bounces", ImGuiDataType_U32, &m_CameraControls.TransmissionBounces, &noBounces, &maxBounces);
         changed |= ImGui::Checkbox("Caustics", &m_CameraControls.Caustics);   // off, as the fireflies they make never settle without MIS
+        changed |= ImGui::Checkbox("Russian roulette", &m_CameraControls.RussianRoulette);
+        ImGui::BeginDisabled(!m_CameraControls.RussianRoulette);
+        changed |= ImGui::SliderScalar("Roulette from bounce", ImGuiDataType_U32, &m_CameraControls.RouletteStart, &noBounces, &maxBounces);
+        ImGui::EndDisabled();
     }
 
     // The lights are entities (DirectionalLight, edited in the Inspector); here, what isn't one: the sky's share.
