@@ -31,6 +31,7 @@
 #include <imgui.h>
 #include <memory>
 #include <random>
+#include <unordered_map>
 #include <ranges>
 #include <vector>
 
@@ -72,6 +73,108 @@ struct SceneSetup
 
 // A material's colour while its textures aren't loaded: picked from its name, so one material has one colour wherever
 // it's used and from run to run. Mid-range, so neither black nor white hides the lighting.
+// GRAM_SCENE_STATS=1 (Task 5.12, Bistro's cost per pixel): what instancing and one BLAS per group would change.
+// Parts = the objects as loaded (one BLAS each: a group cut per material); groups = the parts of one "g"/"o" together
+// (one BLAS with a geometry per material). Copies: parts with the same vertex count, indices and UVs (unchanged by a
+// move or a rotation, so a copy placed elsewhere has the same), an upper bound: the positions aren't checked.
+// Overlap: a random line through the scene's box crosses box i with probability area_i / area_scene (Cauchy), so
+// the sum of the ratios is how many instance boxes a ray crosses on average, before the BLAS walks start.
+static void LogSceneStats(const Gram::MeshStore& store)
+{
+    const auto& objects   = store.GetObjects();
+    const auto& materials = store.GetMaterials();
+
+    const auto hashBytes = [](uint64_t hash, const void* data, size_t size)
+    {
+        const auto* bytes = static_cast<const uint8_t*>(data);
+        for (size_t i = 0; i < size; i++) hash = (hash ^ bytes[i]) * 0x100000001b3ull;
+        return hash;
+    };
+    const auto shapeKey = [&](const Gram::Geometry& g)
+    {
+        uint64_t hash = 0xcbf29ce484222325ull;
+        const uint64_t counts[2] = { g.Vertices.size(), g.Indices.size() };
+        hash = hashBytes(hash, counts, sizeof(counts));
+        hash = hashBytes(hash, g.Indices.data(), g.Indices.size() * sizeof(uint32_t));
+        for (const Gram::Vertex& v : g.Vertices) hash = hashBytes(hash, &v.UV, sizeof(v.UV));
+        return hash;
+    };
+
+    struct Group { Gram::AABBBox Box = Gram::AABBBox::EmptyBox(); std::vector<uint64_t> Keys; size_t Triangles = 0; };
+    std::unordered_map<std::string, Group>   groups;
+    std::unordered_map<uint64_t, size_t>     partShapes;      // key -> copies
+    std::unordered_map<uint64_t, size_t>     partShapeTris;   // key -> triangles of one
+    Gram::AABBBox scene = Gram::AABBBox::EmptyBox();
+    std::vector<std::pair<float, size_t>> partAreas;
+    size_t triangles = 0;
+
+    for (size_t i = 0; i < objects.size(); i++)
+    {
+        const Gram::MeshStore::Object& o = objects[i];
+        const Gram::AABBBox box { .Min = o.Geometry.Bounds.Min + o.Pivot, .Max = o.Geometry.Bounds.Max + o.Pivot };
+        scene = scene.Grow(box);
+        partAreas.emplace_back(Gram::AABBBox::Area(box), i);
+
+        // "<group>.<material>": the loader's name for a group's other parts.
+        std::string group = o.Name;
+        const std::string suffix = "." + materials[o.Material].Name;
+        if (group.size() > suffix.size() && group.ends_with(suffix)) group.resize(group.size() - suffix.size());
+
+        const uint64_t key = shapeKey(o.Geometry);
+        Group& g = groups[group];
+        g.Box = g.Box.Grow(box);
+        g.Keys.push_back(key);
+        g.Triangles += o.Geometry.PrimitiveCount();
+        partShapes[key]++;
+        partShapeTris[key] = o.Geometry.PrimitiveCount();
+        triangles += o.Geometry.PrimitiveCount();
+    }
+
+    const float sceneArea = Gram::AABBBox::Area(scene);
+    float partOverlap = 0.0f;
+    for (const auto& [area, i] : partAreas) partOverlap += area / sceneArea;
+
+    float groupOverlap = 0.0f;
+    std::unordered_map<uint64_t, size_t> groupShapes;
+    size_t uniqueGroupTris = 0;
+    for (auto& [name, g] : groups)
+    {
+        groupOverlap += Gram::AABBBox::Area(g.Box) / sceneArea;
+        std::ranges::sort(g.Keys);
+        const uint64_t key = hashBytes(0xcbf29ce484222325ull, g.Keys.data(), g.Keys.size() * sizeof(uint64_t));
+        if (groupShapes[key]++ == 0) uniqueGroupTris += g.Triangles;
+    }
+    size_t uniquePartTris = 0;
+    for (const auto& [key, tris] : partShapeTris) uniquePartTris += tris;
+
+    GramInfo("scene stats: {} parts in {} groups, {} triangles; the scene's box {:.0f} x {:.0f} x {:.0f}",
+             objects.size(), groups.size(), triangles, scene.Max.x - scene.Min.x, scene.Max.y - scene.Min.y, scene.Max.z - scene.Min.z);
+    GramInfo("scene stats: instance boxes a ray crosses on average: {:.1f} as parts, {:.1f} as groups", partOverlap, groupOverlap);
+    GramInfo("scene stats: unique shapes: {} of {} parts ({} triangles to build, {:.0f}%), {} of {} groups ({} triangles, {:.0f}%)",
+             partShapes.size(), objects.size(), uniquePartTris, 100.0 * uniquePartTris / triangles,
+             groupShapes.size(), groups.size(), uniqueGroupTris, 100.0 * uniqueGroupTris / triangles);
+
+    std::vector<std::pair<size_t, uint64_t>> mostCopied;
+    for (const auto& [key, copies] : partShapes) if (copies > 1) mostCopied.emplace_back(copies, key);
+    std::ranges::sort(mostCopied, std::greater{});
+    for (size_t k = 0; k < std::min<size_t>(mostCopied.size(), 8); k++)
+    {
+        for (const Gram::MeshStore::Object& o : objects)
+            if (shapeKey(o.Geometry) == mostCopied[k].second)
+            {
+                GramInfo("scene stats: copied {} times: {} ({} triangles)", mostCopied[k].first, o.Name, o.Geometry.PrimitiveCount());
+                break;
+            }
+    }
+
+    std::ranges::sort(partAreas, std::greater{});
+    for (size_t k = 0; k < std::min<size_t>(partAreas.size(), 8); k++)
+    {
+        const Gram::MeshStore::Object& o = objects[partAreas[k].second];
+        GramInfo("scene stats: largest box {:.2f} of the scene's area: {} ({} triangles)", partAreas[k].first / sceneArea, o.Name, o.Geometry.PrimitiveCount());
+    }
+}
+
 static Gram::Material RandomColorMaterial(const Gram::MeshStore::Material& material)
 {
     uint64_t hash = 0xcbf29ce484222325ull;   // FNV-1a
@@ -292,6 +395,7 @@ public:
         const std::string sceneFile = m_Scene.File.empty() ? std::string(m_Scene.Name) + ".obj" : std::string(m_Scene.File);
         if (m_Scene.FromFile && m_MeshStore->LoadScene(sceneFolder, sceneFile))
         {
+            if (const char* stats = std::getenv("GRAM_SCENE_STATS"); stats && std::string_view(stats) != "0") LogSceneStats(*m_MeshStore);
             const auto& objects     = m_MeshStore->GetObjects();
             const auto& materials = m_MeshStore->GetMaterials();
 
@@ -834,6 +938,7 @@ private:
         uint64_t              Samples   = 0;
         std::filesystem::path Path;
         bool                  Quit      = false;
+        uint32_t              QuitIn    = 8;       // frames after the save: DLSS RR's slShutdown crashed on a window closed a frame or two after its feature was made
         bool                  Requested = false;
         // How long the accumulation took to get there, from its first frame: restarted with it.
         std::chrono::steady_clock::time_point Start;
@@ -896,8 +1001,18 @@ private:
         if (!m_Capture) return;
         if (m_Capture->Requested)
         {
+            if (m_Capture->Quit && --m_Capture->QuitIn > 0) return;
             if (m_Capture->Quit) glfwSetWindowShouldClose(GetWindow(), GLFW_TRUE);
             m_Capture.reset();   // saved at the start of this frame
+            return;
+        }
+        // A fixed resolution (GRAM_CAPTURE's 1920x1080) is applied at the start of a frame: until the scene target has
+        // it, this frame's samples are of the old size. RR counts its first frame at once, so a capture of a few
+        // samples was saved at the window's 1280x720 (and slShutdown then failed).
+        if (const std::optional<vk::Extent2D> fixed = m_VulkanRenderer->GetSceneTarget()->GetFixedExtent();
+            fixed && m_VulkanRenderer->GetSceneTarget()->GetImage().GetExtent() != *fixed)
+        {
+            m_Capture->Frames = 0;
             return;
         }
         const auto now = std::chrono::steady_clock::now();
