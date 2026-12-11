@@ -285,8 +285,11 @@ private:
     std::array<Gram::VulkanBuffer, Gram::vkMaxFramesInFlight> m_InstanceBuffers;
     std::array<Gram::VulkanBuffer, Gram::vkMaxFramesInFlight> m_NodeBuffers;
     std::array<std::optional<uint64_t>, Gram::vkMaxFramesInFlight> m_NodesUploaded {};
-    Gram::VulkanBuffer m_VertexBuffer;
-    Gram::VulkanBuffer m_PrimitiveBuffer;   // also the BLASes' build input, reached by address
+    Gram::VulkanBuffer m_VertexBuffer;      // also the BLASes' vertex input (Task 5.12 step 0), reached by address
+    Gram::VulkanBuffer m_BlasIndexBuffer;   // the BLASes' index input: 3 absolute uint32 per primitive, in Primitives' order; only
+                                            // for the build (a built BLAS keeps its own copy), so freed after it
+    uint32_t           m_VertexCount    = 0; // the BLASes' maxVertex + 1
+    Gram::VulkanBuffer m_PrimitiveBuffer;   // a triangle's 3 vertex indices (TriangleHit)
     Gram::VulkanBuffer m_GeometryBuffer;
     vk::DeviceSize     m_VertexRange    = 0;
     vk::DeviceSize     m_PrimitiveRange = 0;

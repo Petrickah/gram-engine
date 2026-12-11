@@ -41,7 +41,8 @@ bool HitBlas(uint root, uint firstPrimitive, uint material, in Ray ray, float tm
                 float  distance;
                 float2 uv;
                 bool   front;
-                if (IntersectTriangle(p.Position0, p.Position1, p.Position2, ray, tmin, reach, distance, uv, front))
+                // Task 5.12 step 0: the corners through Vertices (Primitives holds only their indices now).
+                if (IntersectTriangle(Vertices[p.Vertex0].Position, Vertices[p.Vertex1].Position, Vertices[p.Vertex2].Position, ray, tmin, reach, distance, uv, front))
                 {
                     // Replaces' rule, on what's kept: clearly nearer wins; a tie goes to the front face.
                     bool replaces = !hitAnything || distance < hitClosest - g_TieDistance;

@@ -265,9 +265,9 @@ void RayTracingScene::PackGeometries(Gram::VulkanDevice& device, bool softwareMe
         for (size_t i = 0; i + 2 < geometry.Indices.size(); i += 3)
         {
             primitives.push_back(PrimitiveData {
-                .Position0 = geometry.Vertices[geometry.Indices[i + 0]].Position, .Vertex0 = firstVertex + geometry.Indices[i + 0],
-                .Position1 = geometry.Vertices[geometry.Indices[i + 1]].Position, .Vertex1 = firstVertex + geometry.Indices[i + 1],
-                .Position2 = geometry.Vertices[geometry.Indices[i + 2]].Position, .Vertex2 = firstVertex + geometry.Indices[i + 2],
+                .Vertex0 = firstVertex + geometry.Indices[i + 0],
+                .Vertex1 = firstVertex + geometry.Indices[i + 1],
+                .Vertex2 = firstVertex + geometry.Indices[i + 2],
             });
         }
 
@@ -320,9 +320,18 @@ void RayTracingScene::PackGeometries(Gram::VulkanDevice& device, bool softwareMe
     m_StaticNodeCount = static_cast<uint32_t>(m_Forest.Size());
     m_TlasStart       = m_StaticNodeCount;
 
-    m_VertexBuffer    = CreateStatic<VertexData>   (device, vertices,     m_VertexRange);
-    // The primitives are also what each geometry's hardware BLAS is built from (Task 5.5): with ray queries, reached by address.
-    m_PrimitiveBuffer = CreateStatic<PrimitiveData>(device, primitives,   m_PrimitiveRange, /*buildInput*/ true);
+    // The vertices are also what each geometry's hardware BLAS reads its corners from (Task 5.12 step 0), by address.
+    m_VertexBuffer    = CreateStatic<VertexData>   (device, vertices,     m_VertexRange, /*buildInput*/ true);
+    m_VertexCount     = static_cast<uint32_t>(vertices.size());
+    // The BLASes' indices, for the build only (BuildBlases frees them once every BLAS is built): from the primitives
+    // as they end up, after the software trees reordered them, so a BLAS's primitive i is Primitives[FirstPrimitive + i].
+    std::vector<uint32_t> blasIndices;
+    blasIndices.reserve(3 * primitives.size());
+    for (const PrimitiveData& p : primitives) blasIndices.insert(blasIndices.end(), { p.Vertex0, p.Vertex1, p.Vertex2 });
+    vk::DeviceSize blasIndexRange = 0;
+    m_BlasIndexBuffer = device.HasRayQuery() ? CreateStatic<uint32_t>(device, blasIndices, blasIndexRange, /*buildInput*/ true) : Gram::VulkanBuffer();
+    // A triangle's vertex indices, for TriangleHit (and the compute path's walk): no longer a build input (Task 5.12 step 0).
+    m_PrimitiveBuffer = CreateStatic<PrimitiveData>(device, primitives,   m_PrimitiveRange);
     m_GeometryBuffer  = CreateStatic<GeometryData> (device, m_Geometries, m_GeometryRange);
     // A binary tree over N primitives has at most 2N - 1 nodes: every tree of the forest, at its largest. Without the
     // meshes' trees, only the spheres' and the TLAS's (the dragon's alone is 7 MB per frame in flight).
@@ -749,7 +758,15 @@ void RayTracingScene::BuildBlases(Gram::VulkanDevice &device)
     vk::Device logical = static_cast<vk::Device>(device.GetLogicalDevice());
 
     const vk::detail::DispatchLoaderDynamic &dispatch = device.GetDispatch();
-    const vk::DeviceAddress primitives = m_PrimitiveBuffer.GetDeviceAddress();
+
+    vk::QueryPoolCreateInfo queryPoolInfo
+    {
+        .queryType  = vk::QueryType::eAccelerationStructureCompactedSizeKHR,
+        .queryCount = 1
+    };
+
+    auto pool = logical.createQueryPoolUnique(queryPoolInfo, nullptr, dispatch);
+    GramCheckVoid(pool.result == vk::Result::eSuccess, "BLAS: query pool creation for compaction failed ({})", vk::to_string(pool.result));
 
     // Triangles
     for (uint32_t index = 0; index < m_Geometries.size(); index++)
@@ -763,10 +780,11 @@ void RayTracingScene::BuildBlases(Gram::VulkanDevice &device)
             .geometry      = {
                 .triangles = {
                     .vertexFormat = vk::Format::eR32G32B32Sfloat,
-                    .vertexData   = { .deviceAddress = primitives + g.FirstPrimitive * sizeof(PrimitiveData) },
-                    .vertexStride = 16,
-                    .maxVertex    = 3 * g.PrimitiveCount - 1,
-                    .indexType    = vk::IndexType::eNoneKHR
+                    .vertexData   = { .deviceAddress = m_VertexBuffer.GetDeviceAddress() },
+                    .vertexStride = sizeof(VertexData),
+                    .maxVertex    = m_VertexCount - 1,
+                    .indexType    = vk::IndexType::eUint32,
+                    .indexData    = m_BlasIndexBuffer.GetDeviceAddress() + g.FirstPrimitive * 3 * sizeof(uint32_t)
                 }
             },
             .flags = vk::GeometryFlagBitsKHR::eOpaque
@@ -775,7 +793,7 @@ void RayTracingScene::BuildBlases(Gram::VulkanDevice &device)
         vk::AccelerationStructureBuildGeometryInfoKHR asBuildGeometryInfo
         {
             .type          = vk::AccelerationStructureTypeKHR::eBottomLevel,
-            .flags         = vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastTrace,
+            .flags         = vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastTrace | vk::BuildAccelerationStructureFlagBitsKHR::eAllowCompaction,
             .mode          = vk::BuildAccelerationStructureModeKHR::eBuild,
             .geometryCount = 1,
             .pGeometries   = &asGeometry
@@ -799,14 +817,49 @@ void RayTracingScene::BuildBlases(Gram::VulkanDevice &device)
         const vk::Result built = device.Submit([&](vk::CommandBuffer cmd)
         {
             cmd.buildAccelerationStructuresKHR(1, &asBuildGeometryInfo, &ranges, dispatch);
+            cmd.pipelineBarrier(
+                vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR,
+                vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR,
+                {},
+                vk::MemoryBarrier {
+                    .srcAccessMask = vk::AccessFlagBits::eAccelerationStructureWriteKHR,
+                    .dstAccessMask = vk::AccessFlagBits::eAccelerationStructureReadKHR,
+                },
+                nullptr, // Buffer Memory Barrier
+                nullptr, // Image Memory Barrier
+                dispatch
+            );
+            cmd.resetQueryPool(*pool.value, 0, 1);
+            cmd.writeAccelerationStructuresPropertiesKHR(blas.Get(), vk::QueryType::eAccelerationStructureCompactedSizeKHR, *pool.value, 0, dispatch);
             return vk::Result::eSuccess;
         });
+
         GramCheckVoid(built == vk::Result::eSuccess, "{}: {} triangles, the BLAS build failed ({})", m_MeshStore.GetObjects()[index].Name, g.PrimitiveCount, vk::to_string(built));
+        
+        vk::DeviceSize compactedSize  = 0;
+        const vk::Result queryResults = logical.getQueryPoolResults(*pool.value, 0, 1, sizeof(vk::DeviceSize), &compactedSize, /*stride: */ sizeof(vk::DeviceSize), vk::QueryResultFlagBits::e64 | vk::QueryResultFlagBits::eWait);
+        GramCheckVoid(queryResults == vk::Result::eSuccess, "{}: {} triangles, the BLAS query failed ({})", m_MeshStore.GetObjects()[index].Name, g.PrimitiveCount, vk::to_string(queryResults));
+        GramInfo("{}: {} triangles, BLAS {:.2f} MB, scratch {:.2f} MB, compacted {:.2f} MB", m_MeshStore.GetObjects()[index].Name, g.PrimitiveCount, sizes.accelerationStructureSize / 1048576.0, sizes.buildScratchSize / 1048576.0, compactedSize / 1048576.0);
+        
+        Gram::VulkanAccelerationStructure compact = Gram::VulkanAccelerationStructure::Create(device, vk::AccelerationStructureTypeKHR::eBottomLevel, compactedSize);
+        GramCheckVoid(compact.IsValid(), "{}: {} triangles, invalid BLAS compact buffer", m_MeshStore.GetObjects()[index].Name, g.PrimitiveCount);
 
-        GramInfo("{}: {} triangles, BLAS {:.1f} MB, scratch {:.1f} MB", m_MeshStore.GetObjects()[index].Name, g.PrimitiveCount, sizes.accelerationStructureSize / 1048576.0, sizes.buildScratchSize / 1048576.0);
+        const vk::Result copy = device.Submit([&](vk::CommandBuffer cmd)
+        {
+            cmd.copyAccelerationStructureKHR(vk::CopyAccelerationStructureInfoKHR {
+                .src = blas.Get(),
+                .dst = compact.Get(),
+                .mode = vk::CopyAccelerationStructureModeKHR::eCompact
+            }, dispatch);
 
-        m_Blases.push_back(std::move(blas));
+            return vk::Result::eSuccess;
+        });
+
+        GramCheckVoid(copy == vk::Result::eSuccess, "{}: {} triangles, the BLAS compaction failed ({})", m_MeshStore.GetObjects()[index].Name, g.PrimitiveCount, vk::to_string(copy));
+        m_Blases.push_back(std::move(compact));
     }
+
+    m_BlasIndexBuffer = {};
 }
 
 void RayTracingScene::BuildTlas(Gram::VulkanDevice &device)
