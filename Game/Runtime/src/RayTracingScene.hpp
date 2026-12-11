@@ -115,6 +115,8 @@ public:
     // DLSS Ray Reconstruction's inputs (Task 5.8): its guides instead of OIDN's, and one sample position per frame.
     // This frame's jitter, in pixels from the pixel's centre: what Constants::jitterOffset is told (0 without it).
     void      SetDlssGuides(bool enabled) { if (m_DlssGuides != enabled) { m_DlssGuides = enabled; m_SceneChanged = true; } }
+    // The DepthOfField pass blurs (the ray tracer a pinhole): the panel's choice, but never under DLSS RR, whose chain has none.
+    bool      UsesPostProcessDoF() const { return m_CameraControls.PostProcessDoF && !m_DlssGuides; }
     void      SetFixedJitter(bool enabled) { m_FixedJitter = enabled; }
     glm::vec2 GetJitter() const { return m_Params.Jitter; }
     // The ray tracer's resolution for a scene target's size, asked every frame before the outputs are resized: DLSS's
@@ -275,9 +277,9 @@ private:
     std::vector<InstanceData> m_Instances;
 
     static constexpr uint32_t m_SphereCount   = 512;
-    static constexpr uint32_t m_MaterialCount = 512;
+    static constexpr uint32_t m_InstanceCount = 16384;  // Bistro's street: one per group and material
     static constexpr uint32_t m_LightCount    = 4096;   // suns and points, then every emissive triangle
-    static constexpr uint32_t m_InstanceCount = 4096;
+    static constexpr uint32_t m_MaterialCount = m_SphereCount + m_InstanceCount;   // one per sphere, then one per mesh
     uint32_t                  m_NodeCapacity   = 0;     // the Nodes buffers' elements: every tree of the forest at its largest
     uint32_t                  m_AreaLightFirst = 0;     // m_Lights[first, + count): the emissive triangles
     uint32_t                  m_AreaLightCount = 0;

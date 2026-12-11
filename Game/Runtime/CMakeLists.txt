@@ -55,6 +55,23 @@ gram_download_scene(Runtime sponza
     SHA256 da005cbee0be2df2abc8513f3ceb61bcb6f69aac112babcd9c00169a27c2770c
     FILES  sponza.obj sponza.mtl)
 
+# Amazon Lumberyard's Bistro (Task 5.12), Morgan McGuire's remaster from his Computer Graphics Archive: CC BY 4.0,
+# Content/scenes/bistro/NOTICE.md. Five archives, each into its own folder: the .mtl files reach the textures through
+# ..\BuildingTextures\ and the like, so the .obj files sit in Exterior/ and Interior/ next to the texture folders.
+gram_download_scene(Runtime bistro
+    ARCHIVES
+        https://casual-effects.com/g3d/data10/research/model/bistro/Exterior.zip
+        f612ba0d8a65811afe0d48a023d31e5b43ac40b78e9b12d15e2b7dc8923c29d4 Exterior
+        https://casual-effects.com/g3d/data10/research/model/bistro/Interior.zip
+        3faa41f8d6860d1267268348d44d2b74c64a8bfb55dd4b03c562a70ab83b1062 Interior
+        https://casual-effects.com/g3d/data10/research/model/bistro/BuildingTextures
+        16538a37f34cadec5665d97e5b77ef3581d67ab674b33b9caeef1d277cbde6bf BuildingTextures
+        https://casual-effects.com/g3d/data10/research/model/bistro/OtherTextures
+        0806fee3eeb0e14cd501582edbd2d5caf33c5416a62a871e0f126391096f5c58 OtherTextures
+        https://casual-effects.com/g3d/data10/research/model/bistro/PropTextures
+        a179e4ee6367d2b518c4978d7e2e690c59503861634d67d0da8bacfa7196571a PropTextures
+    FILES Exterior/exterior.obj Exterior/exterior.mtl Interior/interior.obj Interior/interior.mtl)
+
 # gram:link:GramEngine begin
 target_link_libraries(Runtime PRIVATE GramEngine)
 # gram:link:GramEngine end

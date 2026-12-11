@@ -107,12 +107,19 @@ bool MeshStore::LoadScene(const std::filesystem::path& folder, const std::filesy
     const size_t firstObject = m_Objects.size();
     std::vector<std::vector<Corner>> corners;   // corners[i]: object firstObject + i's, 3 per triangle
 
-    // The object the next faces and "usemtl" belong to: created on demand when the file has none yet.
-    auto current = [&]() -> size_t
+    // The group ("o"/"g") being read, as one object per material it uses: parts[material] = that part's object
+    // (relative to firstObject), active = the one the next faces go to (NoPart: none yet, created on demand).
+    constexpr size_t NoPart = SIZE_MAX;
+    std::string group = "Object";
+    std::unordered_map<uint32_t, size_t> parts;
+    size_t active = NoPart;
+    const auto startPart = [&](std::string name) -> size_t
     {
-        if (m_Objects.size() == firstObject) { m_Objects.push_back({ .Name = "Object" }); corners.emplace_back(); }
-        return m_Objects.size() - 1 - firstObject;
+        m_Objects.push_back({ .Name = std::move(name) });
+        corners.emplace_back();
+        return active = m_Objects.size() - 1 - firstObject;
     };
+    auto current = [&]() -> size_t { return active == NoPart ? startPart(group) : active; };
 
     ObjFile parsed;
     std::string line;
@@ -126,17 +133,16 @@ bool MeshStore::LoadScene(const std::filesystem::path& folder, const std::filesy
         {
             std::string mtl;
             words >> mtl;
-            LoadMaterials(folder / mtl);   // next to the .obj
+            LoadMaterials((folder / obj).parent_path() / mtl);   // next to the .obj (Bistro's: in Exterior/)
             continue;
         }
 
         // "g" too: 3ds Max's exporter (Crytek's Sponza) writes groups, never "o".
         if (kind == "o" || kind == "g")
         {
-            std::string name;
-            words >> name;
-            m_Objects.push_back({ .Name = name });
-            corners.emplace_back();
+            words >> group;
+            parts.clear();
+            startPart(group);
             continue;
         }
 
@@ -169,16 +175,32 @@ bool MeshStore::LoadScene(const std::filesystem::path& folder, const std::filesy
             std::string name;
             words >> name;
 
-            // An object has one material: a "usemtl" after some of its faces starts the next part as an object of
-            // its own, "<object>.<material>" (Blender writes one per material of a multi-material object).
+            // An object has one material: a group using several is split into one part per material, "<group>" for
+            // the first, "<group>.<material>" for the others (Blender writes one "usemtl" per material of an object;
+            // Bistro's exporter switches back and forth between two materials dozens of times in one group, and
+            // each switch back continues that material's part).
             const size_t   object   = current();
             const uint32_t material = FindMaterial(name);
-            if (!corners[object].empty() && m_Objects[firstObject + object].Material != material)
+            Object&        part     = m_Objects[firstObject + object];
+            if (part.Material == material && !corners[object].empty()) continue;
+
+            if (const auto found = parts.find(material); found != parts.end())
             {
-                m_Objects.push_back({ .Name = std::format("{}.{}", m_Objects[firstObject + object].Name, name) });
-                corners.emplace_back();
+                active = found->second;
             }
-            m_Objects[firstObject + current()].Material = material;
+            else if (corners[object].empty())
+            {
+                // Nothing drawn yet with the material it had: it takes this one instead.
+                if (const auto previous = parts.find(part.Material); previous != parts.end() && previous->second == object) parts.erase(previous);
+                part.Material   = material;
+                parts[material] = object;
+            }
+            else
+            {
+                const size_t next = startPart(std::format("{}.{}", group, name));
+                m_Objects[firstObject + next].Material = material;
+                parts[material] = next;
+            }
             continue;
         }
 

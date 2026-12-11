@@ -718,8 +718,9 @@ void RayTracingScene::UpdateParams()
     constexpr float sensorHeight = 0.024f;
     const     float tanHalfFovY  = std::tan(fovy * 0.5f);
     const     float focalLength  = (sensorHeight * 0.5f) / tanHalfFovY;
-    // With the post-process depth of field, the ray tracer stays a pinhole: everything sharp, blurred afterwards.
-    const     float lensRadius   = m_CameraControls.PostProcessDoF ? 0.0f : focalLength / (2.0f * fstop) * bokeh;
+    // With the post-process depth of field, the ray tracer stays a pinhole: everything sharp, blurred afterwards. Not
+    // under DLSS RR: its chain has no DepthOfField pass, so the lens blurs here and RR denoises it.
+    const     float lensRadius   = UsesPostProcessDoF() ? 0.0f : focalLength / (2.0f * fstop) * bokeh;
 
     // The accumulation starts over with a changed scene or new outputs (a resize, a render scale): their old content is gone.
     const bool     restart           = std::exchange(m_SceneChanged, false) || m_OutputGeneration != m_OutputColor->GetGeneration();
@@ -790,7 +791,7 @@ void RayTracingScene::AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings&
     add("max_bounces",           std::format("{} (diffuse {}, glossy {}, transmission {})", m_CameraControls.MaxBounces, m_CameraControls.DiffuseBounces, m_CameraControls.GlossyBounces, m_CameraControls.TransmissionBounces));
     add("caustics",                  m_CameraControls.Caustics ? "on" : "off");
     if (m_MarkNonFinite) add("mark_non_finite", "on");   // magenta pixels in the capture: not an image to compare
-    add("depth_of_field",        m_CameraControls.PostProcessDoF ? "post-process" : "lens");
+    add("depth_of_field",        UsesPostProcessDoF() ? "post-process" : "lens");
     add("spheres",               std::to_string(m_Spheres.size()));
     uint64_t triangles = 0;   // every instance's: what the rays can hit, a mesh drawn twice counted twice
     for (const InstanceData& instance : m_Instances) triangles += m_Geometries[instance.Geometry].PrimitiveCount;
@@ -1173,7 +1174,10 @@ void RayTracingScene::DrawRayTracerUI()
     if (ImGui::CollapsingHeader("Camera", ImGuiTreeNodeFlags_CollapsingHeader | ImGuiTreeNodeFlags_DefaultOpen))
     {
         CameraControls& c = m_CameraControls;
+        ImGui::BeginDisabled(m_DlssGuides);
         changed |= ImGui::Checkbox("Depth of Field as Post-Process", &c.PostProcessDoF);
+        ImGui::EndDisabled();
+        if (m_DlssGuides) ImGui::SetItemTooltip("DLSS RR's chain has no DepthOfField pass: the lens blurs in the ray tracer");
     }
 
     if (changed) m_SceneChanged = true;

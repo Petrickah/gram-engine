@@ -62,6 +62,8 @@ struct SceneSetup
     SkySetup         Sky;
     bool             Caustics = false;               // the sun off a reflection or through glass onto a diffuse surface: fireflies
     bool             FromFile = true;                // Content/scenes/<Name>/<Name>.obj; false: Populate makes it
+    std::string_view Folder;                         // the scene's folder under scenes/ when it isn't <Name> (Bistro's two share one)
+    std::string_view File;                           // the .obj, relative to it, when it isn't <Name>.obj
     void           (*Populate)(Gram::World&) = nullptr;
     float            Scale        = 1.0f;            // the file's units to metres (Sponza's centimetres: 0.01)
     bool             RandomColors = false;           // every material a plain diffuse of its own colour (untextured Sponza, Task 5.12 step 1)
@@ -166,7 +168,7 @@ static Gram::Transform BookTransform()
     };
 }
 
-static const std::array<SceneSetup, 7> s_Scenes
+static const std::array<SceneSetup, 9> s_Scenes
 {
     // Lit by its HDR sky alone (its three point lights are disabled for rendering in the .blend); its sun becomes a light.
     SceneSetup { .Name      = "random-objects",
@@ -205,6 +207,19 @@ static const std::array<SceneSetup, 7> s_Scenes
                  .Transform = { .Position = { 12.0f, 2.0f, -0.4f }, .Rotation = { 5.0f, -90.0f, 0.0f }, .Scale = glm::vec3(1.0f) },
                  .Camera    = { .FovY = 55.0f, .FStop = 22.0f, .FocusDistance = 10.0f },
                  .Sky       = { .Hdr = "textures/autumn_field_puresky_4k.hdr" }, .Caustics = false, .Scale = 0.01f, .RandomColors = false, .Exposure = 3.0f },
+    // Amazon Lumberyard's Bistro (Task 5.12; downloaded at configure time, Content/scenes/bistro/NOTICE.md), one folder
+    // for both: the .mtl files reach the textures through ..\BuildingTextures\ and the like. In centimetres. The
+    // street: 2.84 M triangles over 106 x 27 x 109 m; the bistro's room: 1.02 M over 14 x 4 x 15 m.
+    SceneSetup { .Name  = "bistro-exterior",
+                 .Transform = { .Position = { -10.5f, 2.75f, -0.75f }, .Rotation = { 0.0f, 95.0f, 0.0f }, .Scale = glm::vec3(1.0f) },
+                 .Camera    = { .FovY = 55.0f, .FStop = 22.0f, .FocusDistance = 5.0f },
+                 .Sky       = { .Hdr = "textures/autumn_field_puresky_4k.hdr" }, .Caustics = false,
+                 .Folder = "bistro", .File = "Exterior/exterior.obj", .Scale = 0.01f },
+    SceneSetup { .Name  = "bistro-interior",
+                 .Transform = { .Position = { 1.40f, 1.75f, -1.50f }, .Rotation = { 0.0f, 90.0f, 0.0f }, .Scale = glm::vec3(1.0f) },
+                 .Camera    = { .FovY = 55.0f, .FStop = 22.0f, .FocusDistance = 5.0f },
+                 .Sky       = { .Hdr = "textures/autumn_field_puresky_4k.hdr" }, .Caustics = false,
+                 .Folder = "bistro", .File = "Interior/interior.obj", .Scale = 0.01f, .Exposure = 2.0f },
 };
 
 // Which scene loads, first found: the one just picked in the Display panel (the application is made again for it,
@@ -271,10 +286,11 @@ public:
 
         // A downloaded scene has a folder of its own (scenes/sponza/, its textures beside it: gram_download_scene); the
         // repository's are files in scenes/.
-        std::filesystem::path sceneFolder = spec.m_Workspace / "scenes" / m_Scene.Name;
+        std::filesystem::path sceneFolder = spec.m_Workspace / "scenes" / (m_Scene.Folder.empty() ? m_Scene.Name : m_Scene.Folder);
         if (!std::filesystem::is_directory(sceneFolder)) sceneFolder = spec.m_Workspace / "scenes";
 
-        if (m_Scene.FromFile && m_MeshStore->LoadScene(sceneFolder, std::string(m_Scene.Name) + ".obj"))
+        const std::string sceneFile = m_Scene.File.empty() ? std::string(m_Scene.Name) + ".obj" : std::string(m_Scene.File);
+        if (m_Scene.FromFile && m_MeshStore->LoadScene(sceneFolder, sceneFile))
         {
             const auto& objects     = m_MeshStore->GetObjects();
             const auto& materials = m_MeshStore->GetMaterials();
@@ -572,7 +588,7 @@ private:
                 .FocusDistance = focus,
                 .CocScale      = cocScale,
                 .MaxCoc        = 64.0f,   // pixels of the 2x image: bounds the shader's loop
-                .Enabled       = c.PostProcessDoF ? 1u : 0u,
+                .Enabled       = scene.UsesPostProcessDoF() ? 1u : 0u,
             };
         });
 
@@ -658,13 +674,14 @@ private:
             }
         }
 #endif // #ifdef GRAM_DLSS_ENABLED
-        // GRAM_DENOISER=oidn|dlss-rr: which chain draws (OIDN + Temporal by default).
-        bool useDlss = false;
+        // GRAM_DENOISER=oidn|dlss-rr: which chain draws. DLSS RR by default where the GPU supports it, else OIDN + Temporal.
+        bool useDlss = m_DlssPass != nullptr;
         if (const char* denoiser = std::getenv("GRAM_DENOISER"))
         {
             const std::string_view value = denoiser;
-            if (value == "dlss-rr") useDlss = true;
-            else if (value != "oidn") GramWarning("GRAM_DENOISER: {} is neither oidn nor dlss-rr", value);
+            if      (value == "dlss-rr") useDlss = true;
+            else if (value == "oidn")    useDlss = false;
+            else GramWarning("GRAM_DENOISER: {} is neither oidn nor dlss-rr", value);
             if (useDlss && !m_DlssPass) GramWarning("GRAM_DENOISER: DLSS Ray Reconstruction isn't available here, OIDN instead");
         }
         UseDlss(useDlss);
