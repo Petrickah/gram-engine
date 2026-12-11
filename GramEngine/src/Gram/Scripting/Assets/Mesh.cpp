@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstddef>
 #include <fstream>
 #include <sstream>
@@ -272,7 +273,10 @@ bool MeshStore::LoadMaterials(const std::filesystem::path& mtl)
     // Blender writes "Tf" only for a material with transmission, its glass; other exporters (3ds Max: Crytek's Sponza)
     // write "Tf 1 1 1" for every material, the filter colour of a transparency that "illum" then turns on or not.
     bool fromBlender = false;
-    std::vector<int> illum;   // per material read from this file: its "illum", -1 when it has none
+    // Per material read from this file, what only matters outside Blender: its "illum" (-1: none), and the keywords
+    // other exporters write instead of Blender's ("Tr" for "d", "Ns" for "Pr"; negative: not in the file).
+    struct Read { int Illum = -1; float Tr = -1.0f; float Ns = -1.0f; bool D = false; bool Pr = false; };
+    std::vector<Read> read;
 
     const size_t firstMaterial = m_Materials.size();
     std::string line;
@@ -289,7 +293,7 @@ bool MeshStore::LoadMaterials(const std::filesystem::path& mtl)
             std::string name;
             words >> name;
             m_Materials.push_back({ .Name = name });
-            illum.push_back(-1);
+            read.push_back({});
             continue;
         }
 
@@ -312,24 +316,45 @@ bool MeshStore::LoadMaterials(const std::filesystem::path& mtl)
         if      (kind == "Kd") { words >> material.Albedo.r   >> material.Albedo.g   >> material.Albedo.b;   }
         else if (kind == "Pm") { words >> material.Metallic;                                                 }
         else if (kind == "Ke") { words >> material.Emission.r >> material.Emission.g >> material.Emission.b; }
-        else if (kind == "Pr") { words >> material.Roughness;                                                }
+        else if (kind == "Pr") { words >> material.Roughness; if (!read.empty()) read.back().Pr = true;    }
         else if (kind == "Tf") { words >> material.Transmission.x >> material.Transmission.y >> material.Transmission.z; }
         else if (kind == "Ni") { words >> material.Ior;                                                      }
-        else if (kind == "d")  { words >> material.Dissolve;                                                 }
-        else if (kind == "illum" && !illum.empty()) { words >> illum.back();                                 }
+        else if (kind == "d")  { words >> material.Dissolve;  if (!read.empty()) read.back().D  = true;    }
+        else if (kind == "Tr" && !read.empty()) { words >> read.back().Tr;                                  }
+        else if (kind == "Ns" && !read.empty()) { words >> read.back().Ns;                                  }
+        else if (kind == "illum" && !read.empty()) { words >> read.back().Illum;                           }
         else if (kind == "map_Kd")                     { material.AlbedoTexture = texture(); }
         else if (kind == "map_d")                      { material.AlphaTexture  = texture(); }
         else if (kind == "map_bump" || kind == "bump") { material.BumpTexture   = texture(&material.BumpStrength); }
         // "#", "Ks", "Ps", "Pc", "Pcr", "aniso", "anisor", "map_Ka", "map_Ks": ignored.
     }
 
-    // Outside Blender, transmission only where illum turns a transparency on (4, 6, 7, 9: glass, refraction).
+    // Outside Blender, the .mtl means what the format says rather than what Blender's exporter puts in it:
     if (!fromBlender)
     {
-        for (size_t i = 0; i < illum.size(); i++)
+        for (size_t i = 0; i < read.size(); i++)
         {
-            const int mode = illum[i];
-            if (mode != 4 && mode != 6 && mode != 7 && mode != 9) m_Materials[firstMaterial + i].Transmission = glm::vec3(0.0f);
+            Material& material = m_Materials[firstMaterial + i];
+            const int mode     = read[i].Illum;
+
+            // Glass where illum turns refraction on (4, 6, 7, 9), all of it: "Tf" is then the colour it filters the
+            // light through (Bistro's wine glasses: 0.03 0.05 0.04, Kd black), not how much passes: its hue, normalized
+            // and softened by a square root (the tint applies at every surface crossed: the glasses came out green, the
+            // liquor bottles stay amber). Elsewhere "Tf" is a filter nothing turned on: no transmission.
+            if (mode == 4 || mode == 6 || mode == 7 || mode == 9)
+            {
+                const float brightest = std::max({ material.Transmission.r, material.Transmission.g, material.Transmission.b });
+                material.Albedo       = brightest > 0.0f ? glm::sqrt(material.Transmission / brightest) : glm::vec3(1.0f);
+                material.Transmission = glm::vec3(1.0f);
+            }
+            else material.Transmission = glm::vec3(0.0f);
+
+            // "Tr", the transparency, where there's no "d" (its complement): Bistro's windows, Tr 0.8.
+            if (!read[i].D && read[i].Tr >= 0.0f) material.Dissolve = 1.0f - std::clamp(read[i].Tr, 0.0f, 1.0f);
+
+            // "Ns", the specular exponent (0 to 1000), where there's no "Pr": the roughness Blender's OBJ importer
+            // makes of it, 1 - sqrt(Ns / 1000) (Ns 5000, the wine glasses: 0, smooth; Sponza's Ns 10: 0.9).
+            if (!read[i].Pr && read[i].Ns >= 0.0f) material.Roughness = std::clamp(1.0f - std::sqrt(read[i].Ns / 1000.0f), 0.0f, 1.0f);
         }
     }
     return true;
