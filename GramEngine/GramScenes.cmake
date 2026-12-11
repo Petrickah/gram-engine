@@ -35,9 +35,10 @@ option(GRAM_DOWNLOAD_SCENES "Download the scenes Gram doesn't keep in its reposi
 # gram_download_scene(<target> <name> URL <url> SHA256 <hash> FILES <file>...): a scene too large for the
 # repository, or made by someone else, fetched at configure time instead of kept in Content/scenes/. The archive is
 # downloaded once into build/downloads/<name>.zip (checked by its SHA-256, again whenever it's there) and unpacked
-# once into build/downloads/<name>/; each of FILES (paths inside the archive) then goes through gram_add_scene, so
-# the game finds it as <workspace>/scenes/<file name>. A failed download is a warning: the game builds without the
-# scene, which then loads empty. Its licence and credits: Content/scenes/<name>/NOTICE.md.
+# once into build/downloads/<name>/ (again when one of FILES, paths inside the archive, is missing). The whole folder,
+# textures included, is then copied into the build dir's scenes/<name>/ (only what changed), so the game finds it as
+# <workspace>/scenes/<name>/. A failed download is a warning: the game builds without the scene, which then loads
+# empty. Its licence and credits: Content/scenes/<name>/NOTICE.md.
 function(gram_download_scene target name)
     cmake_parse_arguments(PARSE_ARGV 2 arg "" "URL;SHA256" "FILES")
     if(NOT GRAM_DOWNLOAD_SCENES)
@@ -73,8 +74,12 @@ function(gram_download_scene target name)
         file(ARCHIVE_EXTRACT INPUT ${archive} DESTINATION ${dir})
     endif()
 
-    foreach(file ${arg_FILES})
-        gram_add_scene(${target} ${dir}/${file})
-    endforeach()
+    # At configure time (file(COPY) skips what's already there with the same time stamp), then next to an IDE
+    # project's executable after each build (gram copies the build dir's scenes/ itself).
+    file(COPY ${dir}/ DESTINATION ${CMAKE_BINARY_DIR}/scenes/${name})
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different ${CMAKE_BINARY_DIR}/scenes/${name} $<TARGET_FILE_DIR:${target}>/scenes/${name}
+        VERBATIM
+    )
     message(STATUS "Scene ${name}: ${dir}")
 endfunction()

@@ -7,7 +7,10 @@
 //! What a pass binds, and where (the same convention on both sides):
 //! - set 0: the uniform at binding 0 (when it has fields), then each structured buffer, then each
 //!   acceleration structure;
-//! - set 1: each sampled input (a combined image sampler), then each storage output.
+//! - set 1: each sampled input (a combined image sampler), then each storage output;
+//! - set 2, with `texture_array: "textures"`: a `SamplerState TexturesSampler` at 0, then `Texture2D Textures[]` at 1,
+//!   an array whose length the pass decides at runtime (bindless: descriptor indexing, the variable count last in
+//!   its set, hence a set of its own), sampled with `NonUniformResourceIndex` (Task 5.12).
 //!
 //! Every struct (the uniform, a buffer's element) is laid out by GPU rules with explicit padding, so the
 //! C++ and HLSL sides are the same bytes whatever layout rules the shader compiler applies.
@@ -48,6 +51,8 @@ struct Pass {
     #[serde(default)] acceleration_structures: Vec<String>,
     #[serde(default)] inputs: Vec<Input>,
     #[serde(default)] outputs: Vec<Output>,
+    /// A bindless texture array in set 2 (`texture_array: "textures"`): one sampler, then every texture.
+    #[serde(default, deserialize_with = "plain_some")] texture_array: Option<String>,
 }
 
 /// `RayTracing`: a ray tracing pipeline's shaders, compiled as one library (`-T lib_6_3`), its entry points
@@ -305,6 +310,11 @@ fn emit_cpp(out: &mut String, pass: &Pass) {
     for (output, binding) in pass.outputs.iter().zip(&bindings.outputs) {
         members.push(format!("static constexpr uint32_t {}Binding = {binding};   // set 1", pascal_case(output_name(output))));
     }
+    if let Some(array) = &pass.texture_array {
+        let name = pascal_case(array);
+        members.push(format!("static constexpr uint32_t {name}SamplerBinding = 0;   // set 2"));
+        members.push(format!("static constexpr uint32_t {name}Binding = 1;   // set 2: the bindless array, its length the pass's"));
+    }
 
     // The same, as one table the engine's generic pass reads (`Gram/Renderer/PassLayout.hpp`): every
     // resource in binding order, set 0 then set 1, so it can build the layouts without the game naming any.
@@ -340,6 +350,10 @@ fn emit_cpp(out: &mut String, pass: &Pass) {
     for (output, binding) in pass.outputs.iter().zip(&bindings.outputs) {
         let Output::Storage { name, format } = output;
         row(1, *binding, "StorageImage", format.cpp(), &pascal_case(name));
+    }
+    if let Some(array) = &pass.texture_array {
+        row(2, 0, "Sampler", "None", &format!("{}Sampler", pascal_case(array)));
+        row(2, 1, "TextureArray", "None", &pascal_case(array));
     }
     if table.is_empty() {
         members.push("static constexpr std::array<Gram::PassBinding, 0> Bindings {};".into());
@@ -396,6 +410,11 @@ fn emit_hlsl(pass: &Pass, path: &Path) -> String {
         let (format, texel) = format.hlsl();
         writeln!(out, "[[vk::binding({binding}, 1)]] [[vk::image_format(\"{format}\")]] RWTexture2D<{texel}> {};", pascal_case(name)).unwrap();
     }
+    if let Some(array) = &pass.texture_array {
+        let name = pascal_case(array);
+        writeln!(out, "[[vk::binding(0, 2)]] SamplerState {name}Sampler;").unwrap();
+        writeln!(out, "[[vk::binding(1, 2)]] Texture2D {name}[];   // index with NonUniformResourceIndex").unwrap();
+    }
     out
 }
 
@@ -438,7 +457,7 @@ pub fn generate(files: &[SchemaFile]) -> io::Result<GeneratedPasses> {
     for index in 0..passes.len() {
         let Some(shared) = passes[index].1.shares.clone() else { continue };
         let (file, pass) = &passes[index];
-        if !(pass.uniform.is_empty() && pass.buffers.is_empty() && pass.acceleration_structures.is_empty() && pass.inputs.is_empty() && pass.outputs.is_empty()) {
+        if !(pass.uniform.is_empty() && pass.buffers.is_empty() && pass.acceleration_structures.is_empty() && pass.inputs.is_empty() && pass.outputs.is_empty() && pass.texture_array.is_none()) {
             return Err(invalid(&file.path, format!("{} shares {shared}'s resources: it can't list its own", pass.name)));
         }
         let Some((_, source)) = passes.iter().find(|(_, other)| other.name == shared) else {
@@ -447,10 +466,10 @@ pub fn generate(files: &[SchemaFile]) -> io::Result<GeneratedPasses> {
         if source.shares.is_some() {
             return Err(invalid(&file.path, format!("{shared} shares another pass's resources itself: share that one")));
         }
-        let (uniform, buffers, structures, inputs, outputs) =
-            (source.uniform.clone(), source.buffers.clone(), source.acceleration_structures.clone(), source.inputs.clone(), source.outputs.clone());
+        let (uniform, buffers, structures, inputs, outputs, textures) =
+            (source.uniform.clone(), source.buffers.clone(), source.acceleration_structures.clone(), source.inputs.clone(), source.outputs.clone(), source.texture_array.clone());
         let pass = &mut passes[index].1;
-        (pass.uniform, pass.buffers, pass.acceleration_structures, pass.inputs, pass.outputs) = (uniform, buffers, structures, inputs, outputs);
+        (pass.uniform, pass.buffers, pass.acceleration_structures, pass.inputs, pass.outputs, pass.texture_array) = (uniform, buffers, structures, inputs, outputs, textures);
     }
 
     let mut hlsl = Vec::new();
@@ -644,6 +663,21 @@ mod tests {
         let generated = generate(&[pass_file(r#"Pass(name: "Test", stage: Compute, uniform: [Field(name: "count", ty: U32)])"#)]).unwrap();
         assert!(!generated.cpp.contains("RayQueryShader"));
         assert!(!generated.cmake.contains("RAY_QUERY"));
+    }
+
+    #[test]
+    fn a_texture_array_is_set_2_a_sampler_then_the_array() {
+        let generated = generate(&[pass_file(r#"Pass(name: "Test", stage: RayTracing,
+            entries: [RayGen("RayGen")],
+            inputs: [Sampled(name: "skybox")],
+            texture_array: "textures")"#)]).unwrap();
+        let (_, hlsl) = &generated.hlsl[0];
+
+        assert!(hlsl.contains("[[vk::binding(0, 2)]] SamplerState TexturesSampler;"), "{hlsl}");
+        assert!(hlsl.contains("[[vk::binding(1, 2)]] Texture2D Textures[];"), "{hlsl}");
+        assert!(generated.cpp.contains("static constexpr uint32_t TexturesBinding = 1;   // set 2"));
+        assert!(generated.cpp.contains("{ .Set = 2, .Binding = 0, .Resource = Gram::PassResource::Sampler, .Format = Gram::PassFormat::None, .Name = \"TexturesSampler\" },"));
+        assert!(generated.cpp.contains("{ .Set = 2, .Binding = 1, .Resource = Gram::PassResource::TextureArray, .Format = Gram::PassFormat::None, .Name = \"Textures\" },"));
     }
 
     #[test]

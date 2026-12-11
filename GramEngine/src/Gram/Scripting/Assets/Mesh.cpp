@@ -2,6 +2,7 @@
 #include "Gram/Scripting/Math/AABB.hpp"
 #include "Gram/Scripting/Assets/Mesh.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cstddef>
 #include <fstream>
@@ -233,7 +234,7 @@ bool MeshStore::LoadScene(const std::filesystem::path& folder, const std::filesy
     }
     m_Objects.resize(kept);
 
-    GramInfo("{}: {} objects, {} vertices, {} triangles, {} materials", obj.string(), kept - firstObject, vertices, triangles, m_Materials.size() - 1);
+    GramInfo("{}: {} objects, {} vertices, {} triangles, {} materials, {} textures", obj.string(), kept - firstObject, vertices, triangles, m_Materials.size() - 1, m_Textures.size());
     return true;
 }
 
@@ -246,6 +247,12 @@ bool MeshStore::LoadMaterials(const std::filesystem::path& mtl)
         return false;
     }
 
+    // Blender writes "Tf" only for a material with transmission, its glass; other exporters (3ds Max: Crytek's Sponza)
+    // write "Tf 1 1 1" for every material, the filter colour of a transparency that "illum" then turns on or not.
+    bool fromBlender = false;
+    std::vector<int> illum;   // per material read from this file: its "illum", -1 when it has none
+
+    const size_t firstMaterial = m_Materials.size();
     std::string line;
     while (std::getline(file, line))
     {
@@ -253,13 +260,26 @@ bool MeshStore::LoadMaterials(const std::filesystem::path& mtl)
         std::string kind;
         words >> kind;
 
+        if (kind == "#" && line.find("Blender") != std::string::npos) fromBlender = true;
+
         if (kind == "newmtl")
         {
             std::string name;
             words >> name;
             m_Materials.push_back({ .Name = name });
+            illum.push_back(-1);
             continue;
         }
+
+        // A texture's path, relative to the .mtl ("textures\sponza_arch_diff.png": 3ds Max's backslashes made
+        // forward), its options ("-bm 1.0") skipped: the last word is the file.
+        const auto texture = [&]() -> uint32_t
+        {
+            std::string word, path;
+            while (words >> word) path = word;
+            std::ranges::replace(path, '\\', '/');
+            return path.empty() ? 0 : AddTexture(mtl.parent_path() / path);
+        };
 
         // Every other line describes the material last named. One before any "newmtl" changes the default.
         Material& material = m_Materials.back();
@@ -270,9 +290,33 @@ bool MeshStore::LoadMaterials(const std::filesystem::path& mtl)
         else if (kind == "Tf") { words >> material.Transmission.x >> material.Transmission.y >> material.Transmission.z; }
         else if (kind == "Ni") { words >> material.Ior;                                                      }
         else if (kind == "d")  { words >> material.Dissolve;                                                 }
-        // "#", "Ks", "illum", "Ps", "Pc", "Pcr", "aniso", "anisor": ignored.
+        else if (kind == "illum" && !illum.empty()) { words >> illum.back();                                 }
+        else if (kind == "map_Kd")                     { material.AlbedoTexture = texture(); }
+        else if (kind == "map_d")                      { material.AlphaTexture  = texture(); }
+        else if (kind == "map_bump" || kind == "bump") { material.BumpTexture   = texture(); }
+        // "#", "Ks", "Ps", "Pc", "Pcr", "aniso", "anisor", "map_Ka", "map_Ks": ignored.
+    }
+
+    // Outside Blender, transmission only where illum turns a transparency on (4, 6, 7, 9: glass, refraction).
+    if (!fromBlender)
+    {
+        for (size_t i = 0; i < illum.size(); i++)
+        {
+            const int mode = illum[i];
+            if (mode != 4 && mode != 6 && mode != 7 && mode != 9) m_Materials[firstMaterial + i].Transmission = glm::vec3(0.0f);
+        }
     }
     return true;
+}
+
+uint32_t MeshStore::AddTexture(const std::filesystem::path& path)
+{
+    const std::filesystem::path normal = path.lexically_normal();
+    const auto found = std::ranges::find(m_Textures, normal);
+    if (found != m_Textures.end()) return static_cast<uint32_t>(found - m_Textures.begin()) + 1;
+
+    m_Textures.push_back(normal);
+    return static_cast<uint32_t>(m_Textures.size());
 }
 
 uint32_t MeshStore::FindMaterial(const std::string& name) const

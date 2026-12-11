@@ -39,6 +39,8 @@ static MaterialData ToMaterialData(const Gram::Material& material)
         .Ior          = material.Ior,
         .Sampled      = 0,
         .Transparency = std::clamp(material.Transparency, 0.0f, 1.0f),
+        .AlbedoTexture = material.AlbedoTexture,
+        .AlphaTexture  = material.AlphaTexture,
     };
 }
 
@@ -82,7 +84,37 @@ RayTracingScene::RayTracingScene(const SkySetup& sky, Gram::VulkanDevice& device
     m_LightBuffers    = Gram::VulkanBuffer::Create<Gram::StorageBuffer<LightData>>   (device, m_LightCount);
     m_InstanceBuffers = Gram::VulkanBuffer::Create<Gram::StorageBuffer<InstanceData>>(device, m_InstanceCount);
 
+    LoadTextures(device);
+
     // The meshes are packed by the first Record, once the paths are known: their software trees only if one needs them.
+}
+
+// Every texture the scene's materials name (Task 5.12), in MeshStore::GetTextures' order: a material's index minus
+// one is its place in m_Textures. Colours are sRGB (the GPU decodes them to linear when sampling); a mask or a bump
+// map is data, read as it is. One that can't be read stays an invalid image in its place, so the indices hold.
+void RayTracingScene::LoadTextures(Gram::VulkanDevice& device)
+{
+    const std::vector<std::filesystem::path>& paths = m_MeshStore.GetTextures();
+
+    std::vector<bool> linear(paths.size(), false);
+    for (const Gram::MeshStore::Material& material : m_MeshStore.GetMaterials())
+    {
+        if (material.AlphaTexture != 0) linear[material.AlphaTexture - 1] = true;
+        if (material.BumpTexture  != 0) linear[material.BumpTexture  - 1] = true;
+    }
+
+    m_Textures.clear();
+    m_Textures.reserve(paths.size());
+    uint64_t bytes = 0;
+    for (size_t i = 0; i < paths.size(); i++)
+    {
+        m_Textures.push_back(Gram::VulkanImage::Load(device, paths[i], linear[i] ? vk::Format::eR8G8B8A8Unorm : vk::Format::eR8G8B8A8Srgb));
+        if (!m_Textures.back().IsValid()) { GramWarning("texture {}: couldn't be loaded", paths[i].string()); continue; }
+
+        const vk::Extent2D extent = m_Textures.back().GetExtent();
+        bytes += 4ull * extent.width * extent.height;
+    }
+    if (!paths.empty()) GramInfo("{} textures, {:.1f} MB", paths.size(), bytes / 1048576.0);
 }
 
 // A static, device-local buffer holding `data` (one element when empty: Vulkan has no empty buffer), and the range its

@@ -45,6 +45,8 @@ static Gram::Material ToMaterialComponent(const Gram::MeshStore::Material& mater
         .Transmission = material.Transmission.x,
         .Ior          = material.Ior,
         .Transparency = 1.0f - material.Dissolve,   // the Cornell box's pane: Alpha 0.25, three rays in four pass straight through
+        .AlbedoTexture = material.AlbedoTexture,
+        .AlphaTexture  = material.AlphaTexture,
     };
 }
 
@@ -72,7 +74,7 @@ static Gram::Material RandomColorMaterial(const Gram::MeshStore::Material& mater
 
     std::mt19937 rng(static_cast<uint32_t>(hash ^ (hash >> 32)));
     std::uniform_real_distribution<float> channel(0.15f, 0.85f);
-    return Gram::Material { .Albedo = glm::vec3(channel(rng), channel(rng), channel(rng)) };
+    return Gram::Material { .Albedo = glm::vec3(channel(rng), channel(rng), channel(rng)), .AlphaTexture = material.AlphaTexture };   // the leaves still cut out
 }
 
 // The furnace test (3.4i, docs/wave-3-ggx-mis.md): white spheres in a uniform white sky, nothing else. A surface that
@@ -264,7 +266,12 @@ public:
         m_World->Add<Gram::Transform>(camera, m_Scene.Transform);
         m_World->Add<Gram::Camera>(camera, m_Scene.Camera);
 
-        if (m_Scene.FromFile && m_MeshStore->LoadScene(spec.m_Workspace / "scenes", std::string(m_Scene.Name) + ".obj"))
+        // A downloaded scene has a folder of its own (scenes/sponza/, its textures beside it: gram_download_scene); the
+        // repository's are files in scenes/.
+        std::filesystem::path sceneFolder = spec.m_Workspace / "scenes" / m_Scene.Name;
+        if (!std::filesystem::is_directory(sceneFolder)) sceneFolder = spec.m_Workspace / "scenes";
+
+        if (m_Scene.FromFile && m_MeshStore->LoadScene(sceneFolder, std::string(m_Scene.Name) + ".obj"))
         {
             const auto& objects     = m_MeshStore->GetObjects();
             const auto& materials = m_MeshStore->GetMaterials();

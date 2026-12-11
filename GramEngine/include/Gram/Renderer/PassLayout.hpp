@@ -33,6 +33,8 @@ enum class PassResource : uint32_t
     SampledImage,   // Texture2D + its SamplerState (a combined image sampler)
     StorageImage,   // RWTexture2D, written by a compute shader
     AccelerationStructure,   // RaytracingAccelerationStructure (a TLAS): only in the layout on a device with ray queries
+    Sampler,        // SamplerState alone: the one a texture array is sampled with (set 2, binding 0)
+    TextureArray,   // Texture2D Name[]: bindless, as many as the pass binds (set 2, binding 1, the variable count last in its set)
 };
 
 // A storage image's format (None for anything else).

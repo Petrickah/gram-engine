@@ -167,6 +167,7 @@ public:
 private:
     bool PackScene();
     void PackGeometries(Gram::VulkanDevice& device, bool softwareMeshes);
+    void LoadTextures(Gram::VulkanDevice& device);   // the materials' textures into m_Textures (Task 5.12)
     void BuildBlases(Gram::VulkanDevice& device);
     void BuildTlas(Gram::VulkanDevice& device);
     void UpdateParams();
@@ -190,6 +191,9 @@ private:
     bool                                      m_RenderExtentForced = false;   // this frame's resolution was RenderExtent's
     SkySun                                    m_SkySun;   // before m_Skybox: loading the sky fills it
     Gram::VulkanImage                         m_Skybox;
+    // The scene's textures (MeshStore::GetTextures' order: a material's AlbedoTexture/AlphaTexture minus one), each its own
+    // device-local image, mip 0 only; bound as one array by the bindless descriptor (Task 5.12 step 2, the user's).
+    std::vector<Gram::VulkanImage>            m_Textures;
 
     RayTracingParams        m_Params           = {};             // this frame's uniform, for every pass (CopyParams)
     bool                    m_SceneChanged     = false;

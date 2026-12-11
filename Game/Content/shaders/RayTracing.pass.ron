@@ -79,8 +79,10 @@ Pass(
             Field(name: "roughness",    ty: F32),
             Field(name: "transmission", ty: F32),
             Field(name: "ior",          ty: F32),
-            Field(name: "sampled",      ty: U32),
-            Field(name: "transparency", ty: F32),   // 1 - alpha: the share of rays that go straight through, untouched   // 1: an emissive mesh whose triangles are area lights, asked at each diffuse hit
+            Field(name: "sampled",      ty: U32),   // 1: an emissive mesh whose triangles are area lights, asked at each diffuse hit
+            Field(name: "transparency", ty: F32),   // 1 - alpha: the share of rays that go straight through, untouched
+            Field(name: "albedo_texture", ty: U32), // into Textures plus one, 0 = none: multiplies albedo at the hit's UV (Task 5.12)
+            Field(name: "alpha_texture",  ty: U32), // into Textures plus one, 0 = none: a grey mask, the surface cut out where its red < 0.5
         ]),
         Buffer(name: "lights", element: "LightData", fields: [
             Field(name: "direction", ty: Vec3),   // kind 0, a sun: where its light travels, normalized (towards the light = -direction)

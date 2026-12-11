@@ -195,14 +195,7 @@ impl ModuleBackend for CMake {
             if !source.is_dir() {
                 continue;
             }
-            let dest = out_dir.join(asset_dir);
-            fs::create_dir_all(&dest)?;
-            for entry in fs::read_dir(&source)? {
-                let entry = entry?;
-                if entry.file_type()?.is_file() {
-                    fs::copy(entry.path(), dest.join(entry.file_name()))?;
-                }
-            }
+            copy_assets(&source, &out_dir.join(asset_dir))?;
         }
 
         // Shared libraries the executable loads (GramEngine's OpenImageDenoise and its devices), from
@@ -409,4 +402,29 @@ fn static_library_names(name: &str, target: &str) -> Vec<String> {
         }
     }
     candidates
+}
+
+/// Copies an asset folder of the build dir next to the executable, its subfolders too (a downloaded scene's
+/// `scenes/sponza/textures/`), skipping a file whose copy already has its size and isn't older: a scene's
+/// textures are tens of megabytes, copied again at every build otherwise.
+fn copy_assets(source: &Path, dest: &Path) -> io::Result<()> {
+    fs::create_dir_all(dest)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let target = dest.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_assets(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            let from = entry.metadata()?;
+            let unchanged = fs::metadata(&target).is_ok_and(|to| {
+                to.len() == from.len()
+                    && matches!((to.modified(), from.modified()), (Ok(t), Ok(f)) if t >= f)
+            });
+            if !unchanged {
+                fs::copy(entry.path(), &target)?;
+            }
+        }
+    }
+    Ok(())
 }

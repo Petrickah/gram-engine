@@ -36,6 +36,9 @@ public:
         glm::vec3   Transmission = glm::vec3(0.0f);    // Tf: only glass materials have it; none = opaque
         float       Ior          = 1.5f;    // Ni
         float       Dissolve     = 1.0f;    // d: Blender's Alpha, how much of the surface is there (1 = all of it)
+        uint32_t    AlbedoTexture = 0;      // map_Kd: into GetTextures, plus one; 0 = none
+        uint32_t    AlphaTexture  = 0;      // map_d: a grey mask, its red channel cuts the surface out (leaves, chains); 0 = none
+        uint32_t    BumpTexture   = 0;      // map_bump / bump: a height map; 0 = none
     };
 
 public:
@@ -47,14 +50,18 @@ public:
 
     const std::vector<Object>&    GetObjects()   const { return m_Objects;   }
     const std::vector<Material>&  GetMaterials() const { return m_Materials; }
+    // Every texture the materials name, once each, as paths next to the executable (the .mtl's folder + its path).
+    const std::vector<std::filesystem::path>& GetTextures() const { return m_Textures; }
 
 private:
     bool     LoadMaterials(const std::filesystem::path& mtl);
     uint32_t FindMaterial(const std::string& name) const;   // 0 (the default) when there's none by that name
+    uint32_t AddTexture(const std::filesystem::path& path);      // its index plus one, the same path once
 
 private:
     std::vector<Object>    m_Objects;
     std::vector<Material>  m_Materials;
+    std::vector<std::filesystem::path> m_Textures;
 };
 
 GRAM_NAMESPACE_END
