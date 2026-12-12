@@ -844,6 +844,60 @@ bool SampleLight(in HitRecord hit, out Ray shadowRay, out float shadowDistance, 
     return true;
 }
 
+struct LightReservoir
+{
+    LightSample Y;     // the kept candidate
+    float       PHat;  // p̂(Y): kept along with it, so it isn't computed twice
+    float       WSum;  // the candidates' weights summed
+    float       M;     // how many candidates were seen (a float: step 4 adds histories)
+    float       W;     // the contribution weight, wSum / (M p̂(Y))
+};
+
+float TargetPdf(in HitRecord hit, in MaterialData mat, in float3 V, in LightSample lightSample, out float3 L, out float D)
+{
+    if (lightSample.InvPdf == 0.0f)
+    {
+        L = hit.Normal;
+        D = 0.0f;
+        return 0.0f;
+    }
+    
+    const float3 N = hit.Normal;
+    const float3 intensity = LightIntensity(hit, lightSample, L, D);
+    return Luminance(MaterialEval(mat, N, V, L, true) * dot(N, L) * intensity);
+}
+
+void UpdateReservoir(inout LightReservoir r, in LightSample x, float pHat, inout uint seed)
+{
+    float w = pHat * x.InvPdf;
+    r.WSum += w;
+    r.M    += 1;
+
+    if (RandomFloat(seed) * r.WSum < w)
+    {
+        r.Y    = x;
+        r.PHat = pHat;
+    }
+}
+
+bool SampleLightRis(in HitRecord hit, in MaterialData mat, in float3 V, out Ray shadowRay, out float shadowDistance, out float3 lightOverPdf, out LightReservoir r)
+{
+    shadowRay.Origin = hit.Position;
+    lightOverPdf     = 0.0f;
+    r = (LightReservoir)0;
+    for (uint i = 0; i < Params.RestirCandidates; i++)
+    {
+        const LightSample x    = PickLight(g_Seed);
+        const float       pHat = TargetPdf(hit, mat, V, x, shadowRay.Direction, shadowDistance);
+        UpdateReservoir(r, x, pHat, g_Seed);
+    }
+
+    r.W = r.PHat > 0 ? r.WSum / (r.M * r.PHat) : 0;
+    if (r.W == 0) return false;
+    lightOverPdf = LightIntensity(hit, r.Y, shadowRay.Direction, shadowDistance) * r.W;
+    return true;
+}
+
 // 0 → black, 0.5 → blue, 1 → red, past 1 → white: one measure of the heat map, read at a glance.
 float3 HeatRamp(float t)
 {
@@ -901,7 +955,7 @@ float3 ClampIndirect(float3 total, float3 direct, bool pastFirst)
 
 // One path's light: its rays (the HitScene at the top of the loop) and, at each diffuse hit, one shadow ray to one
 // light (SampleLight). Called once in the kernel (see HitScene for why it matters).
-float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal, out float3 firstSpecular, out float firstRoughness)
+float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal, out float3 firstSpecular, out float firstRoughness, out LightReservoir firstReservoir)
 {
     float3 radiance     = 0.0f;
     float3 direct       = 0.0f;
@@ -912,11 +966,14 @@ float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal, out 
     bool   anyDiffuse   = false;   // the path went through a diffuse hit: a light reached after glass or a reflection from here on is a caustic
     uint3  bounces      = 0;       // per lobe (diffuse, glossy, transmission), against Params' limits; MaxBounces caps them all
     bool   auxDone      = false;   // the denoiser's albedo and normal are set: the first surface past smooth glass
+    bool   skipLights   = false;
+    bool   usedRis      = false;
 
     firstAlbedo    = 0.0f;         // `out`: never the caller's value; stays 0 when the camera's ray reaches the sky
     firstNormal    = 0.0f;
     firstSpecular  = 0.0f;
     firstRoughness = 0.0f;
+    firstReservoir = (LightReservoir)0;
 
     for (uint bounce = 0; bounce < Params.MaxBounces; bounce++)
     {
@@ -930,7 +987,7 @@ float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal, out 
         {
             // The sky, and the suns this ray reaches, weighted against the shadow rays that could have found them (MIS).
             float3 sky = Params.SkyStrength * Skybox.SampleLevel(SkyboxSampler, DirToSphericalUV(SkyDirection(ray.Direction)), 0).rgb;
-            if (!caustic) sky += SunsSeenAlong(ray.Direction, lastPdf);
+            if (!caustic && !skipLights) sky += SunsSeenAlong(ray.Direction, lastPdf);
             return ClampIndirect(radiance + attenuation * sky, direct, pastFirst);
         }
 
@@ -978,7 +1035,7 @@ float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal, out 
         // per solid angle from here, d² / cosLight. Anything else that glows (a sphere) is only ever found this way.
         if (mat.Sampled != 0)
         {
-            if (!caustic)
+            if (!caustic && !skipLights)
             {
                 float weight = 1.0f;
                 if (lastPdf > 0.0f)
@@ -1005,7 +1062,11 @@ float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal, out 
             float  shadowDistance;
             float3 lightOverPdf;
             float  lightPdf;
-            if (SampleLight(hitRecord, shadowRay, shadowDistance, lightOverPdf, lightPdf))
+            bool   found;
+
+            if (bounce == 0 && Params.LightSampling >= 1) { found = SampleLightRis(hitRecord, mat, V, shadowRay, shadowDistance, lightOverPdf, firstReservoir); lightPdf = 0; usedRis = true; }   // wL = 1
+            else                                            found = SampleLight(hitRecord, shadowRay, shadowDistance, lightOverPdf, lightPdf);
+            if (found)
             {
                 const float3 L          = shadowRay.Direction;
                 const float  cosSurface = dot(N, L);
@@ -1071,6 +1132,9 @@ float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal, out 
 
         lastDiffuse = diffuse;
         if (diffuse) anyDiffuse = true;
+
+        skipLights = usedRis && opaquePart;
+        usedRis    = false;
     }
 
     return ClampIndirect(radiance, direct, pastFirst);

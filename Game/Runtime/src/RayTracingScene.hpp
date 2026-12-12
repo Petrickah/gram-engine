@@ -118,6 +118,7 @@ public:
     // ReSTIR DI (Task 5.11): how the first hit picks its light, and the reservoirs kept from frame to frame.
     enum class LightSampling : uint32_t { Nee, Ris, Temporal };   // the uniform's light_sampling
     void SetLightSampling(LightSampling mode) { if (m_LightSampling != mode) { m_LightSampling = mode; m_SceneChanged = true; } }
+    void SetRestirCandidates(uint32_t count) { count = std::max(count, 1u); if (m_RestirCandidates != count) { m_RestirCandidates = count; m_SceneChanged = true; } }
     LightSampling GetLightSampling() const { return m_LightSampling; }
     // After the ray tracer's dispatch: this frame's reservoirs into prev_*, what the next frame reuses (with light_sampling 2).
     void CopyReservoirs(vk::CommandBuffer cmd);

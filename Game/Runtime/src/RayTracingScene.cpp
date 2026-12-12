@@ -1617,7 +1617,7 @@ void RayTracingScene::DrawDlssInputsUI()
     ImGui::SetItemTooltip("Every camera ray of a frame through the same point of its pixel (Halton 2, 3).\nOff: a random point per ray.");
     if (m_FixedJitter) ImGui::TextDisabled("jitter %+.3f, %+.3f px", m_Params.Jitter.x, m_Params.Jitter.y);
 
-    constexpr std::array shown { "Image", "Diffuse albedo", "Specular albedo", "Normal", "Roughness" };
+    constexpr std::array shown { "Image", "Diffuse albedo", "Specular albedo", "Normal", "Roughness", "Reservoir light", "Reservoir M" };
     int show = static_cast<int>(m_ShowGuide);
     if (ImGui::Combo("Show", &show, shown.data(), static_cast<int>(shown.size())))
     {

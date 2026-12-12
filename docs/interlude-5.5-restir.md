@@ -105,6 +105,29 @@ W = p̂(y) > 0 ? wSum / (M * p̂(y)) : 0       // the unbiased contribution weig
 
 **Check:** RIS with 1 candidate is NEE. With 32, Bistro's exterior should be visibly less noisy at 1 spp, at the cost of 32 `LightIntensity` evaluations per pixel (no rays).
 
+### Done (2026-12-12)
+
+**What was written:**
+- `PathTracing.hlsli` has `LightReservoir` (`Y`, `PHat`, `WSum`, `M`, `W`), `TargetPdf`, `UpdateReservoir` and `SampleLightRis`.
+- `RayColor` takes RIS at bounce 0 and NEE after it, with one shadow-ray block for both. It skips sun discs and sampled triangles on the ray that leaves an RIS hit through its opaque part (`skipLights`), and gives the reservoir out as `firstReservoir`.
+- RayGen writes the first sample's reservoir, only under RIS.
+- `GRAM_RESTIR_CANDIDATES=<M>` sets the candidates without the panel.
+- Two new views in *Show*: *Reservoir light* (5, a colour per light, the sky black) and *Reservoir M* (6, `HeatRamp` of M over candidates × history; constant until step 4).
+
+**Measured:** captures at 16 spp, NEE references from step 1, means of the tone-mapped 8-bit images.
+
+| Scene | NEE | RIS, 1 candidate | RIS, 32 candidates |
+|---|---|---|---|
+| Cornell box, dragon | 66.353 | 66.373 | 66.357 |
+| Bistro interior | 105.422 | 105.410 | 107.431 |
+| Bistro exterior | 47.356 | 46.929 | 53.157 |
+
+- **One candidate is NEE**, within the noise.
+- **32 candidates look brighter in Bistro, but this isn't bias.** The tone curve is concave and the PNG clips at 255, so a noisier image averages darker. NEE at 16 spp is very noisy among Bistro's 52 lamps.
+- **At 256 spp the exterior converges:** NEE 57.167, RIS 57.436 (0.5%, NEE's remaining noise).
+- **The noise on the façades and the cobbles nearly disappears** at the same sample count.
+- **The cost:** 15.7 s against 14.7 s for 256 spp, about 7% for 32 candidates.
+
 ## Step 4: temporal reuse
 
 With `Params.LightSampling == 2` and `Params.RestirReset == 0`:

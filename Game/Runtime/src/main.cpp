@@ -494,6 +494,10 @@ private:
             else GramWarning("GRAM_LIGHT_SAMPLING={}: not nee, ris or temporal", value);
         }
 
+        // GRAM_RESTIR_CANDIDATES=<M>: how many lights RIS weighs per pixel (the panel's Candidates; 1 = NEE's estimate).
+        if (const char* candidates = std::getenv("GRAM_RESTIR_CANDIDATES"))
+            scene.SetRestirCandidates(static_cast<uint32_t>(std::strtoul(candidates, nullptr, 10)));
+
 #ifdef GRAM_COMPUTE_RAY_TRACER
         // The compute kernel (optional, GRAM_COMPUTE_RAY_TRACER): the software BVH, and its GRAM_RAY_QUERY variant,
         // never loaded where it couldn't run (MoltenVK).
