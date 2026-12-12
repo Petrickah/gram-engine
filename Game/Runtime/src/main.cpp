@@ -54,6 +54,7 @@ static Gram::Material ToMaterialComponent(const Gram::MeshStore::Material& mater
         .SpecularTexture  = material.SpecularTexture,
         .EmissionTexture  = material.EmissionTexture,
         .EmissionStrength = material.EmissionStrength,
+        .Lamp             = material.Lamp,
     };
 }
 
@@ -73,6 +74,10 @@ struct SceneSetup
     float            Scale        = 1.0f;            // the file's units to metres (Sponza's centimetres: 0.01)
     bool             RandomColors = false;           // every material a plain diffuse of its own colour (untextured Sponza, Task 5.12 step 1)
     float            Exposure     = 0.0f;            // the tone mapping's starting exposure, EV (Sponza's atrium, lit through its roof: +3); the auto exposure's compensation once it exists
+    std::vector<std::string_view> LampBulbs;        // materials that glow in the scene but not in the file: a warm bulb's emission and a PointLight (Bistro's street lights)
+    std::vector<std::string_view> LampShades;       // materials left out by shadow rays: the glass around a lamp's light
+    std::vector<std::string_view> LampSpots;        // like LampBulbs, a SpotLight instead: a spotlight's lens, shining along its normal
+    float            LampPower    = 40.0f;           // the lamps' lights' starting power, W (the panel's Lamp power)
 };
 
 // A material's colour while its textures aren't loaded: picked from its name, so one material has one colour wherever
@@ -321,7 +326,9 @@ static const std::array<SceneSetup, 9> s_Scenes
                  .Transform = { .Position = { -10.5f, 2.75f, -0.75f }, .Rotation = { 0.0f, 95.0f, 0.0f }, .Scale = glm::vec3(1.0f) },
                  .Camera    = { .FovY = 55.0f, .FStop = 22.0f, .FocusDistance = 5.0f },
                  .Sky       = { .Hdr = "textures/autumn_field_puresky_4k.hdr" }, .Caustics = false,
-                 .Folder = "bistro", .File = "Exterior/exterior.obj", .Scale = 0.01f },
+                 .Folder = "bistro", .File = "Exterior/exterior.obj", .Scale = 0.01f,
+                 .LampBulbs = { "Streetlight_Support_Bulb" }, .LampShades = { "Streetlight_Glass", "Spotlight_Glass", "MASTER_Focus_Glass" },
+                 .LampSpots = { "Spotlight_Emissive", "MASTER_Light_Bulb" }, .LampPower = 300.0f },   // the street lights, the spotlights: no emission in the file; the facade's bulbs: area lights the glass crowded out
     SceneSetup { .Name  = "bistro-interior",
                  .Transform = { .Position = { 1.40f, 1.75f, -1.50f }, .Rotation = { 0.0f, 90.0f, 0.0f }, .Scale = glm::vec3(1.0f) },
                  .Camera    = { .FovY = 55.0f, .FStop = 22.0f, .FocusDistance = 5.0f },
@@ -400,6 +407,29 @@ public:
         if (m_Scene.FromFile && m_MeshStore->LoadScene(sceneFolder, sceneFile))
         {
             if (const char* stats = std::getenv("GRAM_SCENE_STATS"); stats && std::string_view(stats) != "0") LogSceneStats(*m_MeshStore);
+
+            // What the scene says the file doesn't: bulbs that glow (a warm emission, no area lights: a PointLight inside), and the glass
+            // around them, which shadow rays leave out (RayTracingScene's lamps).
+            for (std::string_view name : m_Scene.LampBulbs)
+            {
+                Gram::MeshStore::Material* bulb = m_MeshStore->EditMaterial(name);
+                if (!bulb) { GramWarning("scene {}: no material {} to light", m_Scene.Name, name); continue; }
+                bulb->Emission = glm::vec3(1.0f, 0.75f, 0.45f) * 8.0f;   // a warm bulb, seen glowing; its PointLight lights the street
+                bulb->Lamp     = 1;
+            }
+            for (std::string_view name : m_Scene.LampSpots)
+            {
+                Gram::MeshStore::Material* lens = m_MeshStore->EditMaterial(name);
+                if (!lens) { GramWarning("scene {}: no material {} to light as a spotlight", m_Scene.Name, name); continue; }
+                lens->Emission = glm::vec3(1.0f, 0.85f, 0.65f) * 8.0f;   // a halogen's lens, seen glowing; its SpotLight lights the wall
+                lens->Lamp     = 3;
+            }
+            for (std::string_view name : m_Scene.LampShades)
+            {
+                Gram::MeshStore::Material* shade = m_MeshStore->EditMaterial(name);
+                if (!shade) { GramWarning("scene {}: no material {} to mark as a lamp's glass", m_Scene.Name, name); continue; }
+                shade->Lamp = 2;
+            }
             const auto& objects     = m_MeshStore->GetObjects();
             const auto& materials = m_MeshStore->GetMaterials();
 
@@ -450,6 +480,7 @@ private:
         // GRAM_ROULETTE=0|1: Russian roulette (on by default); 0 for captures to compare with the ones made before it.
         const char* roulette = std::getenv("GRAM_ROULETTE");
         scene.SetCameraControls(CameraControls { .Caustics = m_Scene.Caustics, .RussianRoulette = !roulette || std::string_view(roulette) != "0" });
+        scene.SetLampPower(m_Scene.LampPower);
         scene.SetExposure(m_Scene.Exposure);
 
 #ifdef GRAM_COMPUTE_RAY_TRACER

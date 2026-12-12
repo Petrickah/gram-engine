@@ -725,10 +725,24 @@ bool SampleLight(in HitRecord hit, out Ray shadowRay, out float shadowDistance, 
             const float3 toLight = light.Position + light.Radius * RandomUnitVector(g_Seed) - hit.Position;
             const float  d2      = dot(toLight, toLight);
             if (d2 < g_TieDistance) return false;   // within a centimetre of the light: its inverse square would explode
-            const float  d       = sqrt(d2);
-            L = toLight / d;
-            E = light.Radiance / d2;
+            const float d  = sqrt(d2);
+            L              = toLight / d;
+            E              = light.Radiance / d2;
             shadowDistance = d - 0.01f;      // up to the light, not past it: what's behind it casts no shadow
+        }
+        else if (light.Kind == 3)            // a spot: a point light (a point on its sphere, the inverse square) masked by its cone, softened at the edge
+        {
+            const float3 toLight = light.Position + light.Radius * RandomUnitVector(g_Seed) - hit.Position;
+            const float  d2      = dot(toLight, toLight);
+            if (d2 < g_TieDistance) return false;   // within a centimetre of the light: its inverse square would explode
+            const float d  = sqrt(d2);
+            L              = toLight / d;
+            E              = light.Radiance / d2;
+            shadowDistance = d - 0.01f;      // up to the light, not past it: what's behind it casts no shadow
+
+            const float cosTheta = dot(-L, light.Direction);
+            if (cosTheta < light.CosAngle) return false;    // outside its cone
+            else if (light.SpotSmooth > 0) E *= smoothstep(0.0f, light.SpotSmooth, cosTheta - light.CosAngle);
         }
         else return false;
     }

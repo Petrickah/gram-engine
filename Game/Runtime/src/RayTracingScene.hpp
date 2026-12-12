@@ -2,6 +2,7 @@
 
 #include "Gram/Editor/Editor.hpp"
 #include "Gram/Renderer/BenchmarkRecorder.hpp"
+#include "Gram/Scripting/Assets/Geometry.hpp"
 #include "Gram/Renderer/VulkanAccelerationStructure.hpp"
 #include "Gram/Renderer/VulkanBuffer.hpp"
 #include "Gram/Renderer/VulkanDevice.hpp"
@@ -134,6 +135,7 @@ public:
     const CameraControls&  GetCameraControls()  const { return m_CameraControls; }
     const Gram::Transform& GetCameraTransform() const { return m_CameraTransform; }
     void SetCameraControls(const CameraControls& camera) { m_CameraControls = camera; m_SceneChanged = true; }      // a scene's own camera controls
+    void SetLampPower(float power);   // every lamp's light, W: a scene's own at the start, then the panel's Lamp power
     // The upscaling settings, for the Resample and Sharpen passes after it.
     bool  UsesFsr()       const { return m_Quality.Fsr && m_Quality.RenderScale < 1.0f; }
 
@@ -173,8 +175,10 @@ private:
     bool PackScene();
     void PackGeometries(Gram::VulkanDevice& device, bool softwareMeshes);
     void LoadTextures(Gram::VulkanDevice& device);   // the materials' textures into m_Textures (Task 5.12)
-    void CreateLampLights();                         // a PointLight entity per emission-textured mesh (Task 5.12)
+    void CreateLampLights();                         // a PointLight or SpotLight entity per lamp mesh (Task 5.12)
     bool IsLampMaterial(const Gram::Material& material) const;
+    struct LensPart { glm::vec3 Centre; float Size; glm::vec3 Normal; };
+    static std::vector<LensPart> SplitLens(const Gram::Geometry& geometry, const glm::mat4& M);   // a spotlight lens' connected parts
     void BuildBlases(Gram::VulkanDevice& device);
     void BuildTlas(Gram::VulkanDevice& device);
     void UpdateParams();

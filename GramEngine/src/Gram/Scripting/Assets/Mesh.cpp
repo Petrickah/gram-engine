@@ -368,6 +368,7 @@ bool MeshStore::LoadMaterials(const std::filesystem::path& mtl)
                 const float brightest = std::max({ material.Transmission.r, material.Transmission.g, material.Transmission.b });
                 material.Albedo       = brightest > 0.0f ? glm::sqrt(material.Transmission / brightest) : glm::vec3(1.0f);
                 material.Transmission = glm::vec3(1.0f);
+                material.AlbedoTexture = 0;   // a map_Kd for glass was made for alpha blending (Bistro's street lights: a flat grey 51, alpha 8): refracting, it only darkened it
             }
             else material.Transmission = glm::vec3(0.0f);
 
@@ -400,6 +401,15 @@ uint32_t MeshStore::FindMaterial(const std::string& name) const
     }
     GramWarning("material '{}' not found, the default one used", name);
     return 0;
+}
+
+MeshStore::Material* MeshStore::EditMaterial(std::string_view name)
+{
+    for (size_t i = 1; i < m_Materials.size(); i++)
+    {
+        if (m_Materials[i].Name == name) return &m_Materials[i];
+    }
+    return nullptr;
 }
 
 GRAM_NAMESPACE_END

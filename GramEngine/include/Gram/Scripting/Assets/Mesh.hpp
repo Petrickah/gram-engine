@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <glm/fwd.hpp>
 #include <string>
+#include <string_view>
 #include <vector>
 
 GRAM_NAMESPACE_BEGIN
@@ -44,6 +45,7 @@ public:
         uint32_t    SpecularTexture  = 0;      // map_Ks: a grey specular/gloss value, read from its red (the loader moves an alpha-only map there); 0 = none
         uint32_t    EmissionTexture  = 0;      // map_Ke: an emission colour (sRGB); 0 = none
         float       EmissionStrength = 1.0f;   // what map_Ke is multiplied by: Bistro gives no strength (Ke 0 0 0)
+        uint32_t    Lamp             = 0;      // not from the file, the scene's (SceneSetup): 1 a bulb, 2 the glass around one, 3 a spotlight's lens
     };
 
 public:
@@ -54,6 +56,7 @@ public:
     bool LoadScene(const std::filesystem::path& folder, const std::filesystem::path& obj);
 
     const std::vector<Object>&    GetObjects()   const { return m_Objects;   }
+    Material* EditMaterial(std::string_view name);   // by its .mtl name, to change after loading; nullptr when there's none
     const std::vector<Material>&  GetMaterials() const { return m_Materials; }
     // Every texture the materials name, once each, as paths next to the executable (the .mtl's folder + its path).
     const std::vector<std::filesystem::path>& GetTextures() const { return m_Textures; }

@@ -16,5 +16,6 @@ Component(
         Field(name: "specular_texture", ty: U32), // map_Ks: a spec/gloss map, plus one, 0 = none: rgb the specular colour (F0), alpha a glossiness
         Field(name: "emission_texture", ty: U32), // map_Ke: an emission colour, plus one, 0 = none; added to emission, times emission_strength
         Field(name: "emission_strength", ty: F32), // what the emission texture is multiplied by
+        Field(name: "lamp",          ty: U32),    // not from the file, the scene's (SceneSetup): 1 a lamp's bulb (its PointLight carries the light: no area lights), 2 the glass around one (left out by shadow rays), 3 a spotlight's lens (a SpotLight)
     ],
 )

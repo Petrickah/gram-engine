@@ -96,18 +96,22 @@ Pass(
             Field(name: "specular_gloss",   ty: U32), // 1: the specular texture's alpha is a glossiness (1 - roughness); 0: an opaque alpha, no gloss (Sponza)
             Field(name: "emission_texture", ty: U32), // into Textures plus one, 0 = none: an emission colour (sRGB), added to emission
             Field(name: "emission_strength", ty: F32), // the emission texture's multiplier
+            Field(name: "lamp",             ty: U32), // 0, 1 a bulb, 2 a lamp's glass: both in the TLAS under the lamps' mask, left out by shadow rays (only the CPU reads it)
         ]),
         Buffer(name: "lights", element: "LightData", fields: [
             Field(name: "direction", ty: Vec3),   // kind 0, a sun: where its light travels, normalized (towards the light = -direction)
-            Field(name: "kind",      ty: U32),    // 0 = directional (a sun), 1 = point; area lights later
+                                                  // kind 3, a spot: the cone's axis, where it shines
+            Field(name: "kind",      ty: U32),    // 0 = directional (a sun), 1 = point, 2 = an emissive triangle, 3 = spot (a point whose light fills a cone)
             Field(name: "radiance",  ty: Vec3),   // a sun: its irradiance (color * Strength, W/m2); a point: its intensity (color * power / 4pi, W/sr), divided by d2 in the shader
             Field(name: "cos_angle", ty: F32),    // a sun: cos of half its angular diameter, its directions fill the cone dot(L, -direction) >= cos_angle
-            Field(name: "position",  ty: Vec3),   // a point: its centre
+                                                  // a spot: cos of half its cone (Spot Size): no light where dot(-L, direction) <= cos_angle
+            Field(name: "position",  ty: Vec3),   // a point, a spot: its centre
             Field(name: "radius",    ty: F32),    // a point: its sphere's radius (Blender's Radius), 0 = a true point, hard shadows
             Field(name: "edge1",     ty: Vec3),   // kind 2, an emissive triangle: position + a edge1 + b edge2 (radiance = its emission)
             Field(name: "cdf",       ty: F32),    // the area lights' cumulative power up to this one, over all of them (the last is 1)
             Field(name: "edge2",     ty: Vec3),
             Field(name: "weight",    ty: F32),    // its area over the probability of picking it: what one sample of it is multiplied by
+            Field(name: "spot_smooth", ty: F32),  // kind 3: the soft edge's width in cosine, (1 - cos_angle) * Blend: from cos_angle to cos_angle + spot_smooth the light rises to full (Cycles' smoothstep)
         ]),
         Buffer(name: "nodes", element: "BVHNode", fields: [
             Field(name: "min",   ty: Vec3),

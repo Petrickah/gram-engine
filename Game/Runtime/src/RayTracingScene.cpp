@@ -12,6 +12,9 @@
 #include "RayTracingScene.hpp"
 
 #include <algorithm>
+#include <map>
+#include <tuple>
+#include <unordered_map>
 #include <array>
 #include <cmath>
 #include <chrono>
@@ -48,7 +51,7 @@ static glm::mat4 TransformMatrix(const Gram::Transform* t)
 // which sits inside it (RayTracing.hlsl asks 0x01 for a shadow ray, 0xFF for any other).
 static constexpr uint8_t g_SolidMask = 0x01;
 static constexpr uint8_t g_LampMask  = 0x02;
-static bool IsLamp(const MaterialData& material) { return material.EmissionTexture != 0 && material.Emission == glm::vec3(0.0f); }
+static bool IsLamp(const MaterialData& material) { return (material.EmissionTexture != 0 && material.Emission == glm::vec3(0.0f)) || material.Lamp != 0; }
 // The textures as the shader sees them: an index into `textures` plus one, 0 = none. One that didn't load (a file
 // missing from the download: Bistro's shop_diff.png) becomes none: its slot in the bindless array was never
 // written, and reading it lost the device.
@@ -77,6 +80,7 @@ static MaterialData ToMaterialData(const Gram::Material& material, std::span<con
         .SpecularGloss    = loaded(material.SpecularTexture) != 0 && material.SpecularTexture <= glossInAlpha.size() ? glossInAlpha[material.SpecularTexture - 1] : 0u,
         .EmissionTexture  = loaded(material.EmissionTexture),
         .EmissionStrength = material.EmissionStrength,
+        .Lamp             = material.Lamp,
     };
 }
 
@@ -142,20 +146,33 @@ RayTracingScene::RayTracingScene(const SkySetup& sky, Gram::VulkanDevice& device
 }
 
 
-// A lamp's light (Bistro's: lanterns, wall and ceiling lamps): a PointLight entity at the centre of every mesh whose
-// material glows only through a texture (map_Ke with Ke 0; one with a constant emission, the exterior's glass, is
-// already area lights), its colour the texture's mean, its power m_LampPower, its radius a quarter of the part's
-// smallest side. Its own shade would block the shadow rays aimed at it: the TLAS gives these meshes the mask
-// g_LampMask, which shadow rays leave out (HitInstancesPipeline).
+// A lamp's light (Bistro's: lanterns, wall and ceiling lamps, street lights, spotlights): a light entity at the centre
+// of every mesh whose material glows only through a texture (map_Ke with Ke 0; one with a constant emission, the
+// exterior's glass, is already area lights) or that the scene named a bulb or a spotlight's lens (Material::Lamp 1,
+// 3), its colour the texture's mean or the bulb's emission, its power m_LampPower, its radius a quarter of the part's
+// smallest side. A spotlight's lens becomes a SpotLight per connected part (SplitLens), shining through the glass
+// nearest to it (Material::Lamp 2). Its own shade would block the shadow rays aimed at
+// it: the TLAS gives these meshes the mask g_LampMask, which shadow rays leave out (HitInstancesPipeline).
 void RayTracingScene::CreateLampLights()
 {
-    struct Lamp { glm::vec3 Position; glm::vec3 Color; float Radius; };
+    struct Lamp { glm::vec3 Position; glm::vec3 Color; float Radius; bool Spot; glm::vec3 Axis; };
     std::vector<Lamp> lamps;
+
+    // The lamps' glass pieces (Material::Lamp 2), each connected part's centre: a spotlight shines through its glass.
+    std::vector<glm::vec3> glass;
+    m_World.Each<Gram::Mesh>([&](Gram::ObjectID entity, Gram::Mesh& mesh)
+    {
+        const Gram::Material* material = m_World.Get<Gram::Material>(entity);
+        if (!material || material->Lamp != 2 || mesh.Object >= m_MeshStore.GetObjects().size()) return;
+        for (const LensPart& part : SplitLens(m_MeshStore.GetObjects()[mesh.Object].Geometry, TransformMatrix(m_World.Get<Gram::Transform>(entity))))
+            glass.push_back(part.Centre);
+    });
     m_World.Each<Gram::Mesh>([&](Gram::ObjectID entity, Gram::Mesh& mesh)
     {
         const Gram::Material* material = m_World.Get<Gram::Material>(entity);
         if (!material || !IsLampMaterial(*material) || mesh.Object >= m_MeshStore.GetObjects().size()) return;
-        const Gram::AABBBox bounds = m_MeshStore.GetObjects()[mesh.Object].Geometry.Bounds;
+        const Gram::Geometry& geometry = m_MeshStore.GetObjects()[mesh.Object].Geometry;
+        const Gram::AABBBox   bounds   = geometry.Bounds;
         if (bounds.Min.x > bounds.Max.x) return;   // no vertices
 
         const glm::mat4 M = TransformMatrix(m_World.Get<Gram::Transform>(entity));
@@ -166,27 +183,113 @@ void RayTracingScene::CreateLampLights()
             world = world.Grow(glm::vec3(M * glm::vec4(local, 1.0f)));
         }
         const glm::vec3 size  = world.Max - world.Min;
-        const glm::vec3 mean  = m_TextureMean[material->EmissionTexture - 1];
+        const bool      own   = material->Lamp == 1 || material->Lamp == 3;   // the scene's bulb or lens: its emission is its colour
+        const glm::vec3 mean  = own ? material->Emission : m_TextureMean[material->EmissionTexture - 1];
         const float     peak  = std::max({ mean.r, mean.g, mean.b });
-        lamps.push_back({ .Position = world.Center(), .Color = peak > 0.0f ? mean / peak : glm::vec3(1.0f), .Radius = 0.25f * std::min({ size.x, size.y, size.z }) });
+
+        if (material->Lamp == 3)
+        {
+            // A spotlight's lens or bulb: one SpotLight per connected part (Bistro's Spotlights_1 holds three fixtures
+            // in one object), at its part's centre, shining through the nearest glass piece within half a metre (the
+            // fixture's front). Neither the lens' own normals (it isn't a flat disc: their sum pointed anywhere) nor
+            // the meshes around it (the facade's bulbs sit in the wall) gave its direction; without glass, straight down.
+            for (const LensPart& part : SplitLens(geometry, M))
+            {
+                glm::vec3 axis(0.0f, -1.0f, 0.0f);
+                float nearest = 0.5f;
+                for (const glm::vec3& g : glass)
+                {
+                    const float distance = glm::distance(g, part.Centre);
+                    if (distance < nearest && distance > 1e-4f) { nearest = distance; axis = glm::normalize(g - part.Centre); }
+                }
+                lamps.push_back({ .Position = part.Centre, .Color = peak > 0.0f ? mean / peak : glm::vec3(1.0f), .Radius = 0.25f * part.Size, .Spot = true, .Axis = axis });
+            }
+            return;
+        }
+        lamps.push_back({ .Position = world.Center(), .Color = peak > 0.0f ? mean / peak : glm::vec3(1.0f), .Radius = 0.25f * std::min({ size.x, size.y, size.z }),
+                          .Spot = false, .Axis = glm::vec3(0.0f, -1.0f, 0.0f) });
     });
 
     m_LampLights.clear();
+    size_t spots = 0;
     for (const Lamp& lamp : lamps)
     {
         const Gram::ObjectID light = m_World.CreateEntity();
-        m_World.Add<Gram::PointLight>(light, { .Position = lamp.Position, .Color = lamp.Color, .Power = m_LampPower, .Radius = lamp.Radius });
+        if (lamp.Spot)
+        {
+            m_World.Add<Gram::SpotLight>(light, { .Position = lamp.Position, .Direction = lamp.Axis, .Color = lamp.Color, .Power = m_LampPower,
+                                                  .Radius = lamp.Radius, .SpotSize = 60.0f, .Blend = 0.3f });
+            GramTrace("spotlight at ({:.2f}, {:.2f}, {:.2f}) shining towards ({:.2f}, {:.2f}, {:.2f})", lamp.Position.x, lamp.Position.y, lamp.Position.z, lamp.Axis.x, lamp.Axis.y, lamp.Axis.z);
+            spots++;
+        }
+        else m_World.Add<Gram::PointLight>(light, { .Position = lamp.Position, .Color = lamp.Color, .Power = m_LampPower, .Radius = lamp.Radius });
         m_LampLights.push_back(light);
     }
-    if (!lamps.empty()) GramInfo("{} lamps: a PointLight each, {:.0f} W", lamps.size(), m_LampPower);
+    if (!lamps.empty()) GramInfo("{} lamps: {} PointLights, {} SpotLights, {:.0f} W", lamps.size(), lamps.size() - spots, spots, m_LampPower);
+}
+
+// A spotlight lens' connected parts (triangles sharing a position, in the world): each one's centre, smallest side and
+// normal (the area-weighted sum of its triangles', straight down when they cancel).
+std::vector<RayTracingScene::LensPart> RayTracingScene::SplitLens(const Gram::Geometry& geometry, const glm::mat4& M)
+{
+    const size_t triangles = geometry.Indices.size() / 3;
+    std::vector<uint32_t> parent(triangles);
+    for (uint32_t t = 0; t < triangles; t++) parent[t] = t;
+    const auto root = [&](uint32_t t) { while (parent[t] != t) t = parent[t] = parent[parent[t]]; return t; };
+
+    // Triangles meeting at a position (vertices are per corner: a seam splits them, a position doesn't).
+    std::map<std::tuple<float, float, float>, uint32_t> firstAt;
+    for (uint32_t t = 0; t < triangles; t++)
+        for (int corner = 0; corner < 3; corner++)
+        {
+            const glm::vec3 p = geometry.Vertices[geometry.Indices[3 * t + corner]].Position;
+            const auto [it, inserted] = firstAt.try_emplace({ p.x, p.y, p.z }, t);
+            if (!inserted) parent[root(t)] = root(it->second);
+        }
+
+    const glm::mat3 normalMatrix = glm::transpose(glm::inverse(glm::mat3(M)));
+    std::map<uint32_t, std::pair<Gram::AABBBox, glm::vec3>> parts;   // root -> world bounds, normal sum
+    for (uint32_t t = 0; t < triangles; t++)
+    {
+        const glm::vec3 a = geometry.Vertices[geometry.Indices[3 * t + 0]].Position;
+        const glm::vec3 b = geometry.Vertices[geometry.Indices[3 * t + 1]].Position;
+        const glm::vec3 c = geometry.Vertices[geometry.Indices[3 * t + 2]].Position;
+        auto [it, inserted] = parts.try_emplace(root(t), Gram::AABBBox::EmptyBox(), glm::vec3(0.0f));
+        for (const glm::vec3& p : { a, b, c }) it->second.first = it->second.first.Grow(glm::vec3(M * glm::vec4(p, 1.0f)));
+        it->second.second += normalMatrix * glm::cross(b - a, c - a);
+    }
+
+    std::vector<LensPart> result;
+    for (const auto& [_, part] : parts)
+    {
+        const glm::vec3 size = part.first.Max - part.first.Min;
+        const glm::vec3 n    = part.second;
+        result.push_back({ .Centre = part.first.Center(), .Size = std::min({ size.x, size.y, size.z }),
+                           .Normal = glm::dot(n, n) > 1e-12f ? glm::normalize(n) : glm::vec3(0.0f, -1.0f, 0.0f) });
+    }
+    return result;
+}
+
+// Every lamp's light at `power` watts (the scene's starting value, then the panel's Lamp power).
+void RayTracingScene::SetLampPower(float power)
+{
+    m_LampPower = power;
+    for (Gram::ObjectID lamp : m_LampLights)
+    {
+        if (Gram::PointLight* light = m_World.Get<Gram::PointLight>(lamp)) light->Power = power;
+        if (Gram::SpotLight*  light = m_World.Get<Gram::SpotLight>(lamp))  light->Power = power;
+    }
+    m_SceneChanged = true;
 }
 
 // A material that glows only through its emission texture, one that loaded: a lamp's (CreateLampLights).
 bool RayTracingScene::IsLampMaterial(const Gram::Material& material) const
 {
+    if (material.Lamp == 1 || material.Lamp == 3) return true;   // a bulb or a spotlight's lens the scene named (SceneSetup::LampBulbs, LampSpots)
     return material.EmissionTexture != 0 && material.EmissionTexture <= m_Textures.size() && m_Textures[material.EmissionTexture - 1].IsValid()
         && material.Emission == glm::vec3(0.0f);
 }
+
 // Every texture the scene's materials name (Task 5.12), in MeshStore::GetTextures' order: a material's index minus
 // one is its place in m_Textures. Colours are sRGB (the GPU decodes them to linear when sampling); a mask or a bump
 // map is data, read as it is. One that can't be read stays an invalid image in its place, so the indices hold.
@@ -568,7 +671,7 @@ bool RayTracingScene::PackScene()
 
         // An emissive mesh is also a light: each of its triangles, sampled at every diffuse hit (the material says so,
         // so a ray that then hits it by chance doesn't add its emission a second time).
-        const bool emissive = glm::any(glm::greaterThan(material->Emission, glm::vec3(0.0f)));
+        const bool emissive = glm::any(glm::greaterThan(material->Emission, glm::vec3(0.0f))) && material->Lamp != 1 && material->Lamp != 3;   // a bulb, a lens: its light entity is its light
         materials.push_back(ToMaterialData(*material, m_Textures, m_GlossInAlpha));
         materials.back().Sampled = emissive ? 1u : 0u;
 
@@ -631,6 +734,23 @@ bool RayTracingScene::PackScene()
             .Radiance  = light.Color * light.Power / (4.0f * std::numbers::pi_v<float>),
             .Position  = light.Position,
             .Radius    = std::max(light.Radius, 0.0f),
+        });
+    });
+
+    // Each SpotLight: kind 3, a point light whose light fills a cone (Blender's Spot: the same power over the whole
+    // sphere, the cone letting a part of it through; its edge softened over (1 - cos) * Blend, as Cycles does).
+    m_World.Each<Gram::SpotLight>([&](Gram::ObjectID, Gram::SpotLight& light)
+    {
+        if (lights.size() >= m_LightCount || glm::dot(light.Direction, light.Direction) < 1e-12f) return;
+        const float cosAngle = std::cos(glm::radians(std::clamp(light.SpotSize, 0.0f, 180.0f)) * 0.5f);
+        lights.push_back(LightData {
+            .Direction  = glm::normalize(light.Direction),
+            .Kind       = 3,
+            .Radiance   = light.Color * light.Power / (4.0f * std::numbers::pi_v<float>),
+            .CosAngle   = cosAngle,
+            .Position   = light.Position,
+            .Radius     = std::max(light.Radius, 0.0f),
+            .SpotSmooth = (1.0f - cosAngle) * std::clamp(light.Blend, 0.0f, 1.0f),
         });
     });
 
@@ -1317,16 +1437,11 @@ void RayTracingScene::DrawRayTracerUI()
             m_SunDirectionShown = light.Direction;
         });
 
-        // The lamps' PointLights (CreateLampLights), all at once; each one is still its own in the Inspector.
+        // The lamps' lights (CreateLampLights), all at once; each one is still its own in the Inspector.
         if (!m_LampLights.empty())
         {
-            if (ImGui::SliderFloat("Lamp power", &m_LampPower, 0.0f, 500.0f, "%.0f W", ImGuiSliderFlags_Logarithmic))
-            {
-                for (Gram::ObjectID lamp : m_LampLights)
-                    if (Gram::PointLight* light = m_World.Get<Gram::PointLight>(lamp)) light->Power = m_LampPower;
-                changed = true;
-            }
-            ImGui::SetItemTooltip("%zu lamps, each a PointLight inside its glowing part", m_LampLights.size());
+            if (ImGui::SliderFloat("Lamp power", &m_LampPower, 0.0f, 1000.0f, "%.0f W", ImGuiSliderFlags_Logarithmic)) { SetLampPower(m_LampPower); changed = true; }
+            ImGui::SetItemTooltip("%zu lamps, each a PointLight or a SpotLight inside its glowing part", m_LampLights.size());
         }
     }
 
