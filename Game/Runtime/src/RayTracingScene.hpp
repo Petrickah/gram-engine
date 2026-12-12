@@ -115,6 +115,13 @@ public:
     std::shared_ptr<Gram::VulkanRenderTarget>& GetOutputMotion() { return m_OutputMotion; }   // Task 5.6: the motion vectors
     std::shared_ptr<Gram::VulkanRenderTarget>& GetOutputSpecularAlbedo() { return m_OutputSpecular; }   // Task 5.8: RR's guide
 
+    // ReSTIR DI (Task 5.11): how the first hit picks its light, and the reservoirs kept from frame to frame.
+    enum class LightSampling : uint32_t { Nee, Ris, Temporal };   // the uniform's light_sampling
+    void SetLightSampling(LightSampling mode) { if (m_LightSampling != mode) { m_LightSampling = mode; m_SceneChanged = true; } }
+    LightSampling GetLightSampling() const { return m_LightSampling; }
+    // After the ray tracer's dispatch: this frame's reservoirs into prev_*, what the next frame reuses (with light_sampling 2).
+    void CopyReservoirs(vk::CommandBuffer cmd);
+
     // DLSS Ray Reconstruction's inputs (Task 5.8): its guides instead of OIDN's, and one sample position per frame.
     // This frame's jitter, in pixels from the pixel's centre: what Constants::jitterOffset is told (0 without it).
     void      SetDlssGuides(bool enabled) { if (m_DlssGuides != enabled) { m_DlssGuides = enabled; m_SceneChanged = true; } }
@@ -196,6 +203,19 @@ private:
     std::shared_ptr<Gram::VulkanRenderTarget> m_OutputNormal;
     std::shared_ptr<Gram::VulkanRenderTarget> m_OutputMotion;
     std::shared_ptr<Gram::VulkanRenderTarget> m_OutputSpecular;
+    // ReSTIR DI's reservoirs (Task 5.11), at the outputs' size: this frame's, and last frame's copy (CopyReservoirs).
+    std::shared_ptr<Gram::VulkanRenderTarget> m_Reservoir;
+    std::shared_ptr<Gram::VulkanRenderTarget> m_ReservoirSurface;
+    std::shared_ptr<Gram::VulkanRenderTarget> m_PrevReservoir;
+    std::shared_ptr<Gram::VulkanRenderTarget> m_PrevReservoirSurface;
+    LightSampling                             m_LightSampling     = LightSampling::Nee;
+    uint32_t                                  m_RestirCandidates  = 32;
+    uint32_t                                  m_RestirMaxHistory  = 20;      // times the candidates: last frame's M capped at 20 M
+    bool                                      m_ReservoirsValid   = false;   // prev_* hold last frame's reservoirs, for these lights and this mode
+    std::optional<uint64_t>                   m_ReservoirGeneration = std::nullopt;   // m_Reservoir's: a new one (a resize) empties the history
+    uint32_t                                  m_ReservoirLights   = 0;       // the light count they were made with: other lights, other indices
+    LightSampling                             m_ReservoirMode     = LightSampling::Nee;
+    float                                     m_IndirectClamp     = 0.0f;    // the uniform's indirect_clamp: 0 = off
     bool                                      m_DlssGuides  = false;   // Task 5.8: RR's guides (the uniform's `guides`)
     bool                                      m_FixedJitter = false;   // one sample position per frame, Halton(2, 3)
     uint32_t                                  m_ShowGuide   = 0;       // a check: a guide written into the color instead
@@ -346,6 +366,10 @@ void RayTracingScene::Bind(Pass& pass, Gram::VulkanDevice& device, Bound& bound)
         pass.SetImage(Params::DepthBinding,  m_OutputDepth);
         pass.SetImage(Params::MotionBinding, m_OutputMotion);
         pass.SetImage(Params::SpecularAlbedoBinding, m_OutputSpecular);
+        pass.SetImage(Params::ReservoirBinding,             m_Reservoir);
+        pass.SetImage(Params::ReservoirSurfaceBinding,      m_ReservoirSurface);
+        pass.SetImage(Params::PrevReservoirBinding,         m_PrevReservoir);
+        pass.SetImage(Params::PrevReservoirSurfaceBinding,  m_PrevReservoirSurface);
         
         // Set 2: the base writes the textures' descriptor in its Record, again whenever a target is recreated.
         pass.SetTextures(device, *m_TextureSampler, m_Textures);

@@ -62,6 +62,7 @@ bool RayTracePass::OnRecord(vk::CommandBuffer cmd, Gram::VulkanPass::Context)
 {
     const vk::Extent2D extent = m_Scene.GetExtent();
     cmd.dispatch((extent.width + 7) / 8, (extent.height + 7) / 8, 1);
+    m_Scene.CopyReservoirs(cmd);   // ReSTIR DI (Task 5.11): this frame's reservoirs, the next one's history
 
     // No transition back: whoever reads the outputs next (Accumulate, DepthOfField) brings them into its own layout.
     return true;

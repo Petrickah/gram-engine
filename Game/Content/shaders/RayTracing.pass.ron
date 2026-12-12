@@ -69,6 +69,15 @@ Pass(
         // goes on with a probability from its throughput, divided by it when it does, so the image stays the same on average.
         Field(name: "roulette",             ty: U32),    // 1: on
         Field(name: "roulette_start",       ty: U32),    // the bounces every path makes before the roulette may end it
+        // ReSTIR DI (Task 5.11, docs/interlude-5.5-restir.md): the first hit's light picked from a reservoir per pixel, made
+        // from candidates (RIS), then reused from last frame's reservoir where this pixel's point was (the motion vectors).
+        // The deeper bounces keep the NEE above.
+        Field(name: "light_sampling",       ty: U32),    // 0 NEE (one light, uniformly; an area light by power), 1 RIS (restir_candidates, one shadow ray), 2 RIS + temporal reuse
+        Field(name: "restir_candidates",    ty: U32),    // the candidate lights per pixel and frame (M in Bitterli et al.)
+        Field(name: "restir_max_history",   ty: U32),    // last frame's reservoir counts at most this many times this frame's candidates (its M capped): how long a sample lives
+        Field(name: "restir_reset",         ty: U32),    // 1: the history reservoirs hold nothing usable (the first frame, a resize, other lights, another mode)
+        // Fireflies (the wine glasses): a sample's light after the first bounce capped at this luminance, its colour kept; 0 = no cap.
+        Field(name: "indirect_clamp",       ty: F32),
     ],
     buffers: [
         Buffer(name: "spheres", element: "SphereData", fields: [
@@ -167,5 +176,14 @@ Pass(
         Storage(name: "normal", format: Rgba32f),        // auxiliary; primary hit normal
         Storage(name: "motion", format: Rgba32f),        // Task 5.6: xy = this pixel minus where its point was last frame, in pixels (written by the raygen, step 2)
         Storage(name: "specular_albedo", format: Rgba16f), // Task 5.8: the first hit's specular reflectance (EnvBRDFApprox2), with `guides` = 1 only
+        // ReSTIR DI (Task 5.11, docs/interlude-5.5-restir.md): this frame's reservoir per pixel, 8 floats, laid out by the
+        // shader (suggested: reservoir = the light's index as a float value, never its bits through asfloat: a small
+        // integer's bits are a denormal, flushed to 0 on the write; then the sample, a point on the light or a sun's
+        // direction; reservoir_surface = W, M, the hit's depth, a spare). Copied after the dispatch into prev_*, which the
+        // next frame reads at the pixel its point came from: written only by that copy.
+        Storage(name: "reservoir",              format: Rgba32f),
+        Storage(name: "reservoir_surface",      format: Rgba32f),
+        Storage(name: "prev_reservoir",         format: Rgba32f),
+        Storage(name: "prev_reservoir_surface", format: Rgba32f),
     ],
 )

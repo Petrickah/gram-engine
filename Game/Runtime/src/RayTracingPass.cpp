@@ -123,6 +123,7 @@ bool RayTracingPass::OnRecord(vk::CommandBuffer cmd, Gram::VulkanPass::Context c
 {
     const vk::Extent2D extent = m_Scene.GetExtent();
     cmd.traceRaysKHR(&m_RayGenRegion, &m_MissRegion, &m_HitRegion, &m_CallableRegion, extent.width, extent.height, 1, ctx.Device.GetDispatch());
+    m_Scene.CopyReservoirs(cmd);   // ReSTIR DI (Task 5.11): this frame's reservoirs, the next one's history
     return true;
 }
 

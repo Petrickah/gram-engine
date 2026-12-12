@@ -147,7 +147,11 @@ RayTracingScene::RayTracingScene(const SkySetup& sky, Gram::VulkanDevice& device
     m_OutputMotion = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32G32B32A32Sfloat, vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc) : nullptr;
     // DLSS Ray Reconstruction's specular albedo (Task 5.8): written only with RR's guides.
     m_OutputSpecular = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR16G16B16A16Sfloat, vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc) : nullptr;
-    GramCheckVoid(m_OutputColor && m_OutputAlbedo && m_OutputNormal && m_OutputDepth && m_OutputMotion && m_OutputSpecular, "the output images were not created; no render target recieved");
+    // ReSTIR DI's reservoirs (Task 5.11): written by the shader, copied into last frame's after it (CopyReservoirs).
+    constexpr vk::ImageUsageFlags reservoirUsage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst;
+    for (std::shared_ptr<Gram::VulkanRenderTarget>* reservoir : { &m_Reservoir, &m_ReservoirSurface, &m_PrevReservoir, &m_PrevReservoirSurface })
+        *reservoir = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32G32B32A32Sfloat, reservoirUsage) : nullptr;
+    GramCheckVoid(m_OutputColor && m_OutputAlbedo && m_OutputNormal && m_OutputDepth && m_OutputMotion && m_OutputSpecular && m_Reservoir && m_ReservoirSurface && m_PrevReservoir && m_PrevReservoirSurface, "the output images were not created; no render target recieved");
 
     // The per-frame buffers, host-visible: Upload writes this frame's copy.
     m_SphereBuffers   = Gram::VulkanBuffer::Create<Gram::StorageBuffer<SphereData>>  (device, m_SphereCount);
@@ -424,7 +428,7 @@ static Gram::VulkanBuffer CreateStatic(Gram::VulkanDevice& device, std::span<con
 // the TLAS rebuilt when an instance moved, the outputs at the scene's size, the uniform, and this frame's buffers.
 bool RayTracingScene::Record(vk::CommandBuffer, Gram::VulkanPass::Context ctx)
 {
-    GramCheck(m_OutputColor && m_OutputAlbedo && m_OutputNormal && m_OutputDepth && m_OutputMotion && m_OutputSpecular && m_Target, "RayTracingScene: at least one of the images were nullptr");
+    GramCheck(m_OutputColor && m_OutputAlbedo && m_OutputNormal && m_OutputDepth && m_OutputMotion && m_OutputSpecular && m_Reservoir && m_Target, "RayTracingScene: at least one of the images were nullptr");
 
     // The meshes: packed the first time, and again, with their software trees, once a path that walks them is chosen.
     const bool softwareMeshes = m_PathIndex < m_Paths.size() && m_Paths[m_PathIndex].SoftwareMeshes;
@@ -439,7 +443,8 @@ bool RayTracingScene::Record(vk::CommandBuffer, Gram::VulkanPass::Context ctx)
     const vk::Extent2D                target = m_Target->GetImage().GetExtent();
     const std::optional<vk::Extent2D> forced = m_RenderExtent ? m_RenderExtent(target) : std::nullopt;
     m_RenderExtentForced = forced.has_value();
-    for (const std::shared_ptr<Gram::VulkanRenderTarget>& output : { m_OutputColor, m_OutputAlbedo, m_OutputNormal, m_OutputDepth, m_OutputMotion, m_OutputSpecular })
+    for (const std::shared_ptr<Gram::VulkanRenderTarget>& output : { m_OutputColor, m_OutputAlbedo, m_OutputNormal, m_OutputDepth, m_OutputMotion, m_OutputSpecular,
+                                                                      m_Reservoir, m_ReservoirSurface, m_PrevReservoir, m_PrevReservoirSurface })
     {
         if (forced) output->RequestExtent(*forced);
         else        output->RequestExtent(target, m_Quality.RenderScale);
@@ -449,6 +454,33 @@ bool RayTracingScene::Record(vk::CommandBuffer, Gram::VulkanPass::Context ctx)
     UpdateParams();
     Upload(ctx.ActiveFrame.FrameIndex);
     return true;
+}
+
+// The whole of one image into another of the same format and size (the reservoirs and their history follow the same
+// extent): a plain copy, leaving both in their transfer layouts; the next Record brings them back to eGeneral.
+static void CopyImage(vk::CommandBuffer cmd, Gram::VulkanRenderTarget& source, Gram::VulkanRenderTarget& destination)
+{
+    Gram::VulkanImage& from = source.GetImage();
+    Gram::VulkanImage& to   = destination.GetImage();
+    from.Transition(cmd, vk::ImageLayout::eTransferSrcOptimal, vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferRead);
+    to  .Transition(cmd, vk::ImageLayout::eTransferDstOptimal, vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferWrite);
+    const vk::Extent2D extent = from.GetExtent();
+    const vk::ImageCopy region {
+        .srcSubresource = { vk::ImageAspectFlagBits::eColor, 0, 0, 1 },
+        .dstSubresource = { vk::ImageAspectFlagBits::eColor, 0, 0, 1 },
+        .extent         = { extent.width, extent.height, 1 },
+    };
+    cmd.copyImage(from.GetHandle(), vk::ImageLayout::eTransferSrcOptimal, to.GetHandle(), vk::ImageLayout::eTransferDstOptimal, 1, &region);
+}
+
+// After the ray tracer's dispatch (Task 5.11): this frame's reservoirs become last frame's for the next one. Only when
+// they were made (not under NEE): the history is then valid for the next frame's UpdateParams.
+void RayTracingScene::CopyReservoirs(vk::CommandBuffer cmd)
+{
+    if (m_LightSampling == LightSampling::Nee) return;
+    CopyImage(cmd, *m_Reservoir,        *m_PrevReservoir);
+    CopyImage(cmd, *m_ReservoirSurface, *m_PrevReservoirSurface);
+    m_ReservoirsValid = true;
 }
 
 void RayTracingScene::Upload(uint32_t frame)
@@ -1013,6 +1045,17 @@ void RayTracingScene::UpdateParams()
     m_Changed                        = restart;
     const uint32_t accumulatedFrames = m_Accumulation ? m_Accumulation(restart) : 0u;
 
+    // ReSTIR DI's history (Task 5.11): last frame's reservoirs are usable only if last frame copied them (CopyReservoirs),
+    // at this size, for the same lights (a light's index is what a reservoir keeps) and in the same mode. A camera move
+    // keeps them: following the point through the motion vectors is the shader's.
+    const uint32_t lightCount = static_cast<uint32_t>(m_Lights.size());
+    const bool     restirReset = !m_ReservoirsValid || m_ReservoirGeneration != m_Reservoir->GetGeneration()
+                              || m_ReservoirLights != lightCount || m_ReservoirMode != m_LightSampling;
+    m_ReservoirGeneration = m_Reservoir->GetGeneration();
+    m_ReservoirLights     = lightCount;
+    m_ReservoirMode       = m_LightSampling;
+    m_ReservoirsValid     = false;   // until this frame's are copied
+
     // One sample position per frame for the whole image (Task 5.8): DLSS Ray Reconstruction is told where it sampled.
     // Halton(2, 3) over 32 frames, from index 1 (index 0 is the pixel's corner), centred on the pixel.
     const uint32_t  phase  = m_FrameCounter % 32u + 1u;
@@ -1060,6 +1103,11 @@ void RayTracingScene::UpdateParams()
         .ShowGuide           = m_ShowGuide,
         .Roulette            = m_CameraControls.RussianRoulette ? 1u : 0u,
         .RouletteStart       = m_CameraControls.RouletteStart,
+        .LightSampling       = static_cast<uint32_t>(m_LightSampling),
+        .RestirCandidates    = m_RestirCandidates,
+        .RestirMaxHistory    = m_RestirMaxHistory,
+        .RestirReset         = restirReset ? 1u : 0u,
+        .IndirectClamp       = m_IndirectClamp,
     };
 }
 
@@ -1079,6 +1127,11 @@ void RayTracingScene::AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings&
     add("max_bounces",           std::format("{} (diffuse {}, glossy {}, transmission {})", m_CameraControls.MaxBounces, m_CameraControls.DiffuseBounces, m_CameraControls.GlossyBounces, m_CameraControls.TransmissionBounces));
     add("caustics",                  m_CameraControls.Caustics ? "on" : "off");
     add("russian_roulette",      m_CameraControls.RussianRoulette ? std::format("from bounce {}", m_CameraControls.RouletteStart) : std::string("off"));
+    constexpr std::array samplings { "NEE", "RIS", "RIS + temporal" };
+    add("light_sampling",        m_LightSampling == LightSampling::Nee ? std::string("NEE")
+                                 : std::format("{}, {} candidates{}", samplings[static_cast<uint32_t>(m_LightSampling)], m_RestirCandidates,
+                                               m_LightSampling == LightSampling::Temporal ? std::format(", history {}x", m_RestirMaxHistory) : std::string()));
+    add("indirect_clamp",        m_IndirectClamp > 0.0f ? std::format("{:.1f}", m_IndirectClamp) : std::string("off"));
     if (m_MarkNonFinite) add("mark_non_finite", "on");   // magenta pixels in the capture: not an image to compare
     add("depth_of_field",        UsesPostProcessDoF() ? "post-process" : "lens");
     add("spheres",               std::to_string(m_Spheres.size()));
@@ -1438,6 +1491,11 @@ void RayTracingScene::DrawRayTracerUI()
         ImGui::BeginDisabled(!m_CameraControls.RussianRoulette);
         changed |= ImGui::SliderScalar("Roulette from bounce", ImGuiDataType_U32, &m_CameraControls.RouletteStart, &noBounces, &maxBounces);
         ImGui::EndDisabled();
+
+        // Fireflies (the wine glasses): what a sample brings after the first bounce capped in luminance. Biased (it
+        // darkens what it cuts), a common trade; 0 = off.
+        changed |= ImGui::SliderFloat("Indirect clamp", &m_IndirectClamp, 0.0f, 100.0f, m_IndirectClamp > 0.0f ? "%.1f" : "off", ImGuiSliderFlags_Logarithmic);
+        ImGui::SetItemTooltip("A sample's light after the first bounce capped at this luminance, its colour kept.\nRemoves fireflies, darkens a little what it cuts. 0 = off.");
     }
 
     // The lights are entities (DirectionalLight, PointLight, edited in the Inspector); here, the sky's share and its sun.
@@ -1503,6 +1561,23 @@ void RayTracingScene::DrawRayTracerUI()
             const glm::vec3 shown = glm::pow(BlackbodyColor(m_LampKelvin), glm::vec3(1.0f / 2.2f));   // on screen, roughly sRGB
             ImGui::ColorButton("##LampColor", ImVec4(shown.r, shown.g, shown.b, 1.0f), ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoBorder);
         }
+    }
+
+    // ReSTIR DI (Task 5.11): how the first hit picks its light; the deeper bounces keep NEE.
+    if (ImGui::CollapsingHeader("Light sampling", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        static constexpr const char* modes[] = { "NEE", "RIS", "RIS + temporal" };
+        int mode = static_cast<int>(m_LightSampling);
+        if (ImGui::Combo("Mode", &mode, modes, IM_ARRAYSIZE(modes))) { SetLightSampling(static_cast<LightSampling>(mode)); changed = true; }
+        ImGui::SetItemTooltip("NEE: one light picked at random, one shadow ray.\nRIS: the best of many candidates by their unshadowed light, one shadow ray.\nRIS + temporal: last frame's reservoir reused where the point was.");
+        ImGui::BeginDisabled(m_LightSampling == LightSampling::Nee);
+        static constexpr uint32_t oneCandidate = 1, maxCandidates = 256, oneFrame = 1, maxHistory = 100;
+        changed |= ImGui::SliderScalar("Candidates", ImGuiDataType_U32, &m_RestirCandidates, &oneCandidate, &maxCandidates, "%u", ImGuiSliderFlags_Logarithmic);
+        ImGui::BeginDisabled(m_LightSampling != LightSampling::Temporal);
+        changed |= ImGui::SliderScalar("History (x candidates)", ImGuiDataType_U32, &m_RestirMaxHistory, &oneFrame, &maxHistory);
+        ImGui::SetItemTooltip("Last frame's reservoir weighs at most this many times this frame's candidates:\nlonger, less noise; shorter, quicker to follow a change.");
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
     }
 
     // The ToneMapping pass, after the accumulation: changing it doesn't reset it (no `changed`), the curve is

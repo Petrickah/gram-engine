@@ -484,6 +484,15 @@ private:
         scene.SetLampPower(m_Scene.LampPower);
         if (m_Scene.LampTemperature > 0.0f) scene.SetLampTemperature(m_Scene.LampTemperature);
         scene.SetExposure(m_Scene.Exposure);
+        // GRAM_LIGHT_SAMPLING=nee|ris|temporal: how the first hit picks its light (ReSTIR DI, Task 5.11; the panel's Light sampling).
+        if (const char* sampling = std::getenv("GRAM_LIGHT_SAMPLING"))
+        {
+            const std::string_view value(sampling);
+            if      (value == "nee")      scene.SetLightSampling(RayTracingScene::LightSampling::Nee);
+            else if (value == "ris")      scene.SetLightSampling(RayTracingScene::LightSampling::Ris);
+            else if (value == "temporal") scene.SetLightSampling(RayTracingScene::LightSampling::Temporal);
+            else GramWarning("GRAM_LIGHT_SAMPLING={}: not nee, ris or temporal", value);
+        }
 
 #ifdef GRAM_COMPUTE_RAY_TRACER
         // The compute kernel (optional, GRAM_COMPUTE_RAY_TRACER): the software BVH, and its GRAM_RAY_QUERY variant,

@@ -1,0 +1,139 @@
+# Interlude 5.5 — ReSTIR DI (Task 5.11, plan, 2026-12-12)
+
+**Where it is:**
+
+| Step | State |
+|---|---|
+| 0. Plumbing: reservoirs, history, uniform, panel | Done 2026-12-12 (Claude) |
+| 1. The indirect clamp (the wine glasses' fireflies) | The user's, next |
+| 2. `SampleLight` split: pick a sample, evaluate it | The user's |
+| 3. RIS at the first hit: M candidates, one shadow ray | The user's |
+| 4. Temporal reuse | The user's |
+| 5. Spatial reuse | The user's shader, a second dispatch (Claude's plumbing) |
+| 6. Measurements on Bistro's exterior | Both |
+
+Bistro's exterior has 35 point lights, 17 spots and the sun. On top of those come ~4000 emissive triangles as area lights. At every opaque hit, `SampleLight` picks one group uniformly (one explicit light, or the area lights as a whole). It then casts one shadow ray to it. Most picks are a lamp far behind a wall or across the street, which contributes nothing, so the image stays noisy wherever many lights compete.
+
+ReSTIR DI (Bitterli et al. 2020, *Spatiotemporal reservoir resampling for real-time ray tracing with dynamic direct lighting*) makes a better pick for the same one shadow ray. It applies only to the first hit; the deeper bounces keep NEE.
+
+- **RIS:** look at many candidates cheaply, without shadow rays, and keep one in proportion to how much light it would bring.
+- **Temporal reuse:** keep that choice from frame to frame through the motion vectors, so a good light found once keeps being used.
+- **Spatial reuse:** borrow the choices of neighbouring pixels.
+
+Who writes what: the shaders are the user's (`PathTracing.hlsli`, `RayTracing.hlsl`). The reservoirs, their history, the uniform and the panel are Claude's plumbing.
+
+## The plumbing (done)
+
+- **`RayTracing.pass.ron`, the uniform:**
+  - `light_sampling`: 0 NEE, 1 RIS, 2 RIS + temporal;
+  - `restir_candidates` (M, 32 by default);
+  - `restir_max_history`: last frame's M capped at this many times this frame's, 20 by default;
+  - `restir_reset`: 1 when the history holds nothing usable;
+  - `indirect_clamp`: 0 means off.
+- **Four storage images, `Rgba32f`, at the outputs' size:**
+  - `Reservoir` and `ReservoirSurface` (this frame's, written by the shader);
+  - `PrevReservoir` and `PrevReservoirSurface` (last frame's, read only).
+
+  The layout of their 8 floats is the shader's. Suggested: `Reservoir` = (light index, the sample's xyz), `ReservoirSurface` = (W, M, depth, spare).
+  - **The light index** is written as a float value (`float(index)`), never its bits through `asfloat`. A small integer's bits are a denormal, which the image write flushes to 0.
+- **The history:** after the dispatch, `RayTracingScene::CopyReservoirs` copies this frame's images into `Prev*`. It is called from `RayTracingPass::OnRecord`, and from the compute path's too. NEE copies nothing.
+- **`restir_reset` is 1 when:**
+  - last frame didn't copy (the first frame, or NEE);
+  - the images were recreated (a resize, a render scale, RR's mode);
+  - the light count changed (a reservoir keeps an index);
+  - the mode changed.
+
+  A camera move doesn't reset: following the point is the shader's job.
+- **The panel:**
+  - a *Light sampling* header (Mode, Candidates, History) after *Lights*;
+  - *Indirect clamp* under *Quality*.
+- **`GRAM_LIGHT_SAMPLING=nee|ris|temporal`**, and the benchmark settings `light_sampling` and `indirect_clamp`.
+- **Checked:** the dragon in NEE and in temporal mode captures identical bit for bit. The shader reads none of it yet, and the copies don't disturb the image.
+
+## Step 1: the indirect clamp
+
+The wine glasses sparkle: a diffuse path through smooth glass now and then finds the sun or a lamp. That sample is thousands of times brighter than its neighbours, and the denoiser keeps it. The common fix is to cap what a sample brings after the first bounce:
+
+- keep the light gathered at bounce 0 (`direct`) apart from what comes later (`indirect`);
+- at the end, when `Params.IndirectClamp > 0` and `Luminance(indirect)` is over it, scale `indirect` down to it, keeping its colour;
+- return `direct + indirect`.
+
+It is biased: it darkens what it cuts. Every real-time path tracer makes that trade.
+
+## Step 2: a light sample you can evaluate again
+
+RIS needs a candidate's light without its shadow ray. Temporal and spatial reuse need to evaluate the same sample again from another surface point. So `SampleLight` becomes two parts:
+
+- **`LightSample PickLight(inout uint seed)`:** a light index and the sample: a point on the light (on a point or spot light's sphere, on a triangle), or a direction for a sun. Plus its source pdf `p`.
+- **`float3 LightIntensity(in HitRecord hit, in LightSample s, out float3 L, out float distance)`:** the unshadowed light arriving from it. Zero behind the surface or outside a spot's cone.
+
+`LightIntensity` is what `E` is today without the probabilities folded in:
+
+| Kind | `LightIntensity` | Source pdf `p` |
+|---|---|---|
+| 0, sun (a direction in its cone) | `Radiance * SunPdf(light)` | `SunPdf(light) / groups` |
+| 1, point (a point on its sphere) | `Radiance / d2` | `1 / groups` |
+| 3, spot | `Radiance / d2`, times the cone's smoothstep | `1 / groups` |
+| 2, area (a point on a triangle) | `Radiance * cosLight / d2` | `1 / (groups * Weight)` |
+
+`LightIntensity / p` is exactly today's `lightOverPdf`, so NEE written on top of the two functions gives the same image. Check that first: a capture with `GRAM_LIGHT_SAMPLING=nee` identical to one made before.
+
+## Step 3: RIS at the first hit
+
+At bounce 0, with `Params.LightSampling >= 1`, the NEE block takes its light from a reservoir instead of `SampleLight`.
+
+**The target:** `p̂(x) = Luminance(MaterialEval(mat, N, V, L) * cos * LightIntensity(x))`. This is how much light the sample would bring here, without the shadow ray.
+
+**The reservoir:** `y` (the kept sample), `wSum`, `M`.
+
+```
+for i in 0 .. RestirCandidates:
+    x  = PickLight(seed)
+    w  = p̂(x) / p(x)                       // 0 when x brings nothing
+    wSum += w;  M += 1
+    if (RandomFloat(seed) * wSum < w) y = x  // keep x with probability w / wSum
+W = p̂(y) > 0 ? wSum / (M * p̂(y)) : 0       // the unbiased contribution weight
+```
+
+**The contribution:** `MaterialEval(…, L_y) * cos * LightIntensity(y) * W`, times the visibility of one shadow ray to `y`.
+
+**The reservoir is then written:** `Reservoir[pixel] = (light index, sample xyz)`, `ReservoirSurface[pixel] = (W, M, depth, 0)`. Write it on every path, also on a miss (`M = 0`), so last frame's never stays behind.
+
+**MIS:** today a material ray that later hits a sun's disc or an emissive triangle is weighted against NEE (`lastPdf`). RIS's pdf isn't a simple one, so at the first hit use `wL = 1`. The ray leaving bounce 0 then adds no sun disc and no sampled triangle (`Material::sampled`), since RIS already counted them. The deeper bounces keep MIS as it is.
+
+**Several samples per frame:** keep one reservoir per pixel. Only the first sample writes it; the others may use NEE.
+
+**Check:** RIS with 1 candidate is NEE. With 32, Bistro's exterior should be visibly less noisy at 1 spp, at the cost of 32 `LightIntensity` evaluations per pixel (no rays).
+
+## Step 4: temporal reuse
+
+With `Params.LightSampling == 2` and `Params.RestirReset == 0`:
+
+1. **Last frame's pixel:** `prev = pixel - motion.xy`, the same vector the raygen writes into `Motion`. Use it only inside the image.
+2. **Is it the same surface?** `abs(prevDepth - depth) < 0.1 * depth`, the depth from `PrevReservoirSurface.z`. Otherwise this frame's reservoir alone.
+3. **Combine** this frame's reservoir `r` with last frame's `q` into a new one:
+   ```
+   q.M = min(q.M, RestirMaxHistory * r.M)            // the history weighs at most 20 x this frame
+   s: empty reservoir
+   update(s, r.y, p̂(r.y) * r.W * r.M)
+   update(s, q.y, p̂(q.y) * q.W * q.M)                // p̂ at THIS frame's surface: LightIntensity again
+   s.M = r.M + q.M
+   s.W = p̂(s.y) > 0 ? s.wSum / (s.M * p̂(s.y)) : 0
+   ```
+4. **Shade with `s`** (one shadow ray) and write `s` as this frame's reservoir.
+
+This is Bitterli's biased variant: it doesn't check whether last frame's sample is still visible from here. The visibility of the final shadow ray hides most of it, and the M cap bounds how long a wrong sample lives.
+
+## Step 5: spatial reuse (later)
+
+The neighbours' reservoirs of this frame are written in the same dispatch, so reading them needs a second one after a barrier. Claude's plumbing: a second `traceRaysKHR` of the same pipeline with a `restir_pass` uniform, or a compute pass. The shader picks k neighbours (5 within 30 pixels), takes those on the same surface (depth and normal) and combines them as in step 4.
+
+## Step 6: measurements
+
+Bistro's exterior at the user's camera, RR Quality and DLAA. For each of NEE, RIS 32 and RIS + temporal:
+
+- RayTracing's ms;
+- a 1-spp still against a 4096-spp reference (RMSE);
+- a recording in motion.
+
+Then the interior, and Sponza with many point lights (the classic test).
