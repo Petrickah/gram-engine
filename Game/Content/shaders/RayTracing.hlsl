@@ -26,7 +26,10 @@ bool HitInstancesPipeline(in Ray ray, float tmin, float tmax, bool anyHit, out H
 
     Payload payload;
     const uint flags = anyHit ? RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH : RAY_FLAG_NONE;
-    TraceRay(Scene, flags, 0xFF, 0, 0, 0, rayDesc, payload);
+    // A shadow ray leaves out the lamps' glowing parts (mask 0x02, RayTracingScene's g_LampMask): their PointLight sits inside.
+    uint mask = 0xFF;
+    if (anyHit) mask = 0x01;
+    TraceRay(Scene, flags, mask, 0, 0, 0, rayDesc, payload);
 
     if (payload.Distance > 0)
     {

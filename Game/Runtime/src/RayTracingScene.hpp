@@ -173,6 +173,8 @@ private:
     bool PackScene();
     void PackGeometries(Gram::VulkanDevice& device, bool softwareMeshes);
     void LoadTextures(Gram::VulkanDevice& device);   // the materials' textures into m_Textures (Task 5.12)
+    void CreateLampLights();                         // a PointLight entity per emission-textured mesh (Task 5.12)
+    bool IsLampMaterial(const Gram::Material& material) const;
     void BuildBlases(Gram::VulkanDevice& device);
     void BuildTlas(Gram::VulkanDevice& device);
     void UpdateParams();
@@ -200,6 +202,9 @@ private:
     // device-local image, mip 0 only; bound as one array by the bindless descriptor (Task 5.12 step 2, the user's).
     std::vector<Gram::VulkanImage>            m_Textures;
     std::vector<uint8_t>                      m_GlossInAlpha;   // per texture: 1 when a specular map's alpha is a glossiness
+    std::vector<glm::vec3>                    m_TextureMean;    // per texture: an emission texture's mean colour, linear
+    std::vector<Gram::ObjectID>               m_LampLights;     // the PointLights CreateLampLights made
+    float                                     m_LampPower = 40.0f;   // their power, W: the panel's Lamp power
     vk::UniqueSampler                         m_TextureSampler;
 
     RayTracingParams        m_Params           = {};             // this frame's uniform, for every pass (CopyParams)

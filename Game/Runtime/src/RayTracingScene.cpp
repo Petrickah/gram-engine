@@ -12,6 +12,8 @@
 #include "RayTracingScene.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <chrono>
 #include <cstddef>
 #include <filesystem>
@@ -27,6 +29,26 @@
 
 #ifdef GRAM_VULKAN_RENDERER
 
+// An entity's Transform as a matrix (translate, rotate Z, Y, X, scale); none: the identity.
+static glm::mat4 TransformMatrix(const Gram::Transform* t)
+{
+    glm::mat4 M = glm::identity<glm::mat4>();
+    if (t) M
+        = glm::translate(M, t->Position)
+        * glm::rotate(M, glm::radians(t->Rotation.z), glm::vec3(0.0f, 0.0f, 1.0f))
+        * glm::rotate(M, glm::radians(t->Rotation.y), glm::vec3(0.0f, 1.0f, 0.0f))
+        * glm::rotate(M, glm::radians(t->Rotation.x), glm::vec3(1.0f, 0.0f, 0.0f))
+        * glm::scale(M, t->Scale)
+        ;
+    return M;
+}
+
+
+// The TLAS's instance masks: a lamp's glowing part (g_LampMask) is left out by the shadow rays aimed at its light,
+// which sits inside it (RayTracing.hlsl asks 0x01 for a shadow ray, 0xFF for any other).
+static constexpr uint8_t g_SolidMask = 0x01;
+static constexpr uint8_t g_LampMask  = 0x02;
+static bool IsLamp(const MaterialData& material) { return material.EmissionTexture != 0 && material.Emission == glm::vec3(0.0f); }
 // The textures as the shader sees them: an index into `textures` plus one, 0 = none. One that didn't load (a file
 // missing from the download: Bistro's shop_diff.png) becomes none: its slot in the bindless array was never
 // written, and reading it lost the device.
@@ -114,10 +136,57 @@ RayTracingScene::RayTracingScene(const SkySetup& sky, Gram::VulkanDevice& device
     m_InstanceBuffers = Gram::VulkanBuffer::Create<Gram::StorageBuffer<InstanceData>>(device, m_InstanceCount);
 
     LoadTextures(device);
+    CreateLampLights();
 
     // The meshes are packed by the first Record, once the paths are known: their software trees only if one needs them.
 }
 
+
+// A lamp's light (Bistro's: lanterns, wall and ceiling lamps): a PointLight entity at the centre of every mesh whose
+// material glows only through a texture (map_Ke with Ke 0; one with a constant emission, the exterior's glass, is
+// already area lights), its colour the texture's mean, its power m_LampPower, its radius a quarter of the part's
+// smallest side. Its own shade would block the shadow rays aimed at it: the TLAS gives these meshes the mask
+// g_LampMask, which shadow rays leave out (HitInstancesPipeline).
+void RayTracingScene::CreateLampLights()
+{
+    struct Lamp { glm::vec3 Position; glm::vec3 Color; float Radius; };
+    std::vector<Lamp> lamps;
+    m_World.Each<Gram::Mesh>([&](Gram::ObjectID entity, Gram::Mesh& mesh)
+    {
+        const Gram::Material* material = m_World.Get<Gram::Material>(entity);
+        if (!material || !IsLampMaterial(*material) || mesh.Object >= m_MeshStore.GetObjects().size()) return;
+        const Gram::AABBBox bounds = m_MeshStore.GetObjects()[mesh.Object].Geometry.Bounds;
+        if (bounds.Min.x > bounds.Max.x) return;   // no vertices
+
+        const glm::mat4 M = TransformMatrix(m_World.Get<Gram::Transform>(entity));
+        Gram::AABBBox world = Gram::AABBBox::EmptyBox();
+        for (int corner = 0; corner < 8; corner++)
+        {
+            const glm::vec3 local((corner & 1) ? bounds.Max.x : bounds.Min.x, (corner & 2) ? bounds.Max.y : bounds.Min.y, (corner & 4) ? bounds.Max.z : bounds.Min.z);
+            world = world.Grow(glm::vec3(M * glm::vec4(local, 1.0f)));
+        }
+        const glm::vec3 size  = world.Max - world.Min;
+        const glm::vec3 mean  = m_TextureMean[material->EmissionTexture - 1];
+        const float     peak  = std::max({ mean.r, mean.g, mean.b });
+        lamps.push_back({ .Position = world.Center(), .Color = peak > 0.0f ? mean / peak : glm::vec3(1.0f), .Radius = 0.25f * std::min({ size.x, size.y, size.z }) });
+    });
+
+    m_LampLights.clear();
+    for (const Lamp& lamp : lamps)
+    {
+        const Gram::ObjectID light = m_World.CreateEntity();
+        m_World.Add<Gram::PointLight>(light, { .Position = lamp.Position, .Color = lamp.Color, .Power = m_LampPower, .Radius = lamp.Radius });
+        m_LampLights.push_back(light);
+    }
+    if (!lamps.empty()) GramInfo("{} lamps: a PointLight each, {:.0f} W", lamps.size(), m_LampPower);
+}
+
+// A material that glows only through its emission texture, one that loaded: a lamp's (CreateLampLights).
+bool RayTracingScene::IsLampMaterial(const Gram::Material& material) const
+{
+    return material.EmissionTexture != 0 && material.EmissionTexture <= m_Textures.size() && m_Textures[material.EmissionTexture - 1].IsValid()
+        && material.Emission == glm::vec3(0.0f);
+}
 // Every texture the scene's materials name (Task 5.12), in MeshStore::GetTextures' order: a material's index minus
 // one is its place in m_Textures. Colours are sRGB (the GPU decodes them to linear when sampling); a mask or a bump
 // map is data, read as it is. One that can't be read stays an invalid image in its place, so the indices hold.
@@ -141,27 +210,39 @@ void RayTracingScene::LoadTextures(Gram::VulkanDevice& device)
     GramVulkanCheckVoid(sampler.result, "Textures: loading failed, no sampler created");
     m_TextureSampler = std::move(sampler.value);
 
-    std::vector<bool> linear(paths.size(), false), specular(paths.size(), false);
+    std::vector<bool> linear(paths.size(), false), specular(paths.size(), false), emission(paths.size(), false);
     for (const Gram::MeshStore::Material& material : m_MeshStore.GetMaterials())
     {
         if (material.AlphaTexture    != 0) linear[material.AlphaTexture    - 1] = true;
         if (material.BumpTexture     != 0) linear[material.BumpTexture     - 1] = true;
         if (material.NormalTexture   != 0) linear[material.NormalTexture   - 1] = true;
         if (material.SpecularTexture != 0) specular[material.SpecularTexture - 1] = true;
+        if (material.EmissionTexture != 0) emission[material.EmissionTexture - 1] = true;
     }
 
     // A specular map (CryEngine's spec/gloss, Bistro's): its colour is the specular reflectance, F0 (sRGB; black for
     // most dielectrics, Bronze_01_spec's 207, 178, 126 a metal), its alpha a glossiness (1 - roughness; alpha is never
     // sRGB-decoded). Sponza's are grey with an opaque alpha: no gloss there, which m_GlossInAlpha remembers.
     m_GlossInAlpha.assign(paths.size(), 0);
+    m_TextureMean.assign(paths.size(), glm::vec3(0.0f));   // an emission texture's mean colour, linear: its lamp's light (CreateLampLights)
     const auto load = [&](size_t i) -> Gram::VulkanImage
     {
         const vk::Format format = linear[i] ? vk::Format::eR8G8B8A8Unorm : vk::Format::eR8G8B8A8Srgb;
-        if (!specular[i]) return Gram::VulkanImage::Load(device, paths[i], format);
+        if (!specular[i] && !emission[i]) return Gram::VulkanImage::Load(device, paths[i], format);
 
         std::optional<Gram::VulkanImage::BytePixels> image = Gram::VulkanImage::Read(paths[i]);
         if (!image) return Gram::VulkanImage::Load(device, paths[i], format);   // logs why, returns an invalid image
         const std::vector<uint8_t>& pixels = image->Pixels;
+        if (emission[i])
+        {
+            const auto linearOf = [](uint8_t c) { const float v = c / 255.0f; return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f); };
+            std::array<float, 256> table {};
+            for (int c = 0; c < 256; c++) table[c] = linearOf(static_cast<uint8_t>(c));
+            glm::dvec3 sum(0.0);
+            for (size_t p = 0; p < pixels.size(); p += 4) sum += glm::dvec3(table[pixels[p]], table[pixels[p + 1]], table[pixels[p + 2]]);
+            m_TextureMean[i] = glm::vec3(sum / static_cast<double>(std::max<size_t>(pixels.size() / 4, 1)));
+            return Gram::VulkanImage::Upload(device, *image, format);
+        }
         bool opaque = true;
         for (size_t p = 3; p < pixels.size() && opaque; p += 4) opaque = pixels[p] == 255;
         m_GlossInAlpha[i] = opaque ? 0 : 1;
@@ -493,15 +574,7 @@ bool RayTracingScene::PackScene()
 
         const uint32_t materialIndex = static_cast<uint32_t>(materials.size() - 1);
 
-        glm::mat4 M = glm::identity<glm::mat4>();
-        const Gram::Transform* t = m_World.Get<Gram::Transform>(entity);
-        if (t) M 
-            = glm::translate(M, t->Position)
-            * glm::rotate(M, glm::radians(t->Rotation.z), glm::vec3(0.0f, 0.0f, 1.0f))
-            * glm::rotate(M, glm::radians(t->Rotation.y), glm::vec3(0.0f, 1.0f, 0.0f))
-            * glm::rotate(M, glm::radians(t->Rotation.x), glm::vec3(1.0f, 0.0f, 0.0f))
-            * glm::scale(M, t->Scale)
-            ;
+        const glm::mat4 M = TransformMatrix(m_World.Get<Gram::Transform>(entity));
 
         // The mesh as an instance of its geometry: the TLAS's leaves. Only a geometry with triangles: one without
         // primitives (an "o" with no faces) has nothing to walk into.
@@ -1010,7 +1083,7 @@ void RayTracingScene::BuildTlas(Gram::VulkanDevice &device)
         instancesVector.push_back({
             .transform                              = mat(m_Instances[index].ObjectToWorld),
             .instanceCustomIndex                    = index,
-            .mask                                   = 0xFF,
+            .mask                                   = IsLamp(material) ? g_LampMask : g_SolidMask,
             .instanceShaderBindingTableRecordOffset = 0,
             .flags                                  = static_cast<VkGeometryInstanceFlagsKHR>(flags),
             .accelerationStructureReference         = m_Blases[m_Instances[index].Geometry].GetDeviceAddress()
@@ -1243,6 +1316,18 @@ void RayTracingScene::DrawRayTracerUI()
             }
             m_SunDirectionShown = light.Direction;
         });
+
+        // The lamps' PointLights (CreateLampLights), all at once; each one is still its own in the Inspector.
+        if (!m_LampLights.empty())
+        {
+            if (ImGui::SliderFloat("Lamp power", &m_LampPower, 0.0f, 500.0f, "%.0f W", ImGuiSliderFlags_Logarithmic))
+            {
+                for (Gram::ObjectID lamp : m_LampLights)
+                    if (Gram::PointLight* light = m_World.Get<Gram::PointLight>(lamp)) light->Power = m_LampPower;
+                changed = true;
+            }
+            ImGui::SetItemTooltip("%zu lamps, each a PointLight inside its glowing part", m_LampLights.size());
+        }
     }
 
     // The ToneMapping pass, after the accumulation: changing it doesn't reset it (no `changed`), the curve is
