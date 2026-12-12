@@ -666,6 +666,14 @@ float2 DirToSphericalUV(float3 dir)
     return float2(u, v);
 }
 
+// Where to look in the sky image: the direction turned back by the sky's rotation (Params.SkyRotation, its sun
+// entity's azimuth moved from the HDR's), around +Y, in DirToSphericalUV's atan2(z, x).
+float3 SkyDirection(float3 d)
+{
+    const float c = cos(-Params.SkyRotation), s = sin(-Params.SkyRotation);
+    return float3(d.x * c - d.z * s, d.y, d.x * s + d.z * c);
+}
+
 // What a sun sends along a ray that reaches its disc (straight from the camera, a reflection, a refraction): its
 // irradiance spread over the disc's solid angle 2pi(1 - cos). The sky's own was painted over: it's a light now.
 float3 SunsSeenAlong(float3 direction, float lastPdf)
@@ -833,7 +841,7 @@ float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal, out 
         if (!hits)
         {
             // The sky, and the suns this ray reaches, weighted against the shadow rays that could have found them (MIS).
-            float3 sky = Params.SkyStrength * Skybox.SampleLevel(SkyboxSampler, DirToSphericalUV(ray.Direction), 0).rgb;
+            float3 sky = Params.SkyStrength * Skybox.SampleLevel(SkyboxSampler, DirToSphericalUV(SkyDirection(ray.Direction)), 0).rgb;
             if (!caustic) sky += SunsSeenAlong(ray.Direction, lastPdf);
             return radiance + attenuation * sky;
         }

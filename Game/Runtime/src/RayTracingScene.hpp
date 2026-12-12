@@ -264,6 +264,10 @@ private:
     ToneMappingControls m_ToneMapping;
     bool                m_UseSkySun   = true;   // the sun taken out of the sky, as a light; off: the sky without its sun
     float               m_SkyStrength = 1.0f;   // the skybox times this: 1 = the HDR as it is, 0 = only our lights
+    float               m_SkyRotation = 0.0f;   // radians around +Y: the sky turned with its sun entity (PackScene)
+    float               m_SunAzimuth  = 0.0f;   // the panel's sliders for the sky's sun entity, degrees: its own state, so straight up
+    float               m_SunHeight   = 0.0f;   // keeps its azimuth instead of jumping
+    glm::vec3           m_SunDirectionShown = glm::vec3(0.0f);   // the direction they last gave: another one means the Inspector moved it
     bool                m_MarkNonFinite = false;  // NaN or infinite samples in magenta, kept until the accumulation restarts
 
     uint32_t                  m_LargeSpheresCount = 0;      // Spheres[0, m_LargeCount): outside the tree (the ground)

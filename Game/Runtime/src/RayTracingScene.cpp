@@ -82,6 +82,21 @@ RayTracingScene::RayTracingScene(const SkySetup& sky, Gram::VulkanDevice& device
     , m_Target(target)
     , m_Skybox(LoadSky(device, sky, m_SkySun))
 {
+    // The sky's sun, an entity like any light: edited in the Inspector, the sky turning with it (from_sky).
+    if (m_SkySun.Found)
+    {
+        const float intensity = std::max({ m_SkySun.Irradiance.r, m_SkySun.Irradiance.g, m_SkySun.Irradiance.b });
+        const Gram::ObjectID sun = m_World.CreateEntity();
+        m_World.Add<Gram::DirectionalLight>(sun, {
+            .Direction = m_SkySun.Direction,
+            .Color     = m_SkySun.Irradiance / intensity,
+            .Intensity = intensity,
+            .Angle     = m_SkySun.Angle,
+            .FromSky   = true,
+        });
+        GramInfo("sky sun: {:.2f} W/m2, {:.2f} degrees wide, {:.1f} degrees high, azimuth {:.1f} degrees (atan2(z, x) towards it)", intensity, m_SkySun.Angle, glm::degrees(std::asin(-m_SkySun.Direction.y)), glm::degrees(std::atan2(-m_SkySun.Direction.z, -m_SkySun.Direction.x)));
+    }
+
     m_OutputColor  = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32G32B32A32Sfloat, vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc) : nullptr;
     m_OutputAlbedo = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32G32B32A32Sfloat, vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc) : nullptr;
     m_OutputNormal = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32G32B32A32Sfloat, vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc) : nullptr;
@@ -509,27 +524,30 @@ bool RayTracingScene::PackScene()
     if (full) GramWarning("RayTracingScene: the scene has more than {} meshes or {} materials, the rest isn't drawn", m_InstanceCount, m_MaterialCount);
 
     // Each DirectionalLight: kind 0 in the Lights buffer, everything the shader needs already worked out.
+    // The sky's own sun (from_sky, made by CreateSkySunEntity) is as strong as the sky it came from, and turns the
+    // sky with it: the sky's rotation is how far its azimuth moved from the HDR's, around +Y in the shader's mapping
+    // (DirToSphericalUV's atan2(z, x), towards the sun). Its height changes only the light: the sky keeps the sun's
+    // painted-over spot where the photograph had it.
     std::vector<LightData> lights;
+    m_SkyRotation = 0.0f;
     m_World.Each<Gram::DirectionalLight>([&](Gram::ObjectID, Gram::DirectionalLight& light)
     {
         if (lights.size() >= m_LightCount || glm::dot(light.Direction, light.Direction) < 1e-12f) return;   // full; no direction to light along
+        if (light.FromSky && !m_UseSkySun) return;
+        const glm::vec3 direction = glm::normalize(light.Direction);
+        if (light.FromSky && m_SkySun.Found)
+        {
+            const float azimuth  = std::atan2(-direction.z,         -direction.x);
+            const float original = std::atan2(-m_SkySun.Direction.z, -m_SkySun.Direction.x);
+            m_SkyRotation = azimuth - original;
+        }
         lights.push_back(LightData {
-            .Direction = glm::normalize(light.Direction),
+            .Direction = direction,
             .Kind      = 0,
-            .Radiance  = light.Color * light.Intensity,
+            .Radiance  = light.Color * light.Intensity * (light.FromSky ? m_SkyStrength : 1.0f),
             .CosAngle  = std::cos(glm::radians(std::clamp(light.Angle, 0.0f, 180.0f)) * 0.5f),   // the angle is the whole disc's: half of it from the centre
         });
     });
-    // The sky's own sun, as strong as the sky it came from.
-    if (m_UseSkySun && m_SkySun.Found && lights.size() < m_LightCount)
-    {
-        lights.push_back(LightData {
-            .Direction = m_SkySun.Direction,
-            .Kind      = 0,
-            .Radiance  = m_SkySun.Irradiance * m_SkyStrength,
-            .CosAngle  = std::cos(glm::radians(m_SkySun.Angle) * 0.5f),
-        });
-    }
 
     // Each PointLight: kind 1. Blender's power (W) spreads over the whole sphere of directions: P / 4pi per steradian.
     m_World.Each<Gram::PointLight>([&](Gram::ObjectID, Gram::PointLight& light)
@@ -783,6 +801,7 @@ void RayTracingScene::UpdateParams()
         .SphereThreshold     = 16u,
         .LightCount          = static_cast<uint32_t>(m_Lights.size()),
         .SkyStrength         = m_SkyStrength,
+        .SkyRotation         = m_SkyRotation,
         .AccumulatedFrames   = accumulatedFrames,
         .DiffuseBounces      = m_CameraControls.DiffuseBounces,
         .GlossyBounces       = m_CameraControls.GlossyBounces,
@@ -1186,7 +1205,7 @@ void RayTracingScene::DrawRayTracerUI()
         ImGui::EndDisabled();
     }
 
-    // The lights are entities (DirectionalLight, edited in the Inspector); here, what isn't one: the sky's share.
+    // The lights are entities (DirectionalLight, PointLight, edited in the Inspector); here, the sky's share and its sun.
     if (ImGui::CollapsingHeader("Lights", ImGuiTreeNodeFlags_DefaultOpen))
     {
         ImGui::TextDisabled("%zu of %u lights", m_Lights.size(), m_LightCount);
@@ -1196,6 +1215,34 @@ void RayTracingScene::DrawRayTracerUI()
         ImGui::EndDisabled();
         if (m_SkySun.Found) ImGui::TextDisabled("%.1f W/m2, %.2f degrees wide, %.0f degrees high", (m_SkySun.Irradiance.r + m_SkySun.Irradiance.g + m_SkySun.Irradiance.b) / 3.0f, m_SkySun.Angle, glm::degrees(std::asin(-m_SkySun.Direction.y)));
         else                ImGui::TextDisabled("no sun found in the sky");
+
+        // The sky's sun entity (from_sky) by its azimuth and height rather than a vector: the sky turns with the
+        // azimuth; the height moves only the light (the sky keeps the photograph's sun where it was).
+        m_World.Each<Gram::DirectionalLight>([&](Gram::ObjectID, Gram::DirectionalLight& light)
+        {
+            if (!light.FromSky || glm::dot(light.Direction, light.Direction) < 1e-12f) return;
+
+            // The angles are the panel's own, not read back from the vector every frame: straight up the azimuth
+            // is undefined (atan2 of ~0, ~0) and jumped. Read back only when something else (the Inspector) moved it.
+            if (light.Direction != m_SunDirectionShown)
+            {
+                const glm::vec3 towards = -glm::normalize(light.Direction);
+                const float     flat    = std::sqrt(towards.x * towards.x + towards.z * towards.z);
+                if (flat > 1e-4f) m_SunAzimuth = glm::degrees(std::atan2(towards.z, towards.x));   // straight up: keep the last one
+                m_SunHeight = glm::degrees(std::asin(std::clamp(towards.y, -1.0f, 1.0f)));
+            }
+
+            bool moved = ImGui::SliderFloat("Sun azimuth", &m_SunAzimuth, -180.0f, 180.0f, "%.1f deg");
+            moved     |= ImGui::SliderFloat("Sun height",  &m_SunHeight,   -10.0f,  90.0f, "%.1f deg");
+            ImGui::SetItemTooltip("Under 0 the sun is below the horizon: the sky still shows the photograph's light.");
+            if (moved)
+            {
+                const float a = glm::radians(m_SunAzimuth), h = glm::radians(m_SunHeight);
+                light.Direction = -glm::vec3(std::cos(h) * std::cos(a), std::sin(h), std::cos(h) * std::sin(a));
+                changed = true;
+            }
+            m_SunDirectionShown = light.Direction;
+        });
     }
 
     // The ToneMapping pass, after the accumulation: changing it doesn't reset it (no `changed`), the curve is

@@ -35,6 +35,7 @@ Pass(
         Field(name: "sphere_threshold", ty: U32),        // ... this many sphere tests = full blue; past either one, white
         Field(name: "light_count",      ty: U32),        // Lights[0, light_count): every light, asked directly at each diffuse hit
         Field(name: "sky_strength",     ty: F32),        // the skybox times this (Blender's World Strength): its own sun counts twice next to ours
+        Field(name: "sky_rotation",     ty: F32),        // radians around +Y, the sky's turn: its sun entity (from_sky) moved from where the HDR had it
         Field(name: "accumulated_frames",   ty: U32),    // this frame's place in Accumulate's average: 0 = the first (or nothing accumulates),
                                                          // so the albedo and normal outputs are averaged over the same frames as the color
         Field(name: "diffuse_bounces",      ty: U32),    // per kind of bounce, as Cycles' Light Paths: a path ends past any of them,
