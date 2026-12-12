@@ -78,6 +78,7 @@ struct SceneSetup
     std::vector<std::string_view> LampShades;       // materials left out by shadow rays: the glass around a lamp's light
     std::vector<std::string_view> LampSpots;        // like LampBulbs, a SpotLight instead: a spotlight's lens, shining along its normal
     float            LampPower    = 40.0f;           // the lamps' lights' starting power, W (the panel's Lamp power)
+    float            LampTemperature = 0.0f;         // their starting colour temperature, K (the panel's Lamp temperature); 0: their own colours
 };
 
 // A material's colour while its textures aren't loaded: picked from its name, so one material has one colour wherever
@@ -481,6 +482,7 @@ private:
         const char* roulette = std::getenv("GRAM_ROULETTE");
         scene.SetCameraControls(CameraControls { .Caustics = m_Scene.Caustics, .RussianRoulette = !roulette || std::string_view(roulette) != "0" });
         scene.SetLampPower(m_Scene.LampPower);
+        if (m_Scene.LampTemperature > 0.0f) scene.SetLampTemperature(m_Scene.LampTemperature);
         scene.SetExposure(m_Scene.Exposure);
 
 #ifdef GRAM_COMPUTE_RAY_TRACER

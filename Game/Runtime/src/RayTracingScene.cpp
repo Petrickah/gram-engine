@@ -46,6 +46,22 @@ static glm::mat4 TransformMatrix(const Gram::Transform* t)
     return M;
 }
 
+// A black body's colour at `kelvin` (1000-15000 K), linear sRGB, its brightest channel 1: the Planckian locus in CIE
+// 1960 uv (Krystek 1985's rational fit), to xy, to XYZ at Y = 1, to linear sRGB (D65). 6500 K is about white; a
+// filament bulb is 2700 K, yellow; 10000 K a bluish white. A lamp's colour temperature (the panel's Lamp temperature).
+static glm::vec3 BlackbodyColor(float kelvin)
+{
+    const double T = std::clamp(static_cast<double>(kelvin), 1000.0, 15000.0);
+    const double u = (0.860117757 + 1.54118254e-4 * T + 1.28641212e-7 * T * T) / (1.0 + 8.42420235e-4 * T + 7.08145163e-7 * T * T);
+    const double v = (0.317398726 + 4.22806245e-5 * T + 4.20481691e-8 * T * T) / (1.0 - 2.89741816e-5 * T + 1.61456053e-7 * T * T);
+    const double x = 3.0 * u / (2.0 * u - 8.0 * v + 4.0);
+    const double y = 2.0 * v / (2.0 * u - 8.0 * v + 4.0);
+    const double X = x / y, Y = 1.0, Z = (1.0 - x - y) / y;
+    const glm::dvec3 rgb = glm::max(glm::dvec3( 3.2404542 * X - 1.5371385 * Y - 0.4985314 * Z,
+                                               -0.9692660 * X + 1.8760108 * Y + 0.0415560 * Z,
+                                                0.0556434 * X - 0.2040259 * Y + 1.0572252 * Z), glm::dvec3(0.0));
+    return glm::vec3(rgb / std::max({ rgb.r, rgb.g, rgb.b }));
+}
 
 // The TLAS's instance masks: a lamp's glowing part (g_LampMask) is left out by the shadow rays aimed at its light,
 // which sits inside it (RayTracing.hlsl asks 0x01 for a shadow ray, 0xFF for any other).
@@ -211,9 +227,16 @@ void RayTracingScene::CreateLampLights()
     });
 
     m_LampLights.clear();
+    m_LampColors.clear();
+    m_LampGlows.clear();
+    m_World.Each<Gram::Material>([&](Gram::ObjectID entity, Gram::Material& material)
+    {
+        if (material.Lamp == 1 || material.Lamp == 3) m_LampGlows.push_back({ entity, material.Emission });
+    });
     size_t spots = 0;
     for (const Lamp& lamp : lamps)
     {
+        m_LampColors.push_back(lamp.Color);
         const Gram::ObjectID light = m_World.CreateEntity();
         if (lamp.Spot)
         {
@@ -279,6 +302,25 @@ void RayTracingScene::SetLampPower(float power)
         if (Gram::PointLight* light = m_World.Get<Gram::PointLight>(lamp)) light->Power = power;
         if (Gram::SpotLight*  light = m_World.Get<Gram::SpotLight>(lamp))  light->Power = power;
     }
+    m_SceneChanged = true;
+}
+
+// Every lamp's colour a black body's at `kelvin` (the panel's Lamp temperature), or with 0 their own again: the lights'
+// colour, and the emission of the scene's bulbs and lenses at its own brightness, so the glow matches the light. A lamp
+// that glows through its texture (Bistro's interior) keeps the texture's colour on its mesh: only its light changes.
+void RayTracingScene::SetLampTemperature(float kelvin)
+{
+    m_LampTemperature = kelvin;
+    const glm::vec3 blackbody = BlackbodyColor(kelvin);
+    for (size_t i = 0; i < m_LampLights.size(); i++)
+    {
+        const glm::vec3 color = kelvin > 0.0f ? blackbody : m_LampColors[i];
+        if (Gram::PointLight* light = m_World.Get<Gram::PointLight>(m_LampLights[i])) light->Color = color;
+        if (Gram::SpotLight*  light = m_World.Get<Gram::SpotLight>(m_LampLights[i]))  light->Color = color;
+    }
+    for (const auto& [entity, emission] : m_LampGlows)
+        if (Gram::Material* material = m_World.Get<Gram::Material>(entity))
+            material->Emission = kelvin > 0.0f ? blackbody * std::max({ emission.r, emission.g, emission.b }) : emission;
     m_SceneChanged = true;
 }
 
@@ -1442,6 +1484,24 @@ void RayTracingScene::DrawRayTracerUI()
         {
             if (ImGui::SliderFloat("Lamp power", &m_LampPower, 0.0f, 1000.0f, "%.0f W", ImGuiSliderFlags_Logarithmic)) { SetLampPower(m_LampPower); changed = true; }
             ImGui::SetItemTooltip("%zu lamps, each a PointLight or a SpotLight inside its glowing part", m_LampLights.size());
+
+            // Their colour temperature: a black body's colour, from a candle's yellow to a bluish white; off, the
+            // lamps' own colours (the texture's mean, the scene's bulbs).
+            bool blackbody = m_LampTemperature > 0.0f;
+            if (ImGui::Checkbox("##Blackbody", &blackbody)) { SetLampTemperature(blackbody ? m_LampKelvin : 0.0f); changed = true; }
+            ImGui::SetItemTooltip("On: every lamp a black body's colour at this temperature. Off: the lamps' own colours.");
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!blackbody);
+            if (ImGui::SliderFloat("Lamp temperature", &m_LampKelvin, 1000.0f, 12000.0f, "%.0f K", ImGuiSliderFlags_Logarithmic) && blackbody)
+            {
+                SetLampTemperature(m_LampKelvin);
+                changed = true;
+            }
+            ImGui::SetItemTooltip("1800 K a candle, 2700 K a filament bulb, 4000 K a cool white, 6500 K daylight, 10000 K a bluish sky");
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            const glm::vec3 shown = glm::pow(BlackbodyColor(m_LampKelvin), glm::vec3(1.0f / 2.2f));   // on screen, roughly sRGB
+            ImGui::ColorButton("##LampColor", ImVec4(shown.r, shown.g, shown.b, 1.0f), ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoBorder);
         }
     }
 

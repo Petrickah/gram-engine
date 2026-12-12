@@ -136,6 +136,7 @@ public:
     const Gram::Transform& GetCameraTransform() const { return m_CameraTransform; }
     void SetCameraControls(const CameraControls& camera) { m_CameraControls = camera; m_SceneChanged = true; }      // a scene's own camera controls
     void SetLampPower(float power);   // every lamp's light, W: a scene's own at the start, then the panel's Lamp power
+    void SetLampTemperature(float kelvin);   // every lamp's colour a black body's at `kelvin`; 0: the lamps' own colours
     // The upscaling settings, for the Resample and Sharpen passes after it.
     bool  UsesFsr()       const { return m_Quality.Fsr && m_Quality.RenderScale < 1.0f; }
 
@@ -209,6 +210,10 @@ private:
     std::vector<glm::vec3>                    m_TextureMean;    // per texture: an emission texture's mean colour, linear
     std::vector<Gram::ObjectID>               m_LampLights;     // the PointLights CreateLampLights made
     float                                     m_LampPower = 40.0f;   // their power, W: the panel's Lamp power
+    std::vector<glm::vec3>                    m_LampColors;     // each one's own colour (the texture's mean, the bulb's emission)
+    std::vector<std::pair<Gram::ObjectID, glm::vec3>> m_LampGlows;   // the scene's bulbs and lenses (Material::Lamp 1, 3): their own emission
+    float                                     m_LampTemperature = 0.0f;      // applied, K; 0: the lamps' own colours
+    float                                     m_LampKelvin      = 2700.0f;   // the panel's Lamp temperature slider, K
     vk::UniqueSampler                         m_TextureSampler;
 
     RayTracingParams        m_Params           = {};             // this frame's uniform, for every pass (CopyParams)
