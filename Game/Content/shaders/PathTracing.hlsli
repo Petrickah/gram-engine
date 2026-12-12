@@ -827,12 +827,27 @@ void TransparentGuides(in Ray ray, in HitRecord hit, out float3 albedo, out floa
     }
 }
 
+// Clamps indirect illumination via the luminance degree of the light over a threshold after the first bounce.
+float3 ClampIndirect(float3 total, float3 direct, bool pastFirst)
+{
+    if (!pastFirst || Params.IndirectClamp <= 0) return total;
+    else
+    {
+        float3 indirect = total - direct;
+        if (Luminance(indirect) > Params.IndirectClamp)
+            indirect *= Params.IndirectClamp / Luminance(indirect);
+        return direct + indirect;
+    }
+}
+
 // One path's light: its rays (the HitScene at the top of the loop) and, at each diffuse hit, one shadow ray to one
 // light (SampleLight). Called once in the kernel (see HitScene for why it matters).
 float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal, out float3 firstSpecular, out float firstRoughness)
 {
     float3 radiance     = 0.0f;
+    float3 direct       = 0.0f;
     float3 attenuation  = 1.0f;
+    bool   pastFirst    = false;
     float  lastPdf      = 0.0f;    // the density the ray was sampled with, for MIS; 0: nothing else could have found it (the camera, glass)
     bool   lastDiffuse  = false;   // the ray left a diffuse hit
     bool   anyDiffuse   = false;   // the path went through a diffuse hit: a light reached after glass or a reflection from here on is a caustic
@@ -857,7 +872,7 @@ float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal, out 
             // The sky, and the suns this ray reaches, weighted against the shadow rays that could have found them (MIS).
             float3 sky = Params.SkyStrength * Skybox.SampleLevel(SkyboxSampler, DirToSphericalUV(SkyDirection(ray.Direction)), 0).rgb;
             if (!caustic) sky += SunsSeenAlong(ray.Direction, lastPdf);
-            return radiance + attenuation * sky;
+            return ClampIndirect(radiance + attenuation * sky, direct, pastFirst);
         }
 
         const MaterialData mat = MaterialAt(hitRecord);
@@ -912,10 +927,11 @@ float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal, out 
                     const float cosLight = abs(dot(N, ray.Direction));
                     weight = PowerHeuristic(lastPdf, AreaPdf(mat.Emission, hitRecord.Distance * hitRecord.Distance, cosLight));
                 }
+
                 radiance += attenuation * mat.Emission * weight;
             }
         }
-        else
+        else if (!anyDiffuse || mat.Lamp == 0)
         {
             radiance += attenuation * mat.Emission;
         }
@@ -948,8 +964,13 @@ float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal, out 
         bool   opaquePart;
         bool   passThrough;
         float3 materialAttenuation;
-        if (!Scatter(mat, ray, hitRecord, materialAttenuation, lobe, opaquePart, passThrough)) return radiance;
-        if (!auxDone && !smoothGlass && !passThrough) auxDone = true;
+        if (!Scatter(mat, ray, hitRecord, materialAttenuation, lobe, opaquePart, passThrough))
+        {
+            return ClampIndirect(radiance, direct, pastFirst);
+        }
+
+        if (!auxDone   && !smoothGlass && !passThrough) auxDone = true;
+        if (!pastFirst && !passThrough) { direct = radiance; pastFirst = true; }
 
         const bool diffuse = lobe == g_LobeDiffuse;
 
@@ -961,9 +982,12 @@ float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal, out 
         // The lights were asked at this hit whatever happens next; what's limited is the ray going on from it.
         // Glass needs many (in and out of each surface, more inside a thick cone), a diffuse path few (each one darker).
         bounces[lobe]++;
-        if (lobe == g_LobeDiffuse      && bounces.x > Params.DiffuseBounces)      return radiance;
-        if (lobe == g_LobeGlossy       && bounces.y > Params.GlossyBounces)       return radiance;
-        if (lobe == g_LobeTransmission && bounces.z > Params.TransmissionBounces) return radiance;
+        if (lobe == g_LobeDiffuse && bounces.x > Params.DiffuseBounces)
+            return ClampIndirect(radiance, direct, pastFirst);
+        if (lobe == g_LobeGlossy && bounces.y > Params.GlossyBounces)
+            return ClampIndirect(radiance, direct, pastFirst);
+        if (lobe == g_LobeTransmission && bounces.z > Params.TransmissionBounces)
+            return ClampIndirect(radiance, direct, pastFirst);
 
         attenuation *= materialAttenuation;
 
@@ -978,7 +1002,7 @@ float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal, out 
                 // Generate random float in [0, 1)
                 if (RandomFloat(g_Seed) >= survivalProb)
                 {
-                    return radiance; // Terminate path
+                    return ClampIndirect(radiance, direct, pastFirst); // Terminate path
                 }
 
                 // Boost energy of surviving path to remain unbiased
@@ -986,11 +1010,11 @@ float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal, out 
             }
         }
 
-        lastDiffuse  = diffuse;
+        lastDiffuse = diffuse;
         if (diffuse) anyDiffuse = true;
     }
 
-    return radiance;
+    return ClampIndirect(radiance, direct, pastFirst);
 }
 
 bool PrimaryHit(in PassParams cam, uint2 pixel, uint2 size, out Ray ray, out HitRecord hit)

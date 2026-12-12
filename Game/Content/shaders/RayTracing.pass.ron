@@ -105,7 +105,7 @@ Pass(
             Field(name: "specular_gloss",   ty: U32), // 1: the specular texture's alpha is a glossiness (1 - roughness); 0: an opaque alpha, no gloss (Sponza)
             Field(name: "emission_texture", ty: U32), // into Textures plus one, 0 = none: an emission colour (sRGB), added to emission
             Field(name: "emission_strength", ty: F32), // the emission texture's multiplier
-            Field(name: "lamp",             ty: U32), // 0, 1 a bulb, 2 a lamp's glass: both in the TLAS under the lamps' mask, left out by shadow rays (only the CPU reads it)
+            Field(name: "lamp",             ty: U32), // 0; 1 a bulb, 3 a spotlight's lens, 4 a mesh glowing through its texture: a lamp whose light is an entity, its glow only to be seen; 2 a lamp's glass. All in the TLAS under the lamps' mask, left out by shadow rays
         ]),
         Buffer(name: "lights", element: "LightData", fields: [
             Field(name: "direction", ty: Vec3),   // kind 0, a sun: where its light travels, normalized (towards the light = -direction)

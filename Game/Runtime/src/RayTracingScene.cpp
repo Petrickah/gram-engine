@@ -96,7 +96,10 @@ static MaterialData ToMaterialData(const Gram::Material& material, std::span<con
         .SpecularGloss    = loaded(material.SpecularTexture) != 0 && material.SpecularTexture <= glossInAlpha.size() ? glossInAlpha[material.SpecularTexture - 1] : 0u,
         .EmissionTexture  = loaded(material.EmissionTexture),
         .EmissionStrength = material.EmissionStrength,
-        .Lamp             = material.Lamp,
+        // A lamp whose light is a PointLight or SpotLight entity (CreateLampLights): the scene's bulb or lens (1, 3) or a
+        // mesh glowing only through its emission texture (4); 2 its glass. The shader shows their glow, the entity lights.
+        .Lamp             = material.Lamp != 0 ? material.Lamp
+                          : loaded(material.EmissionTexture) != 0 && material.Emission == glm::vec3(0.0f) ? 4u : 0u,
     };
 }
 
