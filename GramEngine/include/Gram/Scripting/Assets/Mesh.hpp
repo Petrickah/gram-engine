@@ -39,7 +39,11 @@ public:
         uint32_t    AlbedoTexture = 0;      // map_Kd: into GetTextures, plus one; 0 = none
         uint32_t    AlphaTexture  = 0;      // map_d: a grey mask, its red channel cuts the surface out (leaves, chains); 0 = none
         uint32_t    BumpTexture   = 0;      // map_bump / bump: a height map; 0 = none
+        uint32_t    NormalTexture = 0;      // map_bump / bump naming a tangent-space normal map (_ddn, _ddna, _normal, _nrm); 0 = none
         float       BumpStrength  = 1.0f;   // map_bump's -bm option: how strongly the height map tilts the normal
+        uint32_t    SpecularTexture  = 0;      // map_Ks: a grey specular/gloss value, read from its red (the loader moves an alpha-only map there); 0 = none
+        uint32_t    EmissionTexture  = 0;      // map_Ke: an emission colour (sRGB); 0 = none
+        float       EmissionStrength = 1.0f;   // what map_Ke is multiplied by: Bistro gives no strength (Ke 0 0 0)
     };
 
 public:

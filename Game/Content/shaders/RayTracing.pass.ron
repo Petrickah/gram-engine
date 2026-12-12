@@ -90,6 +90,11 @@ Pass(
             Field(name: "alpha_texture",  ty: U32), // into Textures plus one, 0 = none: a grey mask, the surface cut out where its red < 0.5
             Field(name: "bump_texture",   ty: U32), // into Textures plus one, 0 = none: a height map (its red) tilting the shading normal (step 2c)
             Field(name: "bump_strength",  ty: F32), // the height map's scale: its slope times this tilts the normal; 0 = flat
+            Field(name: "normal_texture",   ty: U32), // into Textures plus one, 0 = none: a tangent-space normal map (rgb = 0.5 + 0.5 n), the shading normal in the UVs' frame
+            Field(name: "specular_texture", ty: U32), // into Textures plus one, 0 = none: a spec/gloss map, rgb the specular colour (F0, sRGB), alpha a glossiness
+            Field(name: "specular_gloss",   ty: U32), // 1: the specular texture's alpha is a glossiness (1 - roughness); 0: an opaque alpha, no gloss (Sponza)
+            Field(name: "emission_texture", ty: U32), // into Textures plus one, 0 = none: an emission colour (sRGB), added to emission
+            Field(name: "emission_strength", ty: F32), // the emission texture's multiplier
         ]),
         Buffer(name: "lights", element: "LightData", fields: [
             Field(name: "direction", ty: Vec3),   // kind 0, a sun: where its light travels, normalized (towards the light = -direction)

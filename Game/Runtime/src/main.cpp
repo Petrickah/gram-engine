@@ -50,6 +50,10 @@ static Gram::Material ToMaterialComponent(const Gram::MeshStore::Material& mater
         .AlphaTexture  = material.AlphaTexture,
         .BumpTexture   = material.BumpTexture,
         .BumpStrength  = material.BumpStrength,
+        .NormalTexture    = material.NormalTexture,
+        .SpecularTexture  = material.SpecularTexture,
+        .EmissionTexture  = material.EmissionTexture,
+        .EmissionStrength = material.EmissionStrength,
     };
 }
 

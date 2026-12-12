@@ -49,6 +49,23 @@ std::optional<VulkanImage::FloatPixels> VulkanImage::ReadHdr(const std::filesyst
     return image;
 }
 
+std::optional<VulkanImage::BytePixels> VulkanImage::Read(const std::filesystem::path& path)
+{
+    int width = 0, height = 0, channels = 0;
+    std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(stbi_load(path.string().c_str(), &width, &height, &channels, STBI_rgb_alpha), &stbi_image_free);
+    GramCheck_(pixels != nullptr, return std::nullopt, "VulkanImage::Read: can't load the image {}: {}", path.string(), stbi_failure_reason());
+
+    BytePixels image { .Width = static_cast<uint32_t>(width), .Height = static_cast<uint32_t>(height) };
+    image.Pixels.resize(static_cast<size_t>(width) * height * 4);
+    std::memcpy(image.Pixels.data(), pixels.get(), image.Pixels.size());
+    return image;
+}
+
+VulkanImage VulkanImage::Upload(VulkanDevice& device, const BytePixels& image, vk::Format format)
+{
+    return Upload(device, vk::Extent2D { image.Width, image.Height }, format, image.Pixels.data(), image.Pixels.size());
+}
+
 VulkanImage VulkanImage::Upload(VulkanDevice& device, const FloatPixels& image)
 {
     // The sampler filters linearly; a 32-bit float format may not support it (optional in Vulkan).

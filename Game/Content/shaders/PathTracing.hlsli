@@ -421,17 +421,17 @@ float2 TexCoordAt(in VertexData v0, in VertexData v1, in VertexData v2, float2 b
     return (1.0f - barycentrics.x - barycentrics.y) * v0.Uv + barycentrics.x * v1.Uv + barycentrics.y * v2.Uv;
 }
 
-float Height(uint texture, float2 texCoord)   // texture: BumpTexture - 1
+float4 SampleTexture(uint texture, float2 texCoord)     // texture: TextureIndex - 1
 {
-    return Textures[NonUniformResourceIndex(texture)].SampleLevel(TexturesSampler, float2(texCoord.x, 1.0f - texCoord.y), 0).r;
+    return Textures[NonUniformResourceIndex(texture)].SampleLevel(TexturesSampler, float2(texCoord.x, 1.0f - texCoord.y), 0);
 }
 
 float3 BumpNormal(in VertexData v0, in VertexData v1, in VertexData v2, in float3 N, in float2 barycentrics, in MaterialData material)
 {
     const float3 e1   = v1.Position - v0.Position, e2 = v2.Position - v0.Position;
     const float2 d1   = v1.Uv - v0.Uv,             d2 = v2.Uv - v0.Uv;
-    const float  r    = 1.0f / (d1.x * d2.y - d2.x * d1.y);   // degenerated UVs: when r is infinity, no more bump
-    if (material.BumpTexture == 0 || !isfinite(r)) return N;  // if no bumptexture or UVs are degenerated, use the smooth normal
+    const float  r    = 1.0f / (d1.x * d2.y - d2.x * d1.y);   // degenerated UVs: when r is infinity, use the smooth normal
+    if (material.BumpTexture == 0 || !isfinite(r)) return N;  // if no texture or UVs are degenerated, use the smooth normal
 
     float2 texSize  = 0.0f;
     float2 texCoord = TexCoordAt(v0, v1, v2, barycentrics);
@@ -439,17 +439,38 @@ float3 BumpNormal(in VertexData v0, in VertexData v1, in VertexData v2, in float
 
     const float3 dPdu = (e1 * d2.y - e2 * d1.y) * r;
     const float3 dPdv = (e2 * d1.x - e1 * d2.x) * r;
-    const float  h0   =  Height(material.BumpTexture - 1, texCoord);
-    const float  dhdu = (Height(material.BumpTexture - 1, texCoord + float2(1.0f / texSize.x, 0)) - h0) * texSize.x;   // height per unit of u
-    const float  dhdv = (Height(material.BumpTexture - 1, texCoord + float2(0, 1.0f / texSize.y)) - h0) * texSize.y;   // height per unit of v
+    const float  h0   =  SampleTexture(material.BumpTexture - 1, texCoord).r;
+    const float  dhdu = (SampleTexture(material.BumpTexture - 1, texCoord + float2(1.0f / texSize.x, 0)).r - h0) * texSize.x;   // height per unit of u
+    const float  dhdv = (SampleTexture(material.BumpTexture - 1, texCoord + float2(0, 1.0f / texSize.y)).r - h0) * texSize.y;   // height per unit of v
 
     const float  s      = material.BumpStrength;
     const float  A      = length(cross(dPdu, dPdv));
-    const float  sgn    = sign(dot(cross(dPdu, dPdv), N));   // mirroring UVs: the base is flipped against the normal
+    const float  sgn    = dot(cross(dPdu, dPdv), N) < 0.0f ? -1.0f : 1.0f;   // mirroring UVs: the base is flipped against the normal
     const float3 bumped = normalize(N * A + sgn * s * (dhdu * cross(N, dPdv) + dhdv * cross(dPdu, N)));
 
     if (dot(bumped, N) <= 0) return N; // if bumped normal points under the surface, use the smooth normal
     else return bumped;
+}
+
+float3 NormalMap(in VertexData v0, in VertexData v1, in VertexData v2, in float3 N, in float2 barycentrics, in MaterialData material)
+{
+    const float3 e1   = v1.Position - v0.Position, e2 = v2.Position - v0.Position;
+    const float2 d1   = v1.Uv - v0.Uv,             d2 = v2.Uv - v0.Uv;
+    const float  r    = 1.0f / (d1.x * d2.y - d2.x * d1.y);     // degenerated UVs: when r is infinity, use the smooth normal
+    if (material.NormalTexture == 0 || !isfinite(r)) return N;  // if no texture or UVs are degenerated, use the smooth normal
+    
+    const float3 dPdu = (e1 * d2.y - e2 * d1.y) * r;
+    const float3 dPdv = (e2 * d1.x - e1 * d2.x) * r;
+    const float  sgn  = dot(cross(dPdu, dPdv), N) < 0.0f ? -1.0f : 1.0f;   // mirroring UVs: the base is flipped against the normal
+
+    const float2 texCoord  = TexCoordAt(v0, v1, v2, barycentrics);
+    const float3 texSample = 2.0f * SampleTexture(material.NormalTexture - 1, texCoord).rgb - 1.0f;
+
+    const float3 T = normalize(dPdu - N * dot(N, dPdu));
+    const float3 B = sgn * cross(N, T);
+    const float3 n = normalize(texSample.x * T + texSample.y * B + texSample.z * N);
+    if (dot(n, N) <= 0) return N;
+    else return n;
 }
 
 // The record of a hit on primitive `primitive` (Primitives, Vertices; object space), once a BLAS walk has kept it:
@@ -467,8 +488,9 @@ HitRecord TriangleHit(uint primitive, uint material, in Ray ray, float distance,
     float3 n0 = v0.Normal; if (all(n0 == 0.0f)) n0 = flat;
     float3 n1 = v1.Normal; if (all(n1 == 0.0f)) n1 = flat;
     float3 n2 = v2.Normal; if (all(n2 == 0.0f)) n2 = flat;
-    const float3 smooth  = normalize((1.0f - barycentrics.x - barycentrics.y) * n0 + barycentrics.x * n1 + barycentrics.y * n2);
-    const float3 shading = BumpNormal(v0, v1, v2, smooth, barycentrics, Materials[material]);
+    float3 shading = normalize((1.0f - barycentrics.x - barycentrics.y) * n0 + barycentrics.x * n1 + barycentrics.y * n2);
+    if (Materials[material].NormalTexture != 0)    shading = NormalMap(v0, v1, v2, shading, barycentrics, Materials[material]);
+    else if (Materials[material].BumpTexture != 0) shading = BumpNormal(v0, v1, v2, shading, barycentrics, Materials[material]);
 
     HitRecord rec;
     rec.Distance      = distance;
@@ -482,12 +504,25 @@ HitRecord TriangleHit(uint primitive, uint material, in Ray ray, float distance,
     return rec;
 }
 
-// The hit's material, its albedo times its texture at the hit's texture coordinate (Task 5.12).
+// The hit's material with its textures at the hit's UV (Task 5.12): the albedo times map_Kd; a spec/gloss map
+// (map_Ks: rgb the specular colour F0, alpha a glossiness) sets the roughness and, where F0 is a metal's (over
+// 0.04, fully metal from 0.5), the metallic share and the metal's colour.
 MaterialData MaterialAt(in HitRecord hit)
 {
     MaterialData mat = Materials[hit.MaterialIndex];
-    const float2 texCoord = float2(hit.TexCoord.x, 1.0f - hit.TexCoord.y);   // OBJ's v grows upwards, an image's rows downwards
-    if (mat.AlbedoTexture != 0) mat.Albedo *= Textures[NonUniformResourceIndex(mat.AlbedoTexture - 1)].SampleLevel(TexturesSampler, texCoord, 0).rgb;
+    if (mat.AlbedoTexture   != 0) mat.Albedo   *= SampleTexture(mat.AlbedoTexture   - 1, hit.TexCoord).rgb;
+    if (mat.EmissionTexture != 0) mat.Emission += SampleTexture(mat.EmissionTexture - 1, hit.TexCoord).rgb * mat.EmissionStrength;
+    if (mat.SpecularTexture != 0) {
+        const float4 spec = SampleTexture(mat.SpecularTexture - 1, hit.TexCoord);
+        const float  f0   = max(spec.r, max(spec.g, spec.b));           // 1. f0 is the maximum channel value of the specular value
+        if (mat.SpecularGloss == 1)                                     // 2. Roughness; using specular gloss
+            mat.Roughness = 1.0f - spec.a;                              // the roughness is the complement of the gloss (specular alpha channel)
+        if (f0 > 0.04f) {                                               // 3. Metallic; f0 is the maximum specular channel over 0.04f
+            mat.Metallic = saturate((f0 - 0.04f) / (0.5f - 0.04f));     // the metallic value is linearly saturated by f0
+            mat.Albedo   = lerp(mat.Albedo, spec.rgb, mat.Metallic);    // the albedo color is linearly interpolated between
+                                                                        // the original and specular color by the metallic value
+        }
+    }
     return mat;
 }
 

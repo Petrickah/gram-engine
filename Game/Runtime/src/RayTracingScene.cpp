@@ -27,8 +27,15 @@
 
 #ifdef GRAM_VULKAN_RENDERER
 
-static MaterialData ToMaterialData(const Gram::Material& material)
+// The textures as the shader sees them: an index into `textures` plus one, 0 = none. One that didn't load (a file
+// missing from the download: Bistro's shop_diff.png) becomes none: its slot in the bindless array was never
+// written, and reading it lost the device.
+static MaterialData ToMaterialData(const Gram::Material& material, std::span<const Gram::VulkanImage> textures, std::span<const uint8_t> glossInAlpha)
 {
+    const auto loaded = [&](uint32_t texture) -> uint32_t
+    {
+        return texture != 0 && texture <= textures.size() && textures[texture - 1].IsValid() ? texture : 0;
+    };
     return MaterialData
     {
         .Albedo       = material.Albedo,
@@ -39,10 +46,15 @@ static MaterialData ToMaterialData(const Gram::Material& material)
         .Ior          = material.Ior,
         .Sampled      = 0,
         .Transparency = std::clamp(material.Transparency, 0.0f, 1.0f),
-        .AlbedoTexture = material.AlbedoTexture,
-        .AlphaTexture  = material.AlphaTexture,
-        .BumpTexture   = material.BumpTexture,
+        .AlbedoTexture = loaded(material.AlbedoTexture),
+        .AlphaTexture  = loaded(material.AlphaTexture),
+        .BumpTexture   = loaded(material.BumpTexture),
         .BumpStrength  = material.BumpStrength,
+        .NormalTexture    = loaded(material.NormalTexture),
+        .SpecularTexture  = loaded(material.SpecularTexture),
+        .SpecularGloss    = loaded(material.SpecularTexture) != 0 && material.SpecularTexture <= glossInAlpha.size() ? glossInAlpha[material.SpecularTexture - 1] : 0u,
+        .EmissionTexture  = loaded(material.EmissionTexture),
+        .EmissionStrength = material.EmissionStrength,
     };
 }
 
@@ -114,19 +126,39 @@ void RayTracingScene::LoadTextures(Gram::VulkanDevice& device)
     GramVulkanCheckVoid(sampler.result, "Textures: loading failed, no sampler created");
     m_TextureSampler = std::move(sampler.value);
 
-    std::vector<bool> linear(paths.size(), false);
+    std::vector<bool> linear(paths.size(), false), specular(paths.size(), false);
     for (const Gram::MeshStore::Material& material : m_MeshStore.GetMaterials())
     {
-        if (material.AlphaTexture != 0) linear[material.AlphaTexture - 1] = true;
-        if (material.BumpTexture  != 0) linear[material.BumpTexture  - 1] = true;
+        if (material.AlphaTexture    != 0) linear[material.AlphaTexture    - 1] = true;
+        if (material.BumpTexture     != 0) linear[material.BumpTexture     - 1] = true;
+        if (material.NormalTexture   != 0) linear[material.NormalTexture   - 1] = true;
+        if (material.SpecularTexture != 0) specular[material.SpecularTexture - 1] = true;
     }
+
+    // A specular map (CryEngine's spec/gloss, Bistro's): its colour is the specular reflectance, F0 (sRGB; black for
+    // most dielectrics, Bronze_01_spec's 207, 178, 126 a metal), its alpha a glossiness (1 - roughness; alpha is never
+    // sRGB-decoded). Sponza's are grey with an opaque alpha: no gloss there, which m_GlossInAlpha remembers.
+    m_GlossInAlpha.assign(paths.size(), 0);
+    const auto load = [&](size_t i) -> Gram::VulkanImage
+    {
+        const vk::Format format = linear[i] ? vk::Format::eR8G8B8A8Unorm : vk::Format::eR8G8B8A8Srgb;
+        if (!specular[i]) return Gram::VulkanImage::Load(device, paths[i], format);
+
+        std::optional<Gram::VulkanImage::BytePixels> image = Gram::VulkanImage::Read(paths[i]);
+        if (!image) return Gram::VulkanImage::Load(device, paths[i], format);   // logs why, returns an invalid image
+        const std::vector<uint8_t>& pixels = image->Pixels;
+        bool opaque = true;
+        for (size_t p = 3; p < pixels.size() && opaque; p += 4) opaque = pixels[p] == 255;
+        m_GlossInAlpha[i] = opaque ? 0 : 1;
+        return Gram::VulkanImage::Upload(device, *image, format);
+    };
 
     m_Textures.clear();
     m_Textures.reserve(paths.size());
     uint64_t bytes = 0;
     for (size_t i = 0; i < paths.size(); i++)
     {
-        m_Textures.push_back(Gram::VulkanImage::Load(device, paths[i], linear[i] ? vk::Format::eR8G8B8A8Unorm : vk::Format::eR8G8B8A8Srgb));
+        m_Textures.push_back(load(i));
         if (!m_Textures.back().IsValid()) { GramWarning("texture {}: couldn't be loaded", paths[i].string()); continue; }
 
         const vk::Extent2D extent = m_Textures.back().GetExtent();
@@ -413,7 +445,7 @@ bool RayTracingScene::PackScene()
         const Gram::Material* material = m_World.Get<Gram::Material>(entity);
         if (!material || spheres.size() >= m_SphereCount) return;   // no material to rande; the buffer is full
 
-        materials.push_back(ToMaterialData(*material));
+        materials.push_back(ToMaterialData(*material, m_Textures, m_GlossInAlpha));
         spheres.push_back({
             .Position      = sphere.Center,
             .Radius        = sphere.Radius,
@@ -441,7 +473,7 @@ bool RayTracingScene::PackScene()
         // An emissive mesh is also a light: each of its triangles, sampled at every diffuse hit (the material says so,
         // so a ray that then hits it by chance doesn't add its emission a second time).
         const bool emissive = glm::any(glm::greaterThan(material->Emission, glm::vec3(0.0f)));
-        materials.push_back(ToMaterialData(*material));
+        materials.push_back(ToMaterialData(*material, m_Textures, m_GlossInAlpha));
         materials.back().Sampled = emissive ? 1u : 0u;
 
         const uint32_t materialIndex = static_cast<uint32_t>(materials.size() - 1);

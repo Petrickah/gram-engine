@@ -3,6 +3,7 @@
 #include "Gram/Scripting/Assets/Mesh.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -22,6 +23,18 @@ MeshStore::MeshStore()
 namespace
 {
     constexpr uint32_t NoIndex = UINT32_MAX;   // a corner without a UV or a normal ("5//1", "5")
+
+    // A bump map file holding normals rather than heights, by its name's last suffix: CryEngine's _ddn/_ddna
+    // (Bistro), _normal, _nrm, _n.
+    bool IsNormalMap(const std::filesystem::path& path)
+    {
+        std::string stem = path.stem().string();
+        std::ranges::transform(stem, stem.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const size_t underscore = stem.rfind('_');
+        if (underscore == std::string::npos) return false;
+        const std::string_view suffix = std::string_view(stem).substr(underscore + 1);
+        return suffix == "ddn" || suffix == "ddna" || suffix == "normal" || suffix == "nrm" || suffix == "n";
+    }
 
     // One corner of a triangle as the file gives it: indices into its v/vt/vn lists (0-based). Only while reading.
     struct Corner
@@ -325,8 +338,17 @@ bool MeshStore::LoadMaterials(const std::filesystem::path& mtl)
         else if (kind == "illum" && !read.empty()) { words >> read.back().Illum;                           }
         else if (kind == "map_Kd")                     { material.AlbedoTexture = texture(); }
         else if (kind == "map_d")                      { material.AlphaTexture  = texture(); }
-        else if (kind == "map_bump" || kind == "bump") { material.BumpTexture   = texture(&material.BumpStrength); }
-        // "#", "Ks", "Ps", "Pc", "Pcr", "aniso", "anisor", "map_Ka", "map_Ks": ignored.
+        else if (kind == "map_Ks")                     { material.SpecularTexture = texture(); }
+        else if (kind == "map_Ke")                     { material.EmissionTexture = texture(); }
+        else if (kind == "map_bump" || kind == "bump")
+        {
+            // The same keyword names a height map (Sponza's _bump) or a tangent-space normal map (Bistro's _ddna,
+            // CryEngine's): only the file's name tells them apart.
+            const uint32_t map = texture(&material.BumpStrength);
+            if (map != 0 && IsNormalMap(m_Textures[map - 1])) material.NormalTexture = map;
+            else                                              material.BumpTexture   = map;
+        }
+        // "#", "Ks", "Ps", "Pc", "Pcr", "aniso", "anisor", "map_Ka": ignored.
     }
 
     // Outside Blender, the .mtl means what the format says rather than what Blender's exporter puts in it:

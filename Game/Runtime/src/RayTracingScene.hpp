@@ -199,6 +199,7 @@ private:
     // The scene's textures (MeshStore::GetTextures' order: a material's AlbedoTexture/AlphaTexture minus one), each its own
     // device-local image, mip 0 only; bound as one array by the bindless descriptor (Task 5.12 step 2, the user's).
     std::vector<Gram::VulkanImage>            m_Textures;
+    std::vector<uint8_t>                      m_GlossInAlpha;   // per texture: 1 when a specular map's alpha is a glossiness
     vk::UniqueSampler                         m_TextureSampler;
 
     RayTracingParams        m_Params           = {};             // this frame's uniform, for every pass (CopyParams)

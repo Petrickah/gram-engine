@@ -57,6 +57,17 @@ public:
     static std::optional<FloatPixels> ReadHdr(const std::filesystem::path& path);
     static VulkanImage Upload(VulkanDevice& device, const FloatPixels& image);   // eR32G32B32A32Sfloat, sampled
 
+    // An 8-bit image's pixels on the CPU, RGBA, the top row first: for a caller that rearranges them before Upload
+    // (a specular map with its value in alpha). Empty when the file can't be read.
+    struct BytePixels
+    {
+        uint32_t                Width  = 0;
+        uint32_t                Height = 0;
+        std::vector<uint8_t>    Pixels;   // 4 bytes per pixel
+    };
+    static std::optional<BytePixels> Read(const std::filesystem::path& path);
+    static VulkanImage Upload(VulkanDevice& device, const BytePixels& image, vk::Format format);   // an 8-bit RGBA format
+
     // Pixels already in memory (tightly packed rows of `format`), uploaded as Load does.
     static VulkanImage Upload(VulkanDevice& device, vk::Extent2D extent, vk::Format format, const void* pixels, vk::DeviceSize size);
 

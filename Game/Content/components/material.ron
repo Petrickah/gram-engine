@@ -12,5 +12,9 @@ Component(
         Field(name: "alpha_texture",  ty: U32), // map_d: a grey mask, plus one, 0 = none; where its red is under a half the surface isn't there
         Field(name: "bump_texture",   ty: U32), // map_bump: a height map, plus one, 0 = none; tilts the shading normal (Task 5.12 step 2c)
         Field(name: "bump_strength",  ty: F32), // how strongly the height map tilts the normal (the .mtl's -bm, 1 without one): 0 = flat
+        Field(name: "normal_texture",   ty: U32), // map_bump naming a tangent-space normal map (_ddn, _ddna...), plus one, 0 = none; replaces the shading normal
+        Field(name: "specular_texture", ty: U32), // map_Ks: a spec/gloss map, plus one, 0 = none: rgb the specular colour (F0), alpha a glossiness
+        Field(name: "emission_texture", ty: U32), // map_Ke: an emission colour, plus one, 0 = none; added to emission, times emission_strength
+        Field(name: "emission_strength", ty: F32), // what the emission texture is multiplied by
     ],
 )
