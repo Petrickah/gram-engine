@@ -71,7 +71,7 @@ RIS needs a candidate's light without its shadow ray. Temporal and spatial reuse
 
 | Kind | `LightIntensity` | Source pdf `p` |
 |---|---|---|
-| 0, sun (a direction in its cone) | `Radiance * SunPdf(light)` | `SunPdf(light) / groups` |
+| 0, sun (a direction in its cone) | `Radiance / Ω`, its radiance (Ω = `2π (1 - CosAngle)`, the disc's solid angle; not `SunPdf`, which already divides by `groups`) | `1 / (groups * Ω)` |
 | 1, point (a point on its sphere) | `Radiance / d2` | `1 / groups` |
 | 3, spot | `Radiance / d2`, times the cone's smoothstep | `1 / groups` |
 | 2, area (a point on a triangle) | `Radiance * cosLight / d2` | `1 / (groups * Weight)` |
