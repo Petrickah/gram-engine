@@ -37,9 +37,11 @@ VulkanRenderer::VulkanRenderer(const VulkanRendererSpecification *rendererSpec)
     : m_RendererSpec(
         * rendererSpec
     )
+#ifdef GRAM_DLSS_ENABLED
     , m_Streamline(
         & m_RendererSpec
     )
+#endif
     , m_VulkanInstance(
         & m_RendererSpec
     )

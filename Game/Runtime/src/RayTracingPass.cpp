@@ -100,9 +100,9 @@ RayTracingPass::RayTracingPass(Gram::VulkanDevice& device, Gram::VulkanShader sh
     for (uint32_t raygen = 0; raygen < counts[0]; raygen++)
         m_RayGenRegions.push_back({ .deviceAddress = address + offsets[0] + raygen * raygenStride, .stride = raygenStride, .size = raygenStride });
     GramCheckVoid(m_RayGenRegions.size() == StageCount, "RayTracing: {} RayGen entries, the frame has {} stages", m_RayGenRegions.size(), static_cast<uint32_t>(StageCount));
-    m_MissRegion     = { .deviceAddress = address + offsets[1], .stride = handleStride, .size = sizes[1] };
-    m_HitRegion      = { .deviceAddress = address + offsets[2], .stride = handleStride, .size = sizes[2] };
-    m_CallableRegion = {};
+    m_MissRegion     = vk::StridedDeviceAddressRegionKHR { .deviceAddress = address + offsets[1], .stride = handleStride, .size = sizes[1] };
+    m_HitRegion      = vk::StridedDeviceAddressRegionKHR { .deviceAddress = address + offsets[2], .stride = handleStride, .size = sizes[2] };
+    m_CallableRegion = vk::StridedDeviceAddressRegionKHR {};
 }
 
 void RayTracingPass::AddPaths(RayTracingScene& scene)

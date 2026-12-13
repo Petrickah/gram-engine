@@ -578,7 +578,7 @@ static uint32_t BuildTree(const char* what, Gram::BVHTree& forest, std::span<T> 
     for (const Gram::BVHTree::Primitive& p : primitives) ordered.push_back(items[p.Index]);
     std::copy(ordered.begin(), ordered.end(), items.begin());
 
-    const Gram::BVHTree::Stats& stats = forest.GetTrees().back().Stats;
+    const Gram::BVHTree::Stats& stats = forest.GetTrees().back().TreeStats;
     GramInfo("{}: {} nodes, {} leaves, depth {}, fullest leaf {}", what, stats.Nodes, stats.Leaves, stats.MaxDepth, stats.MaxLeafSize);
     GramInfo("{}: built in {} ms", what, stats.BuildMs);
     if (!stats.Error.empty()) GramWarning("{}: invalid tree: {}", what, stats.Error);
@@ -1419,7 +1419,7 @@ void RayTracingScene::DrawRayTracerUI()
                 ImGui::TableHeadersRow();
                 for (const BVHTree::Tree& tree : m_Forest.GetTrees())
                 {
-                    const BVHTree::Stats& t = tree.Stats;
+                    const BVHTree::Stats& t = tree.TreeStats;
                     ImGui::TableNextRow();
                     ImGui::TableNextColumn(); ImGui::TextUnformatted(tree.Name.c_str());
                     ImGui::TableNextColumn(); ImGui::Text("%u", tree.Root);

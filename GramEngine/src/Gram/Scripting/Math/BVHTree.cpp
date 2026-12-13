@@ -27,8 +27,8 @@ uint32_t BVHTree::Add(std::span<Primitive> primitives, Strategy strategy, std::s
     Split(primitives, root, 0, primitives.size());
     const auto end = std::chrono::steady_clock::now();
 
-    Tree tree { .Name = std::move(name), .Root = root, .Stats = Validate(root, primitives) };
-    tree.Stats.BuildMs = std::chrono::duration<float, std::milli>(end - start).count();
+    Tree tree { .Name = std::move(name), .Root = root, .TreeStats = Validate(root, primitives) };
+    tree.TreeStats.BuildMs = std::chrono::duration<float, std::milli>(end - start).count();
     m_Trees.push_back(std::move(tree));
     return root;
 }
@@ -45,7 +45,7 @@ BVHTree::Stats BVHTree::GetStats() const
     Stats forest;
     for (const Tree& tree : m_Trees)
     {
-        const Stats& s = tree.Stats;
+        const Stats& s = tree.TreeStats;
         forest.Trees       += 1;
         forest.Primitives  += s.Primitives;
         forest.Nodes       += s.Nodes;

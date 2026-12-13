@@ -53,7 +53,7 @@ public:
     {
         std::string Name;                  // what the caller called it: "triangles", "BLAS Suzanne", "TLAS"
         uint32_t    Root = 0;              // its nodes are [Root, the next tree's Root)
-        Stats       Stats;
+        Stats       TreeStats;
     };
 
     // How a node's primitives are cut in two: at the middle of the longest axis, or at the cheapest of 7 cuts
