@@ -13,7 +13,6 @@
 #include "Components.generated.hpp"
 #include "Passes.generated.hpp"
 #include "PostProcessPass.hpp"
-#include "RayTracePass.hpp"
 #include "RayTracingPass.hpp"
 #include "RayTracingScene.hpp"
 #include "DenoisePass.hpp"
@@ -484,33 +483,21 @@ private:
         scene.SetLampPower(m_Scene.LampPower);
         if (m_Scene.LampTemperature > 0.0f) scene.SetLampTemperature(m_Scene.LampTemperature);
         scene.SetExposure(m_Scene.Exposure);
-        // GRAM_LIGHT_SAMPLING=nee|ris|temporal: how the first hit picks its light (ReSTIR DI, Task 5.11; the panel's Light sampling).
+        // GRAM_LIGHT_SAMPLING=nee|ris|temporal|spatial: how the first hit picks its light (ReSTIR DI, Task 5.11; the panel's Light sampling).
         if (const char* sampling = std::getenv("GRAM_LIGHT_SAMPLING"))
         {
             const std::string_view value(sampling);
             if      (value == "nee")      scene.SetLightSampling(RayTracingScene::LightSampling::Nee);
             else if (value == "ris")      scene.SetLightSampling(RayTracingScene::LightSampling::Ris);
             else if (value == "temporal") scene.SetLightSampling(RayTracingScene::LightSampling::Temporal);
-            else GramWarning("GRAM_LIGHT_SAMPLING={}: not nee, ris or temporal", value);
+            else if (value == "spatial")  scene.SetLightSampling(RayTracingScene::LightSampling::Spatiotemporal);
+            else GramWarning("GRAM_LIGHT_SAMPLING={}: not nee, ris, temporal or spatial", value);
         }
 
         // GRAM_RESTIR_CANDIDATES=<M>: how many lights RIS weighs per pixel (the panel's Candidates; 1 = NEE's estimate).
         if (const char* candidates = std::getenv("GRAM_RESTIR_CANDIDATES"))
             scene.SetRestirCandidates(static_cast<uint32_t>(std::strtoul(candidates, nullptr, 10)));
 
-#ifdef GRAM_COMPUTE_RAY_TRACER
-        // The compute kernel (optional, GRAM_COMPUTE_RAY_TRACER): the software BVH, and its GRAM_RAY_QUERY variant,
-        // never loaded where it couldn't run (MoltenVK).
-        const Gram::VulkanShader compute = Gram::VulkanShader::Compute(spec.m_Workspace, RayTracerParams::Shader, static_cast<vk::Device>(device.GetLogicalDevice()));
-        RayTracePass& computePass = m_VulkanRenderer->AddPass<RayTracePass>(device, compute, scene);
-        if (device.HasRayQuery())
-        {
-            const Gram::VulkanShader rayQuery = Gram::VulkanShader::Compute(spec.m_Workspace, RayTracerParams::RayQueryShader, static_cast<vk::Device>(device.GetLogicalDevice()));
-            computePass.SetRayQueryShader(device, rayQuery);
-        }
-        computePass.AddPaths(scene);
-        GramImGuiOnly(computePass.RegisterPanels(m_Editor));
-#endif // #ifdef GRAM_COMPUTE_RAY_TRACER
 
         // The ray tracing pipeline, where the device has one: the scene's main path since Task 5.5 step 6.
         if (device.HasRayTracingPipeline())
@@ -519,14 +506,9 @@ private:
             m_VulkanRenderer->AddPass<RayTracingPass>(device, std::move(library), scene).AddPaths(scene);
         }
 
-        // Which one draws: GRAM_RAY_TRACING_PATH=compute|ray-query|pipeline (the panel's Path without the editor), or
-        // GRAM_RAY_QUERY=0/1 as before; else the pipeline, then (with the compute kernel) ray queries, then the forest.
-        std::vector<std::string> paths { "pipeline", "ray-query", "compute" };
-        if (const char* rayQuery = std::getenv("GRAM_RAY_QUERY")) paths.insert(paths.begin(), std::string_view(rayQuery) == "1" ? "ray-query" : "compute");
-        if (const char* path = std::getenv("GRAM_RAY_TRACING_PATH")) paths.insert(paths.begin(), path);
-        const auto chosen = std::ranges::find_if(paths, [&scene](const std::string& key) { return scene.SelectPath(key); });
-        if (chosen == paths.end()) GramWarning("no ray tracer for the scene on this device: build with GRAM_COMPUTE_RAY_TRACER");
-        else if (chosen != paths.begin()) GramInfo("ray tracing path: {} ({} isn't available here)", *chosen, paths.front());
+        // The pipeline is the only path since the compute ray tracer was archived (Task 5.11, Game/Archive/ComputeRayTracer):
+        // a device without one (the Mac) draws no scene until Wave 6's rasterizer.
+        if (!scene.SelectPath("pipeline")) GramWarning("no ray tracer for the scene on this device: it has no ray tracing pipeline");
 
         GramImGuiOnly(scene.RegisterPanels(m_Editor));
 

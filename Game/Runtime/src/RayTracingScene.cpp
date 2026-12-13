@@ -1110,6 +1110,8 @@ void RayTracingScene::UpdateParams()
         .RestirCandidates    = m_RestirCandidates,
         .RestirMaxHistory    = m_RestirMaxHistory,
         .RestirReset         = restirReset ? 1u : 0u,
+        .RestirSpatialCount  = m_RestirSpatialCount,
+        .RestirSpatialRadius = m_RestirSpatialRadius,
         .IndirectClamp       = m_IndirectClamp,
     };
 }
@@ -1130,10 +1132,11 @@ void RayTracingScene::AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings&
     add("max_bounces",           std::format("{} (diffuse {}, glossy {}, transmission {})", m_CameraControls.MaxBounces, m_CameraControls.DiffuseBounces, m_CameraControls.GlossyBounces, m_CameraControls.TransmissionBounces));
     add("caustics",                  m_CameraControls.Caustics ? "on" : "off");
     add("russian_roulette",      m_CameraControls.RussianRoulette ? std::format("from bounce {}", m_CameraControls.RouletteStart) : std::string("off"));
-    constexpr std::array samplings { "NEE", "RIS", "RIS + temporal" };
+    constexpr std::array samplings { "NEE", "RIS", "RIS + temporal", "RIS + temporal + spatial" };
     add("light_sampling",        m_LightSampling == LightSampling::Nee ? std::string("NEE")
                                  : std::format("{}, {} candidates{}", samplings[static_cast<uint32_t>(m_LightSampling)], m_RestirCandidates,
-                                               m_LightSampling == LightSampling::Temporal ? std::format(", history {}x", m_RestirMaxHistory) : std::string()));
+                                               (m_LightSampling >= LightSampling::Temporal ? std::format(", history {}x", m_RestirMaxHistory) : std::string())
+                                             + (m_LightSampling == LightSampling::Spatiotemporal ? std::format(", {} neighbours within {:.0f} px", m_RestirSpatialCount, m_RestirSpatialRadius) : std::string())));
     add("indirect_clamp",        m_IndirectClamp > 0.0f ? std::format("{:.1f}", m_IndirectClamp) : std::string("off"));
     if (m_MarkNonFinite) add("mark_non_finite", "on");   // magenta pixels in the capture: not an image to compare
     add("depth_of_field",        UsesPostProcessDoF() ? "post-process" : "lens");
@@ -1569,16 +1572,24 @@ void RayTracingScene::DrawRayTracerUI()
     // ReSTIR DI (Task 5.11): how the first hit picks its light; the deeper bounces keep NEE.
     if (ImGui::CollapsingHeader("Light sampling", ImGuiTreeNodeFlags_DefaultOpen))
     {
-        static constexpr const char* modes[] = { "NEE", "RIS", "RIS + temporal" };
+        static constexpr const char* modes[] = { "NEE", "RIS", "RIS + temporal", "RIS + temporal + spatial" };
         int mode = static_cast<int>(m_LightSampling);
         if (ImGui::Combo("Mode", &mode, modes, IM_ARRAYSIZE(modes))) { SetLightSampling(static_cast<LightSampling>(mode)); changed = true; }
-        ImGui::SetItemTooltip("NEE: one light picked at random, one shadow ray.\nRIS: the best of many candidates by their unshadowed light, one shadow ray.\nRIS + temporal: last frame's reservoir reused where the point was.");
+        ImGui::SetItemTooltip("NEE: one light picked at random, one shadow ray.\nRIS: the best of many candidates by their unshadowed light, one shadow ray.\nRIS + temporal: last frame's reservoir reused where the point was.\nRIS + temporal + spatial: and its neighbours' reservoirs.");
         ImGui::BeginDisabled(m_LightSampling == LightSampling::Nee);
         static constexpr uint32_t oneCandidate = 1, maxCandidates = 256, oneFrame = 1, maxHistory = 100;
         changed |= ImGui::SliderScalar("Candidates", ImGuiDataType_U32, &m_RestirCandidates, &oneCandidate, &maxCandidates, "%u", ImGuiSliderFlags_Logarithmic);
-        ImGui::BeginDisabled(m_LightSampling != LightSampling::Temporal);
+        ImGui::BeginDisabled(m_LightSampling < LightSampling::Temporal);
         changed |= ImGui::SliderScalar("History (x candidates)", ImGuiDataType_U32, &m_RestirMaxHistory, &oneFrame, &maxHistory);
         ImGui::SetItemTooltip("Last frame's reservoir weighs at most this many times this frame's candidates:\nlonger, less noise; shorter, quicker to follow a change.");
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(m_LightSampling != LightSampling::Spatiotemporal);
+        static constexpr uint32_t oneNeighbour = 1, maxNeighbours = 16;
+        static constexpr float    minRadius = 1.0f, maxRadius = 100.0f;
+        changed |= ImGui::SliderScalar("Neighbours", ImGuiDataType_U32, &m_RestirSpatialCount, &oneNeighbour, &maxNeighbours);
+        ImGui::SetItemTooltip("How many neighbours' reservoirs each pixel weighs (spatial reuse).");
+        changed |= ImGui::SliderFloat("Radius (px)", &m_RestirSpatialRadius, minRadius, maxRadius, "%.0f");
+        ImGui::SetItemTooltip("How far the neighbours are looked for.");
         ImGui::EndDisabled();
         ImGui::EndDisabled();
     }

@@ -72,10 +72,12 @@ Pass(
         // ReSTIR DI (Task 5.11, docs/interlude-5.5-restir.md): the first hit's light picked from a reservoir per pixel, made
         // from candidates (RIS), then reused from last frame's reservoir where this pixel's point was (the motion vectors).
         // The deeper bounces keep the NEE above.
-        Field(name: "light_sampling",       ty: U32),    // 0 NEE (one light, uniformly; an area light by power), 1 RIS (restir_candidates, one shadow ray), 2 RIS + temporal reuse
+        Field(name: "light_sampling",       ty: U32),    // 0 NEE (one light, uniformly; an area light by power), 1 RIS (restir_candidates, one shadow ray), 2 RIS + temporal reuse, 3 RIS + temporal + spatial reuse
         Field(name: "restir_candidates",    ty: U32),    // the candidate lights per pixel and frame (M in Bitterli et al.)
         Field(name: "restir_max_history",   ty: U32),    // last frame's reservoir counts at most this many times this frame's candidates (its M capped): how long a sample lives
         Field(name: "restir_reset",         ty: U32),    // 1: the history reservoirs hold nothing usable (the first frame, a resize, other lights, another mode)
+        Field(name: "restir_spatial_count",  ty: U32),    // spatial reuse: how many neighbours each pixel asks (5 in Bitterli et al.)
+        Field(name: "restir_spatial_radius", ty: F32),    // spatial reuse: how far they are looked for, in pixels (30)
         // Fireflies (the wine glasses): a sample's light after the first bounce capped at this luminance, its colour kept; 0 = no cap.
         Field(name: "indirect_clamp",       ty: F32),
     ],

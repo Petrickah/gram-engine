@@ -116,7 +116,7 @@ public:
     std::shared_ptr<Gram::VulkanRenderTarget>& GetOutputSpecularAlbedo() { return m_OutputSpecular; }   // Task 5.8: RR's guide
 
     // ReSTIR DI (Task 5.11): how the first hit picks its light, and the reservoirs kept from frame to frame.
-    enum class LightSampling : uint32_t { Nee, Ris, Temporal };   // the uniform's light_sampling
+    enum class LightSampling : uint32_t { Nee, Ris, Temporal, Spatiotemporal };   // the uniform's light_sampling
     void SetLightSampling(LightSampling mode) { if (m_LightSampling != mode) { m_LightSampling = mode; m_SceneChanged = true; } }
     void SetRestirCandidates(uint32_t count) { count = std::max(count, 1u); if (m_RestirCandidates != count) { m_RestirCandidates = count; m_SceneChanged = true; } }
     LightSampling GetLightSampling() const { return m_LightSampling; }
@@ -212,6 +212,8 @@ private:
     LightSampling                             m_LightSampling     = LightSampling::Nee;
     uint32_t                                  m_RestirCandidates  = 32;
     uint32_t                                  m_RestirMaxHistory  = 20;      // times the candidates: last frame's M capped at 20 M
+    uint32_t                                  m_RestirSpatialCount  = 5;     // the neighbours each pixel asks (spatial reuse)
+    float                                     m_RestirSpatialRadius = 30.0f; // in pixels, at the output's resolution
     bool                                      m_ReservoirsValid   = false;   // prev_* hold last frame's reservoirs, for these lights and this mode
     std::optional<uint64_t>                   m_ReservoirGeneration = std::nullopt;   // m_Reservoir's: a new one (a resize) empties the history
     uint32_t                                  m_ReservoirLights   = 0;       // the light count they were made with: other lights, other indices

@@ -1,0 +1,98 @@
+// ReSTIR DI (Task 5.11, docs/interlude-5.5-restir.md): a reservoir of light samples, the target it weighs candidates
+// by (TargetPdf: the unshadowed light a sample brings here), how a candidate enters it, and RIS at the first hit
+// combined with last frame's reservoir. PackNormal/UnpackNormal keep a normal in one float of a reservoir image.
+#pragma once
+
+// A unit normal in one float, for the reservoir's spare channel (ReservoirSurface.w): octahedral, 12 bits a side,
+// stored as the integer u * 4096 + v, which a float holds exactly (under 2^24). Never through asfloat: an image
+// write may flush a denormal's bits to 0. About 0.05 degrees of precision: plenty for "the same surface".
+float PackNormal(float3 n)
+{
+    n /= abs(n.x) + abs(n.y) + abs(n.z);
+    float2 o = n.xy;
+    if (n.z < 0.0f) o = (1.0f - abs(n.yx)) * float2(n.x >= 0.0f ? 1.0f : -1.0f, n.y >= 0.0f ? 1.0f : -1.0f);
+    const uint2 q = uint2(round(saturate(o * 0.5f + 0.5f) * 4095.0f));
+    return float(q.x * 4096u + q.y);
+}
+
+float3 UnpackNormal(float packed)
+{
+    const uint  i = uint(packed);
+    float2      o = float2(i / 4096u, i % 4096u) / 4095.0f * 2.0f - 1.0f;
+    float3      n = float3(o, 1.0f - abs(o.x) - abs(o.y));
+    if (n.z < 0.0f) n.xy = (1.0f - abs(n.yx)) * float2(n.x >= 0.0f ? 1.0f : -1.0f, n.y >= 0.0f ? 1.0f : -1.0f);
+    return normalize(n);
+}
+
+struct LightReservoir
+{
+    LightSample Y;     // the kept candidate
+    float       PHat;  // p̂(Y): kept along with it, so it isn't computed twice
+    float       WSum;  // the candidates' weights summed
+    float       M;     // how many candidates were seen (a float: step 4 adds histories)
+    float       W;     // the contribution weight, wSum / (M p̂(Y))
+};
+
+float TargetPdf(in HitRecord hit, in MaterialData mat, in float3 V, in LightSample lightSample, out float3 L, out float D)
+{
+    if (lightSample.InvPdf == 0.0f)
+    {
+        L = hit.Normal;
+        D = 0.0f;
+        return 0.0f;
+    }
+    
+    const float3 N = hit.Normal;
+    const float3 intensity = LightIntensity(hit, lightSample, L, D);
+    return Luminance(MaterialEval(mat, N, V, L, true) * dot(N, L) * intensity);
+}
+
+void UpdateReservoir(inout LightReservoir r, in LightSample x, float pHat, inout uint seed)
+{
+    float w = pHat * x.InvPdf;
+    r.WSum += w;
+    r.M    += 1;
+
+    if (RandomFloat(seed) * r.WSum < w)
+    {
+        r.Y    = x;
+        r.PHat = pHat;
+    }
+}
+
+bool SampleLightRis(in HitRecord hit, in MaterialData mat, in LightReservoir history, in float3 V, out Ray shadowRay, out float shadowDistance, out float3 lightOverPdf, out LightReservoir r)
+{
+    shadowRay.Origin = hit.Position;
+    lightOverPdf     = 0.0f;
+    r = (LightReservoir)0;
+    for (uint i = 0; i < Params.RestirCandidates; i++)
+    {
+        const LightSample x    = PickLight(g_Seed);
+        const float       pHat = TargetPdf(hit, mat, V, x, shadowRay.Direction, shadowDistance);
+        UpdateReservoir(r, x, pHat, g_Seed);
+    }
+
+    // r: this frame's 32 candidates. Into s, two contestants, each standing for all it saw.
+    LightReservoir s = (LightReservoir)0;
+
+    s.WSum = r.WSum;                         // r's winner: weight p̂ W M = wSum
+    s.Y    = r.Y;
+    s.PHat = r.PHat;
+
+    if (history.M > 0.0f)
+    {
+        float3 Lh; float Dh;
+        const float pHatHere = TargetPdf(hit, mat, V, history.Y, Lh, Dh);   // the old sample, judged from HERE
+        const float w        = pHatHere * history.W * history.M;
+        s.WSum += w;
+        if (RandomFloat(g_Seed) * s.WSum < w) { s.Y = history.Y; s.PHat = pHatHere; }
+    }
+
+    s.M = r.M + history.M;
+    s.W = s.PHat > 0.0f ? s.WSum / (s.M * s.PHat) : 0.0f;
+    r   = s;
+    if (r.W == 0) return false;
+    lightOverPdf = LightIntensity(hit, r.Y, shadowRay.Direction, shadowDistance) * r.W;
+    return true;
+}
+
