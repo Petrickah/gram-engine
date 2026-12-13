@@ -164,9 +164,48 @@ This is Bitterli's biased variant: it doesn't check whether last frame's sample 
   - **DLSS RR + temporal:** visible grain on the cobbles and the façades, still present with the history at 5. ReSTIR's samples are correlated from frame to frame, and RR takes that correlation for stable detail. RTXDI's permutation sampling, and the decorrelation work since, address this; to be checked in their sources.
 - ***Reservoir M*:** saturated almost everywhere (the history full). The contours and the foliage are blue: the history rejected where the previous pixel falls on another object.
 
+## The frame in stages (done 2026-12-13)
+
+Before step 5 the path tracer was split by responsibility. Stage 1 (committed separately) moved each part to its own file in `Content/shaders/raytracing/` and archived the compute ray tracer. Stage 2 splits the frame itself.
+
+**Four raygen shaders in one pipeline,** traced one after the other by `RayTracingPass::OnRecord`, with a memory barrier between each two:
+
+| Stage | File | What it does |
+|---|---|---|
+| 1 | `PrimaryRays.hlsli` | The camera ray's hit into a visibility buffer (`HitObject`, `HitInfo`: instance or sphere, primitive, barycentrics, distance), plus depth and motion |
+| 2 | `RestirInitial.hlsli` | RIS at that hit and temporal reuse, into `Reservoir` / `ReservoirSurface`. Traces no ray. Only from `light_sampling` 1 up |
+| 3 | `RestirSpatial.hlsli` | Spatial reuse, into `SpatialReservoir*`. Only with `light_sampling` 3. A stub copying the reservoirs for now: step 5, the user's |
+| 4 | `Shade.hlsli` | The paths, the guides, the visibility reuse (W = 0 when the reservoir's light is hidden) |
+
+- **The camera ray isn't stored.** `InitRandom` + `CalculateRay` make the same ray in every stage.
+- **Each raygen record is its own SBT region,** spaced at `shaderGroupBaseAlignment`. `gram`'s pass check now allows several `RayGen` entries.
+- **`Shade` traces its primary ray again rather than reading the visibility buffer.** Rebuilding the hit in the raygen (`LoadPrimaryHit`) cost 5 ms on Bistro; a coherent camera ray costs much less. The visibility buffer stays for the ReSTIR stages, where rebuilding the hit is cheap.
+
+**`RayColor` in smaller functions** (`PathTracing.hlsli`): `PathState`, `AddSky`, `AddEmission`, `DirectLight`, `ContinuePath`; the guides' part is `SurfaceGuides` in `Guides.hlsli`.
+
+**Two things found on the way:**
+- **The payload wasn't initialised.** A shadow ray with `tmax ≤ tmin` (a light nearer than 1 cm, or `LightIntensity` returning 0 with `D = 0`) is undefined in Vulkan: neither miss nor closest hit runs, and `payload.Distance` kept whatever its registers held. Whether such rays came back blocked depended on how dxc laid the code out, so splitting `RayColor` changed the image. `HitInstancesPipeline` now starts the payload as a miss and returns "not hit" for an empty interval.
+- **The guides now come after the lights.** Before `AddEmission`, `TransparentGuides`' rays lost the emission seen through Bistro's windows, even with the payload fixed. The cause wasn't found; in this order NEE matches the captures from before the split.
+
+**Measured** (Bistro exterior, DLSS RR Quality, V-Sync off, 10 s; `benchmarks/stage2-before`, `stage2c`):
+
+| Mode | RayTracing before | after | FPS before | after |
+|---|---|---|---|---|
+| NEE | 21.75 ms | 20.9 ms | 40.5 | 41.2 |
+| RIS + temporal | 26.6 ms | 21.9 ms | 33.7 | 39.7 |
+
+NEE's captures (8 spp, dragon and Bistro exterior) match the ones before stage 2 up to 16 pixels of floating-point ordering.
+
+### What's left (the user's)
+
+1. **The visibility reuse darkens the image.** On Bistro's exterior about 63% of the reservoirs come out blocked: probably emissive lights behind the windows, which shadow rays don't cross. A blocked reservoir gets W = 0 but keeps its M, and combined with the next frame's candidates that M pulls their W towards 0. As written, temporal converges to 31 at 256 spp, against about 57 for NEE. The 47.3 (8 spp) and 53.35 (256 spp) measured before were made with the undefined shadow rays, which rarely flagged a reservoir. Tried and removed: M = 0 as well when blocked gives 54.8 at 8 spp and 60.1 at 256. How to drop a blocked history is the user's choice.
+2. **`ReservoirLight` returns `found` when the light gives nothing.** When `LightIntensity` returns 0 (the light behind the surface, a spot's cone missed), it still traces a shadow ray, with `D = 0`, and the reservoir can be flagged blocked for nothing. It should return false when `lightOverPdf` is zero.
+3. **Temporal captures aren't repeatable.** The reservoirs' history isn't reset when a capture starts, so the image depends on how many frames ran before. A reset at the capture's start would make comparisons exact (Claude's plumbing, when wanted).
+4. **Guide 6** divides M by `RestirCandidates × RestirMaxHistory`; the cap is that plus the frame's own candidates, so M can go past 1 (white).
+
 ## Step 5: spatial reuse (later)
 
-The neighbours' reservoirs of this frame are written in the same dispatch, so reading them needs a second one after a barrier. Claude's plumbing: a second `traceRaysKHR` of the same pipeline with a `restir_pass` uniform, or a compute pass. The shader picks k neighbours (5 within 30 pixels), takes those on the same surface (depth and normal) and combines them as in step 4.
+The neighbours' reservoirs of this frame are written by stage 2, so stage 3 (`RestirSpatialRayGen`) can read them; its plumbing is done. The shader picks k neighbours (`restir_spatial_count`, 5 within `restir_spatial_radius`, 30 pixels), takes those on the same surface (depth and the packed normal in `ReservoirSurface.w`) and combines them as in step 4.
 
 ## Step 6: measurements
 

@@ -118,6 +118,8 @@ bool HitSphere(in SphereData s, in Ray ray, float tmin, float tmax, out HitRecor
     if (hit) rec.MaterialIndex = s.MaterialIndex;
     rec.Instance = g_NoObject;
     rec.Sphere   = g_NoObject;   // its index is the caller's: HitSpheres and HitBVH set it
+    rec.Primitive    = 0;
+    rec.Barycentrics = 0.0f;
     return hit;
 }
 
@@ -159,6 +161,23 @@ HitRecord TriangleHit(uint primitive, uint material, in Ray ray, float distance,
     rec.MaterialIndex = material;
     rec.Instance      = g_NoObject;   // the instance is the caller's: each walk sets it
     rec.Sphere        = g_NoObject;
+    rec.Primitive     = 0;            // InstanceHit sets both: the primitive here is absolute, the visibility buffer keeps its geometry's
+    rec.Barycentrics  = barycentrics;
     return rec;
 }
 
+
+// A hit on an instance's triangle, in the world: TriangleHit on its geometry's primitive (`primitive`, within the
+// geometry), the normal brought out of object space, the instance noted. What TraceRay's payload gives (RayTracing.hlsl)
+// and what the visibility buffer keeps (VisibilityBuffer.hlsli): both rebuild a hit through here, so they agree.
+HitRecord InstanceHit(uint instanceIndex, uint primitive, in Ray ray, float distance, float2 barycentrics, bool frontFace)
+{
+    const InstanceData instance = Instances [instanceIndex];
+    const GeometryData geometry = Geometries[instance.Geometry];
+
+    HitRecord hit    = TriangleHit(geometry.FirstPrimitive + primitive, instance.Material, ray, distance, barycentrics, frontFace);
+    hit.Normal       = normalize(mul(hit.Normal, (float3x3)instance.WorldToObject));
+    hit.Instance     = instanceIndex;   // Task 5.6: which instance, for where its point was last frame
+    hit.Primitive    = primitive;
+    return hit;
+}

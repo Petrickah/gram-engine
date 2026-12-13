@@ -2,8 +2,10 @@
 #include "PathTracing.hlsli"
 #include "Spheres.hlsli"
 
-// The ray tracing pipeline's shaders (Task 5.5 step 6): raygen with RayColor's loop, a miss for the sky,
-// a closest hit filling the payload, HitScene through TraceRay.
+// The ray tracing pipeline's library (Task 5.5 step 6; split in stages in Task 5.11). This file holds what is the
+// pipeline's own: the payload, HitScene through TraceRay, and the miss, closest hit and any hit shaders every ray
+// uses. The frame's four stages, each a raygen shader, are in the files included at the end, in the order
+// RayTracingPass traces them (RayTracing.pass.ron).
 struct Payload
 {
     float  Distance;
@@ -15,8 +17,12 @@ struct Payload
 
 bool HitInstancesPipeline(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord hitRecord)
 {
-    bool hitAnything = false;
     hitRecord = (HitRecord)0;
+
+    // An empty interval (a shadow ray to a light nearer than tmin) is no ray: TraceRay with TMax < TMin is undefined,
+    // neither miss nor hit may run, and the payload kept whatever its registers held. That made shadow rays blocked
+    // at random, varying with how dxc laid the code out (Task 5.11, when RayColor was split into functions).
+    if (tmax <= tmin) return false;
 
     RayDesc rayDesc;
     rayDesc.Origin    = ray.Origin;
@@ -24,43 +30,27 @@ bool HitInstancesPipeline(in Ray ray, float tmin, float tmax, bool anyHit, out H
     rayDesc.TMin      = tmin;
     rayDesc.TMax      = tmax;
 
-    Payload payload;
+    Payload payload  = (Payload)0;
+    payload.Distance = -1.0f;   // a miss unless a shader says otherwise
     const uint flags = anyHit ? RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH : RAY_FLAG_NONE;
     // A shadow ray leaves out the lamps' glowing parts (mask 0x02, RayTracingScene's g_LampMask): their PointLight sits inside.
     uint mask = 0xFF;
     if (anyHit) mask = 0x01;
     TraceRay(Scene, flags, mask, 0, 0, 0, rayDesc, payload);
 
-    if (payload.Distance > 0)
-    {
-        const InstanceData instance  = Instances [payload .Instance];
-        const GeometryData geometry  = Geometries[instance.Geometry];
-        const uint   hitMaterial     = instance.Material;
-        const uint   hitPrimitive    = geometry.FirstPrimitive + payload.Primitive;
-        const float  hitDistance     = payload.Distance;
-        const bool   hitFront        = payload.FrontFace;
-        const float2 hitBarycentrics = payload.Barycentrics;
+    if (payload.Distance <= 0) return false;
 
-        hitRecord = TriangleHit(hitPrimitive, hitMaterial, ray, hitDistance, hitBarycentrics, hitFront);
-        hitRecord.Normal = normalize(mul(hitRecord.Normal, (float3x3)instance.WorldToObject));
-        hitRecord.Instance = payload.Instance;   // Task 5.6: which instance, for where its point was last frame
-        hitAnything = true;
-    }
-
-    return hitAnything;
+    hitRecord = InstanceHit(payload.Instance, payload.Primitive, ray, payload.Distance, payload.Barycentrics, payload.FrontFace != 0);
+    return true;
 }
 
 // Everything a ray can hit, closest first: the triangles, then the spheres only closer than the triangle found.
 // anyHit (a shadow ray, which only asks whether anything is in the way): the first hit found, no closer one sought.
-// RayColor's rays, its shadow rays and PrimaryHit's pinhole ray (the depth output, the heat map) go through it.
 //
-// On a GPU every call is inlined, each a copy of both trees' walks, and the registers the hungriest part of the
-// kernel needs are reserved for every thread, whatever runs: fewer threads fit on a core, and a ray tracer, always
-// waiting on memory, has fewer to switch to while it waits. The kernel had seven copies (two RayColor calls, each
-// with two shadow rays) and ran at 120 ms at 1920x1080; with RayColor called once and one shadow ray per diffuse
-// hit, 63 ms (3.4j). Measured, not guessed: a single-walk state machine and one walk for both trees were both
-// slower (the compiler's choices aren't predictable from the source), and keeping the first hit alive through the
-// path cost more than PrimaryHit's own ray.
+// On a GPU every call is inlined, each a copy of both walks, and the registers the hungriest part of a shader needs
+// are reserved for every thread, whatever runs: fewer threads fit on a core, and a ray tracer, always waiting on
+// memory, has fewer to switch to while it waits. So each stage calls it from as few places as it can: RayColor's one
+// loop (its rays and its shadow rays), PrimaryRays' camera rays (docs/wave-3-kernel-performance.md).
 bool HitScene(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord hitRecord)
 {
     bool hit = HitInstancesPipeline(ray, tmin, tmax, anyHit, hitRecord);
@@ -75,155 +65,6 @@ bool HitScene(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord hit
     }
 
     return hit;
-}
-
-float2 PrevCameraProjection(float3 d, uint2 size, out bool valid)
-{
-    float2 ndc = 0.0f;
-    float  z = dot(d, Params.PrevForward);
-    ndc.x = dot(d, Params.PrevRight) / (z * Params.Aspect * Params.TanHalfFovY);
-    ndc.y = dot(d, Params.PrevUp) / (z * Params.TanHalfFovY);
-    ndc.y = -1.0f * ndc.y;
-    valid = z > 0;
-    return (ndc * 0.5f + 0.5f) * float2(size);
-}
-
-[shader("raygeneration")]
-void RayGen()
-{
-    const uint2 size  = DispatchRaysDimensions().xy;
-    const uint2 pixel = DispatchRaysIndex().xy;
-
-    g_Seed = InitRandom(pixel, size.x, Params.FrameIndex);
-
-    float  depth         = 1e6f;
-    float  roughness     = 0.0f;
-    float3 color         = 0.0f;
-    float3 albedo        = 0.0f;
-    float3 normal        = 0.0f;
-    float3 specular      = 0.0f;
-    float2 motion        = 0.0f;
-    float  expectedDepth = 0.0f;
-    float2 prevPixel     = float2(pixel);
-    bool   valid         = false;
-    bool   primaryHits   = false;
-
-    Ray            primary    = (Ray)0;
-    HitRecord      primaryHit = (HitRecord)0;
-    LightReservoir reservoir  = (LightReservoir)0;
-    LightReservoir history    = (LightReservoir)0;
-    if (PrimaryHit(Params, pixel, size, primary, primaryHit))
-    {
-        float3 prevPos = 0.0f;
-        if (primaryHit.Sphere != g_NoObject)
-        {
-            const SphereData sphere = Spheres[primaryHit.Sphere];
-            prevPos = primaryHit.Position - sphere.Position + sphere.PrevPosition;
-        }
-        else
-        {
-            const InstanceData inst  = Instances[primaryHit.Instance];
-            const float3       local = mul(inst.WorldToObject, float4(primaryHit.Position, 1.0f)).xyz;
-            prevPos = mul(inst.PrevObjectToWorld, float4(local, 1.0f)).xyz;
-        }
-
-        float2 offset;
-        if (Params.FixedJitter != 0) offset = Params.Jitter + 0.5f;
-        else                         offset = 0.5f;
-
-        motion        = float2(pixel + offset) - PrevCameraProjection(prevPos - Params.PrevPosition, size, valid);
-        prevPixel     = float2(pixel + offset) - motion;      // where this point was, in last frame's pixels
-        expectedDepth = dot(prevPos - Params.PrevPosition, Params.PrevForward);
-        depth         = primaryHit.Distance * dot(primary.Direction, Params.Forward);   // along the camera's axis; 1e6 = sky
-        primaryHits   = true;
-    }
-    else
-    {
-        float2 offset;
-        if (Params.FixedJitter != 0) offset = Params.Jitter + 0.5f;
-        else                         offset = 0.5f;
-
-        motion = float2(pixel + offset) - PrevCameraProjection(primary.Direction, size, valid);
-    }
-
-    const bool prevPixelInImage  = all(prevPixel >= 0.0f) && all(prevPixel < float2(size));
-    const bool useTemporalRestir = Params.LightSampling == 2 && Params.RestirReset == 0;
-    if (valid && useTemporalRestir && prevPixelInImage)
-    {
-        const float prevDepth = PrevReservoirSurface[prevPixel].z;
-        const bool  sameDepth = abs(prevDepth - expectedDepth) < 0.05 * expectedDepth;
-
-        if (sameDepth)
-        {
-            history.Y.Light  = uint(PrevReservoir[prevPixel].x);
-            history.Y.Point  = PrevReservoir[prevPixel].yzw;
-            history.Y.InvPdf = 1.0f;
-            history.W        = PrevReservoirSurface[prevPixel].x;
-            history.M        = min(PrevReservoirSurface[prevPixel].y, Params.RestirMaxHistory * Params.RestirCandidates);
-        }
-    }
-
-    // The paths: for the image. RayColor's one call: one copy of it.
-    for (uint sampleCount = 0; sampleCount < Params.Samples; sampleCount++)
-    {
-        float3 firstAlbedo;
-        float3 firstNormal;
-        float3 firstSpecular;
-        float  firstRoughness;
-
-        Ray ray = CalculateRay(Params, pixel, size);
-        LightReservoir firstReservoir = (LightReservoir)0;
-        color     += RayColor(ray, history, firstAlbedo, firstNormal, firstSpecular, firstRoughness, firstReservoir) * Params.SampleScale;
-        albedo    += firstAlbedo    * Params.SampleScale;
-        normal    += firstNormal    * Params.SampleScale;
-        specular  += firstSpecular  * Params.SampleScale;
-        roughness += firstRoughness * Params.SampleScale;
-        if (sampleCount == 0) reservoir = firstReservoir;
-    }
-
-    if (Params.AccumulatedFrames > 0 && Params.Guides == 0)
-    {
-        const float weight = 1.0f / float(Params.AccumulatedFrames + 1);
-        albedo   = lerp(        Albedo[pixel].rgb, albedo,   weight);
-        normal   = lerp(        Normal[pixel].rgb, normal,   weight);
-        specular = lerp(SpecularAlbedo[pixel].rgb, specular, weight);
-    }
-
-    if (Params.Guides != 0 && dot(normal, normal) > 0.0f) normal = normalize(normal);
-
-    Depth [pixel]         = depth;
-    Albedo[pixel]         = float4(albedo,   1.0f);
-    Normal[pixel]         = float4(normal,   Params.Guides != 0 ? roughness : 1.0f); // RR: roughness in alpha (ePacked)
-    Motion[pixel]         = float4(motion,   0.0f, valid ? 1.0f : 0.0f);
-    SpecularAlbedo[pixel] = float4(specular, 1.0f);
-
-    if (Params.LightSampling >= 1)
-    {
-        Reservoir[pixel]        = float4(float(reservoir.Y.Light), reservoir.Y.Point);
-        ReservoirSurface[pixel] = float4(reservoir.W, reservoir.M, depth, 0);
-    }
-
-    // The Ray Tracer panel's Mark non-finite samples (Task 5.1b): a NaN or infinite sample in magenta, kept until the
-    // accumulation restarts. Alpha 0.5 marks it, for this shader next frame and for Accumulate, which takes it whole
-    // instead of averaging it away (and otherwise drops a non-finite sample).
-    if (Params.MarkNonFinite != 0)
-    {
-        const bool marked = Params.AccumulatedFrames > 0 && Result[pixel].a == 0.5f;
-        if (marked || !all(isfinite(color)))
-        {
-            Result[pixel] = float4(1.0f, 0.0f, 1.0f, 0.5f);
-            return;
-        }
-    }
-
-         if (Params.ShowGuide == 1) { Result[pixel] = float4(albedo, 1.0f);               return; }
-    else if (Params.ShowGuide == 2) { Result[pixel] = float4(specular, 1.0f);             return; }
-    else if (Params.ShowGuide == 3) { Result[pixel] = float4(normal * 0.5f + 0.5f, 1.0f); return; }
-    else if (Params.ShowGuide == 4) { Result[pixel] = float4(roughness.xxx, 1.0f);        return; }
-    else if (Params.LightSampling >= 1) {
-         if (Params.ShowGuide == 5) { Result[pixel] = reservoir.M > 0 ? float4(frac(float3(0.13, 0.57, 0.91) * float(reservoir.Y.Light + 1) + 0.1), 1.0f) : 0.0f; return; }
-    else if (Params.ShowGuide == 6) { Result[pixel] = float4(HeatRamp(reservoir.M / float(Params.RestirCandidates * Params.RestirMaxHistory)), 1.0f);             return; } }
-    Result[pixel] = float4(color, 1.0f);
 }
 
 [shader("miss")]
@@ -261,3 +102,10 @@ void AnyHit(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr
         if (mask < 0.5f) IgnoreHit();
     }
 }
+
+// The frame's stages (Task 5.11), after HitScene: each file one raygen shader.
+#include "VisibilityBuffer.hlsli"
+#include "PrimaryRays.hlsli"
+#include "RestirInitial.hlsli"
+#include "RestirSpatial.hlsli"
+#include "Shade.hlsli"

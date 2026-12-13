@@ -1,5 +1,6 @@
-// The camera: a camera ray through a pixel (CalculateRay: jittered, through the thin lens) and the pinhole ray through
-// its centre (PrimaryHit: the depth output, the motion vectors, past see-through surfaces).
+// The camera: a camera ray through a pixel (CalculateRay: jittered, through the thin lens), the pinhole ray through
+// its centre (PrimaryHit: the depth output, the motion vectors, past see-through surfaces) and where last frame's
+// camera saw a point (PrevCameraProjection).
 #pragma once
 
 Ray CalculateRay(in PassParams cam, uint2 pixel, uint2 size)
@@ -50,4 +51,17 @@ bool PrimaryHit(in PassParams cam, uint2 pixel, uint2 size, out Ray ray, out Hit
     }
     
     return true;
+}
+
+// Where last frame's camera saw direction `d` (from its own position, Params.Prev*), in pixels of an image of `size`:
+// the motion vectors' other end (Task 5.6). valid: the point was in front of it.
+float2 PrevCameraProjection(float3 d, uint2 size, out bool valid)
+{
+    float2 ndc = 0.0f;
+    float  z = dot(d, Params.PrevForward);
+    ndc.x = dot(d, Params.PrevRight) / (z * Params.Aspect * Params.TanHalfFovY);
+    ndc.y = dot(d, Params.PrevUp) / (z * Params.TanHalfFovY);
+    ndc.y = -1.0f * ndc.y;
+    valid = z > 0;
+    return (ndc * 0.5f + 0.5f) * float2(size);
 }

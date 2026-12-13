@@ -209,6 +209,10 @@ private:
     std::shared_ptr<Gram::VulkanRenderTarget> m_ReservoirSurface;
     std::shared_ptr<Gram::VulkanRenderTarget> m_PrevReservoir;
     std::shared_ptr<Gram::VulkanRenderTarget> m_PrevReservoirSurface;
+    std::shared_ptr<Gram::VulkanRenderTarget> m_SpatialReservoir;          // spatial reuse's output (step 5), the history then
+    std::shared_ptr<Gram::VulkanRenderTarget> m_SpatialReservoirSurface;
+    std::shared_ptr<Gram::VulkanRenderTarget> m_HitObject;                 // the visibility buffer: what the camera's ray hit
+    std::shared_ptr<Gram::VulkanRenderTarget> m_HitInfo;
     LightSampling                             m_LightSampling     = LightSampling::Nee;
     uint32_t                                  m_RestirCandidates  = 32;
     uint32_t                                  m_RestirMaxHistory  = 20;      // times the candidates: last frame's M capped at 20 M
@@ -373,6 +377,10 @@ void RayTracingScene::Bind(Pass& pass, Gram::VulkanDevice& device, Bound& bound)
         pass.SetImage(Params::ReservoirSurfaceBinding,      m_ReservoirSurface);
         pass.SetImage(Params::PrevReservoirBinding,         m_PrevReservoir);
         pass.SetImage(Params::PrevReservoirSurfaceBinding,  m_PrevReservoirSurface);
+        pass.SetImage(Params::SpatialReservoirBinding,        m_SpatialReservoir);
+        pass.SetImage(Params::SpatialReservoirSurfaceBinding, m_SpatialReservoirSurface);
+        pass.SetImage(Params::HitObjectBinding,               m_HitObject);
+        pass.SetImage(Params::HitInfoBinding,                 m_HitInfo);
         
         // Set 2: the base writes the textures' descriptor in its Record, again whenever a target is recreated.
         pass.SetTextures(device, *m_TextureSampler, m_Textures);

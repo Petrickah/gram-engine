@@ -152,9 +152,14 @@ RayTracingScene::RayTracingScene(const SkySetup& sky, Gram::VulkanDevice& device
     m_OutputSpecular = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR16G16B16A16Sfloat, vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc) : nullptr;
     // ReSTIR DI's reservoirs (Task 5.11): written by the shader, copied into last frame's after it (CopyReservoirs).
     constexpr vk::ImageUsageFlags reservoirUsage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst;
-    for (std::shared_ptr<Gram::VulkanRenderTarget>* reservoir : { &m_Reservoir, &m_ReservoirSurface, &m_PrevReservoir, &m_PrevReservoirSurface })
+    for (std::shared_ptr<Gram::VulkanRenderTarget>* reservoir : { &m_Reservoir, &m_ReservoirSurface, &m_PrevReservoir, &m_PrevReservoirSurface,
+                                                                  &m_SpatialReservoir, &m_SpatialReservoirSurface })
         *reservoir = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32G32B32A32Sfloat, reservoirUsage) : nullptr;
-    GramCheckVoid(m_OutputColor && m_OutputAlbedo && m_OutputNormal && m_OutputDepth && m_OutputMotion && m_OutputSpecular && m_Reservoir && m_ReservoirSurface && m_PrevReservoir && m_PrevReservoirSurface, "the output images were not created; no render target recieved");
+    // The visibility buffer (Task 5.11): written by the first stage, read by the others; nothing else sees it.
+    for (std::shared_ptr<Gram::VulkanRenderTarget>* visibility : { &m_HitObject, &m_HitInfo })
+        *visibility = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32G32B32A32Sfloat, vk::ImageUsageFlagBits::eStorage) : nullptr;
+    GramCheckVoid(m_OutputColor && m_OutputAlbedo && m_OutputNormal && m_OutputDepth && m_OutputMotion && m_OutputSpecular && m_Reservoir && m_ReservoirSurface && m_PrevReservoir && m_PrevReservoirSurface
+               && m_SpatialReservoir && m_SpatialReservoirSurface && m_HitObject && m_HitInfo, "the output images were not created; no render target recieved");
 
     // The per-frame buffers, host-visible: Upload writes this frame's copy.
     m_SphereBuffers   = Gram::VulkanBuffer::Create<Gram::StorageBuffer<SphereData>>  (device, m_SphereCount);
@@ -447,7 +452,8 @@ bool RayTracingScene::Record(vk::CommandBuffer, Gram::VulkanPass::Context ctx)
     const std::optional<vk::Extent2D> forced = m_RenderExtent ? m_RenderExtent(target) : std::nullopt;
     m_RenderExtentForced = forced.has_value();
     for (const std::shared_ptr<Gram::VulkanRenderTarget>& output : { m_OutputColor, m_OutputAlbedo, m_OutputNormal, m_OutputDepth, m_OutputMotion, m_OutputSpecular,
-                                                                      m_Reservoir, m_ReservoirSurface, m_PrevReservoir, m_PrevReservoirSurface })
+                                                                      m_Reservoir, m_ReservoirSurface, m_PrevReservoir, m_PrevReservoirSurface,
+                                                                      m_SpatialReservoir, m_SpatialReservoirSurface, m_HitObject, m_HitInfo })
     {
         if (forced) output->RequestExtent(*forced);
         else        output->RequestExtent(target, m_Quality.RenderScale);
@@ -481,8 +487,10 @@ static void CopyImage(vk::CommandBuffer cmd, Gram::VulkanRenderTarget& source, G
 void RayTracingScene::CopyReservoirs(vk::CommandBuffer cmd)
 {
     if (m_LightSampling == LightSampling::Nee) return;
-    CopyImage(cmd, *m_Reservoir,        *m_PrevReservoir);
-    CopyImage(cmd, *m_ReservoirSurface, *m_PrevReservoirSurface);
+    // The reservoirs the shading used: after spatial reuse its output, else the pixel's own (Task 5.11 step 5).
+    const bool spatial = m_LightSampling == LightSampling::Spatiotemporal;
+    CopyImage(cmd, spatial ? *m_SpatialReservoir        : *m_Reservoir,        *m_PrevReservoir);
+    CopyImage(cmd, spatial ? *m_SpatialReservoirSurface : *m_ReservoirSurface, *m_PrevReservoirSurface);
     m_ReservoirsValid = true;
 }
 

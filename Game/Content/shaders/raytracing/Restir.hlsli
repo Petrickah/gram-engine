@@ -60,15 +60,17 @@ void UpdateReservoir(inout LightReservoir r, in LightSample x, float pHat, inout
     }
 }
 
-bool SampleLightRis(in HitRecord hit, in MaterialData mat, in LightReservoir history, in float3 V, out Ray shadowRay, out float shadowDistance, out float3 lightOverPdf, out LightReservoir r)
+// RIS at the first hit (RestirInitial.hlsli): Params.RestirCandidates lights weighed by TargetPdf, one kept, then
+// combined with last frame's reservoir (`history`, M = 0 when there is none). No ray: the shading's shadow ray decides
+// whether the kept light is seen (ReservoirLight).
+LightReservoir ResampleLights(in HitRecord hit, in MaterialData mat, in float3 V, in LightReservoir history)
 {
-    shadowRay.Origin = hit.Position;
-    lightOverPdf     = 0.0f;
-    r = (LightReservoir)0;
+    float3 L; float D;   // TargetPdf's direction and distance: only the shading needs them, for the light it keeps
+    LightReservoir r = (LightReservoir)0;
     for (uint i = 0; i < Params.RestirCandidates; i++)
     {
         const LightSample x    = PickLight(g_Seed);
-        const float       pHat = TargetPdf(hit, mat, V, x, shadowRay.Direction, shadowDistance);
+        const float       pHat = TargetPdf(hit, mat, V, x, L, D);
         UpdateReservoir(r, x, pHat, g_Seed);
     }
 
@@ -90,9 +92,42 @@ bool SampleLightRis(in HitRecord hit, in MaterialData mat, in LightReservoir his
 
     s.M = r.M + history.M;
     s.W = s.PHat > 0.0f ? s.WSum / (s.M * s.PHat) : 0.0f;
-    r   = s;
+    return s;
+}
+
+// The shading's light at the first hit (Shade.hlsli, through RayColor): the reservoir's kept sample as a shadow ray
+// to trace, and what it brings times its contribution weight W, the way SampleLight's light comes over its pdf.
+bool ReservoirLight(in HitRecord hit, in LightReservoir r, out Ray shadowRay, out float shadowDistance, out float3 lightOverPdf)
+{
+    shadowRay.Origin    = hit.Position;
+    shadowRay.Direction = hit.Normal;
+    shadowDistance      = 0.0f;
+    lightOverPdf        = 0.0f;
     if (r.W == 0) return false;
     lightOverPdf = LightIntensity(hit, r.Y, shadowRay.Direction, shadowDistance) * r.W;
     return true;
 }
 
+// A reservoir in two images (Reservoir/ReservoirSurface, their Prev* and Spatial* pairs): the kept sample, the light's
+// index as a float value (never its bits through asfloat: a denormal, flushed to 0 on the write) and its point (a
+// sun's direction); then W, M, the depth of the pixel it was made for and its packed normal (the neighbours' checks).
+// InvPdf isn't kept: W stands for it once a sample is in a reservoir; 1 marks the sample as real (TargetPdf's 0 is none).
+LightReservoir LoadReservoir(RWTexture2D<float4> samples, RWTexture2D<float4> surfaces, uint2 pixel)
+{
+    const float4 sample  = samples [pixel];
+    const float4 surface = surfaces[pixel];
+
+    LightReservoir r = (LightReservoir)0;
+    r.Y.Light  = uint(sample.x);
+    r.Y.Point  = sample.yzw;
+    r.Y.InvPdf = 1.0f;
+    r.W        = surface.x;
+    r.M        = surface.y;
+    return r;
+}
+
+void StoreReservoir(RWTexture2D<float4> samples, RWTexture2D<float4> surfaces, uint2 pixel, in LightReservoir r, float depth, float3 normal)
+{
+    samples [pixel] = float4(float(r.Y.Light), r.Y.Point);
+    surfaces[pixel] = float4(r.W, r.M, depth, PackNormal(normal));
+}

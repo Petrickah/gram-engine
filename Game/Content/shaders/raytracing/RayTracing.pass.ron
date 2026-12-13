@@ -1,13 +1,19 @@
-// The scene's ray tracer (Task 5.5): a ray tracing pipeline's raygen, miss and closest hit shaders (RayTracing.hlsl,
-// the path tracer itself in PathTracing.hlsli). Its resources are the scene's, owned by RayTracingScene and bound by
-// every pass that draws it: the compute kernel (RayTracer.pass.ron, optional) shares them, at the same bindings and
-// names. Its entry points, in the order the shader stages are made (VulkanShader::RayTracing): what the shader
-// groups name.
+// The scene's ray tracer (Task 5.5): a ray tracing pipeline's library (RayTracing.hlsl), its resources the scene's,
+// owned by RayTracingScene. Since Task 5.11 the frame is four stages, each a raygen shader in a file of its own,
+// traced one after another by RayTracingPass with a barrier between them (in this order: RayTracingPass counts on it):
+//   PrimaryRayGen       (PrimaryRays.hlsli)    the camera's rays: the visibility buffer, the depth, the motion
+//   RestirInitialRayGen (RestirInitial.hlsli)  ReSTIR DI's candidates and last frame's reservoir (no rays); not under NEE
+//   RestirSpatialRayGen (RestirSpatial.hlsli)  the neighbours' reservoirs (no rays); only with spatial reuse
+//   ShadeRayGen         (Shade.hlsli)          the paths from the visibility buffer, the image and the guides
+// Then the hit groups every TraceRay uses. Entry points in the order the shader stages are made (VulkanShader::RayTracing).
 Pass(
     name: "RayTracing",
     stage: RayTracing,
     entries: [
-        RayGen("RayGen"),
+        RayGen("PrimaryRayGen"),
+        RayGen("RestirInitialRayGen"),
+        RayGen("RestirSpatialRayGen"),
+        RayGen("ShadeRayGen"),
         Miss("Miss"),
         ClosestHit("ClosestHit"),
         AnyHit("AnyHit"),
@@ -187,5 +193,12 @@ Pass(
         Storage(name: "reservoir_surface",      format: Rgba32f),
         Storage(name: "prev_reservoir",         format: Rgba32f),
         Storage(name: "prev_reservoir_surface", format: Rgba32f),
+        // The visibility buffer (Task 5.11): what the camera's ray of this frame hit, written by PrimaryRayGen, so every later
+        // stage rebuilds the same HitRecord (LoadPrimaryHit, VisibilityBuffer.hlsli) without tracing it again.
+        Storage(name: "hit_object", format: Rgba32f),    // x: 0 the sky, else +-(index + 1), the sign the side (an instance; a sphere when y < 0), y: the primitive in its geometry (-1: a sphere), zw: barycentrics
+        Storage(name: "hit_info",   format: Rgba32f),    // x: the distance along the camera ray, y: the depth last frame's camera saw this point at (the history's check), zw: spare
+        // Spatial reuse's reservoirs (step 5): RestirSpatialRayGen's output, the shading's input and the next frame's history then.
+        Storage(name: "spatial_reservoir",         format: Rgba32f),
+        Storage(name: "spatial_reservoir_surface", format: Rgba32f),
     ],
 )

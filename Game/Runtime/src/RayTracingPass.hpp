@@ -41,7 +41,9 @@ private:
     Gram::VulkanBuffer     m_ShaderBindingTable;
     Gram::VulkanShader     m_Shader;   // RayTracing.raytracing.spv: one module, a stage per entry, in Entries' order
 
-    vk::StridedDeviceAddressRegionKHR m_RayGenRegion   = {};
+    // One region per RayGen entry, in Entries' order (RayTracing.pass.ron): the frame's stages (Task 5.11).
+    enum Stage : uint32_t { PrimaryRays, RestirInitial, RestirSpatial, Shade, StageCount };
+    std::vector<vk::StridedDeviceAddressRegionKHR> m_RayGenRegions;
     vk::StridedDeviceAddressRegionKHR m_MissRegion     = {};
     vk::StridedDeviceAddressRegionKHR m_HitRegion      = {};
     vk::StridedDeviceAddressRegionKHR m_CallableRegion = {};

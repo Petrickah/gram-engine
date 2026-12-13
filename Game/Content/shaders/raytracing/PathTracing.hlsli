@@ -30,200 +30,224 @@ float3 ClampIndirect(float3 total, float3 direct, bool pastFirst)
     }
 }
 
-// One path's light: its rays (the HitScene at the top of the loop) and, at each diffuse hit, one shadow ray to one
-// light (SampleLight). Called once in the kernel (see HitScene for why it matters).
-float3 RayColor(in Ray ray, in LightReservoir history, out float3 firstAlbedo, out float3 firstNormal, out float3 firstSpecular, out float firstRoughness, out LightReservoir firstReservoir)
+// One path's state between its bounces.
+struct PathState
 {
-    float3 radiance     = 0.0f;
-    float3 direct       = 0.0f;
-    float3 attenuation  = 1.0f;
-    bool   pastFirst    = false;
-    float  lastPdf      = 0.0f;    // the density the ray was sampled with, for MIS; 0: nothing else could have found it (the camera, glass)
-    bool   lastDiffuse  = false;   // the ray left a diffuse hit
-    bool   anyDiffuse   = false;   // the path went through a diffuse hit: a light reached after glass or a reflection from here on is a caustic
-    uint3  bounces      = 0;       // per lobe (diffuse, glossy, transmission), against Params' limits; MaxBounces caps them all
-    bool   auxDone      = false;   // the denoiser's albedo and normal are set: the first surface past smooth glass
-    bool   skipLights   = false;
-    bool   usedRis      = false;
+    float3 Radiance;      // the light gathered so far
+    float3 Direct;        // Radiance at the first scatter: ClampIndirect leaves it alone
+    float3 Attenuation;   // what reaches the camera of the light found from here on
+    bool   PastFirst;     // the path left its first surface (not a pass through)
+    float  LastPdf;       // the density the ray was sampled with, for MIS; 0: nothing else could have found it (the camera, glass)
+    bool   LastDiffuse;   // the ray left a diffuse hit
+    bool   AnyDiffuse;    // the path went through a diffuse hit: a light reached after glass or a reflection from here on is a caustic
+    uint3  Bounces;       // per lobe (diffuse, glossy, transmission), against Params' limits; MaxBounces caps them all
+    bool   GuidesDone;    // the denoiser's guides are set: the first surface past smooth glass
+    bool   SkipLights;    // the last hit's light came from a reservoir, which already weighed this ray's: not counted again
+    bool   UsedRis;       // this hit's light came from the reservoir
+};
 
-    firstAlbedo    = 0.0f;         // `out`: never the caller's value; stays 0 when the camera's ray reaches the sky
-    firstNormal    = 0.0f;
-    firstSpecular  = 0.0f;
-    firstRoughness = 0.0f;
-    firstReservoir = (LightReservoir)0;
+PathState StartPath()
+{
+    PathState s;
+    s.Radiance    = 0.0f;
+    s.Direct      = 0.0f;
+    s.Attenuation = 1.0f;
+    s.PastFirst   = false;
+    s.LastPdf     = 0.0f;
+    s.LastDiffuse = false;
+    s.AnyDiffuse  = false;
+    s.Bounces     = 0;
+    s.GuidesDone  = false;
+    s.SkipLights  = false;
+    s.UsedRis     = false;
+    return s;
+}
+
+// The path's light, its indirect part capped.
+float3 PathResult(in PathState s)
+{
+    return ClampIndirect(s.Radiance, s.Direct, s.PastFirst);
+}
+
+// A ray that hit nothing: the sky, and the suns it reaches, weighted against the shadow rays that could have found them (MIS).
+void AddSky(inout PathState s, in Ray ray, bool caustic)
+{
+    float3 sky = Params.SkyStrength * Skybox.SampleLevel(SkyboxSampler, DirToSphericalUV(SkyDirection(ray.Direction)), 0).rgb;
+    if (!caustic && !s.SkipLights) sky += SunsSeenAlong(ray.Direction, s.LastPdf);
+    s.Radiance += s.Attenuation * sky;
+}
+
+// Emission. An emissive mesh's triangles are area lights the shadow rays also find: weighted against them (MIS),
+// per solid angle from here, d² / cosLight. Anything else that glows (a sphere) is only ever found this way.
+void AddEmission(inout PathState s, in Ray ray, in HitRecord hit, in MaterialData mat, bool caustic)
+{
+    if (mat.Sampled != 0)
+    {
+        if (!caustic && !s.SkipLights)
+        {
+            float weight = 1.0f;
+            if (s.LastPdf > 0.0f)
+            {
+                const float cosLight = abs(dot(hit.Normal, ray.Direction));
+                weight = PowerHeuristic(s.LastPdf, AreaPdf(mat.Emission, hit.Distance * hit.Distance, cosLight));
+            }
+
+            s.Radiance += s.Attenuation * mat.Emission * weight;
+        }
+    }
+    else if (!s.AnyDiffuse || mat.Lamp == 0)
+    {
+        s.Radiance += s.Attenuation * mat.Emission;
+    }
+}
+
+// Next event estimation, at a hit with something opaque: one light (the reservoir's when given, else SampleLight's),
+// a shadow ray to it, what the whole material (MaterialEval: every reflecting lobe in its share) sends back from it,
+// weighted against the material's own rays (MIS). A point light can't be hit by those: weight 1. Returns the light
+// reaching the camera (attenuation included); blocked: the light was behind something.
+// The state comes in, not inout: a struct passed inout across the shadow ray's TraceRay came back wrong (dark glass
+// and lamps in Bistro, a different image at each run), so what changes is returned and the caller adds it.
+float3 DirectLight(in PathState s, in Ray ray, in HitRecord hit, in MaterialData mat, bool useReservoir,
+                   in LightReservoir reservoir, out bool blocked)
+{
+    const float3 N = hit.Normal;
+    const float3 V = -1.0f * ray.Direction;
+
+    blocked = false;
+
+    Ray    shadowRay;
+    float  shadowDistance;
+    float3 lightOverPdf;
+    float  lightPdf;
+    bool   found;
+
+    if (useReservoir)
+    {
+        found    = ReservoirLight(hit, reservoir, shadowRay, shadowDistance, lightOverPdf);   // wL = 1
+        lightPdf = 0;
+    }
+    else
+    {
+        found = SampleLight(hit, shadowRay, shadowDistance, lightOverPdf, lightPdf);
+    }
+
+    if (!found) return 0.0f;
+
+    const float3 L          = shadowRay.Direction;
+    const float  cosSurface = dot(N, L);
+    float wL = 1.0f;
+    if (lightPdf > 0.0f) wL = PowerHeuristic(lightPdf, MaterialPdf(mat, N, V, L));
+    const bool   includeGlossy = !(s.AnyDiffuse && Params.Caustics == 0);   // light off the metal, after a diffuse hit: a caustic
+    const float3 contribution  = MaterialEval(mat, N, V, L, includeGlossy) * cosSurface * lightOverPdf * wL;
+
+    HitRecord blocker;
+    blocked = HitScene(shadowRay, 0.01f, shadowDistance, true, blocker);
+    if (blocked) return 0.0f;
+    return s.Attenuation * contribution;
+}
+
+// The ray on from this hit: Scatter's direction, the lobe's bounce limit, then Russian roulette. False: the path ends.
+bool ContinuePath(inout PathState s, inout Ray ray, in HitRecord hit, in MaterialData mat, uint bounce)
+{
+    const float3 N           = hit.Normal;
+    const float3 V           = -1.0f * ray.Direction;
+    const bool   smoothGlass = mat.Transmission > 0.0f && mat.Roughness < 0.1f;
+
+    uint   lobe;
+    bool   opaquePart;
+    bool   passThrough;
+    float3 materialAttenuation;
+    if (!Scatter(mat, ray, hit, materialAttenuation, lobe, opaquePart, passThrough)) return false;
+
+    if (!s.GuidesDone && !smoothGlass && !passThrough) s.GuidesDone = true;
+    if (!s.PastFirst  && !passThrough) { s.Direct = s.Radiance; s.PastFirst = true; }
+
+    const bool diffuse = lobe == g_LobeDiffuse;
+
+    // The density of the direction Scatter chose, as the shadow rays see the material (MaterialPdf), for the light
+    // this ray may find next; 0 when it came from glass or a pass through, which the shadow rays don't cover.
+    s.LastPdf = 0.0f;
+    if (opaquePart) s.LastPdf = MaterialPdf(mat, N, V, ray.Direction);
+
+    // The lights were asked at this hit whatever happens next; what's limited is the ray going on from it.
+    // Glass needs many (in and out of each surface, more inside a thick cone), a diffuse path few (each one darker).
+    // Not s.Bounces[lobe]++: a vector indexed by a variable inside an inout struct (dxc, SPIR-V).
+    if      (lobe == g_LobeDiffuse) s.Bounces.x++;
+    else if (lobe == g_LobeGlossy)  s.Bounces.y++;
+    else                            s.Bounces.z++;
+    if (lobe == g_LobeDiffuse      && s.Bounces.x > Params.DiffuseBounces)      return false;
+    if (lobe == g_LobeGlossy       && s.Bounces.y > Params.GlossyBounces)       return false;
+    if (lobe == g_LobeTransmission && s.Bounces.z > Params.TransmissionBounces) return false;
+
+    s.Attenuation *= materialAttenuation;
+
+    // Russian roulette: survival by the brightest channel, at most 0.95 so a white surface still ends its path;
+    // a surviving path's energy raised by as much, which keeps it unbiased.
+    if (Params.Roulette == 1 && bounce >= Params.RouletteStart)
+    {
+        const float survivalProb = clamp(max(s.Attenuation.r, max(s.Attenuation.g, s.Attenuation.b)), 0.05f, 0.95f);
+        if (RandomFloat(g_Seed) >= survivalProb) return false;
+        s.Attenuation /= survivalProb;
+    }
+
+    s.LastDiffuse = diffuse;
+    if (diffuse) s.AnyDiffuse = true;
+
+    s.SkipLights = s.UsedRis && opaquePart;
+    s.UsedRis    = false;
+    return true;
+}
+
+// One path's light: its rays (the HitScene at the top of the loop) and, at each opaque hit, one shadow ray to one
+// light (at the first hit the reservoir's, with ReSTIR). Called once per shader (see HitScene for why).
+// reservoirBlocked: the reservoir's light was behind something, so the caller stores it with W = 0 (not reused).
+float3 RayColor(in Ray ray, bool useReservoir, in LightReservoir reservoir,
+                out float3 firstAlbedo, out float3 firstNormal, out float3 firstSpecular, out float firstRoughness, out bool reservoirBlocked)
+{
+    PathState s = StartPath();
+
+    firstAlbedo      = 0.0f;       // `out`: never the caller's value; stays 0 when the camera's ray reaches the sky
+    firstNormal      = 0.0f;
+    firstSpecular    = 0.0f;
+    firstRoughness   = 0.0f;
+    reservoirBlocked = false;
 
     for (uint bounce = 0; bounce < Params.MaxBounces; bounce++)
     {
         // Caustics off: what reaches a light through glass or a reflection after a diffuse hit (the sun off the gold
         // onto the floor) is left out, found by BSDF rays or by shadow rays alike (Cycles has the same switch).
-        const bool caustic = anyDiffuse && !lastDiffuse && Params.Caustics == 0;
+        const bool caustic = s.AnyDiffuse && !s.LastDiffuse && Params.Caustics == 0;
 
-        HitRecord hitRecord;
-        const bool hits = HitScene(ray, 0.01f, g_Miss, false, hitRecord);
-        if (!hits)
+        HitRecord hit;
+        if (!HitScene(ray, 0.01f, g_Miss, false, hit))
         {
-            // The sky, and the suns this ray reaches, weighted against the shadow rays that could have found them (MIS).
-            float3 sky = Params.SkyStrength * Skybox.SampleLevel(SkyboxSampler, DirToSphericalUV(SkyDirection(ray.Direction)), 0).rgb;
-            if (!caustic && !skipLights) sky += SunsSeenAlong(ray.Direction, lastPdf);
-            return ClampIndirect(radiance + attenuation * sky, direct, pastFirst);
+            AddSky(s, ray, caustic);
+            return PathResult(s);
         }
 
-        const MaterialData mat = MaterialAt(hitRecord);
-        const float3 N         = hitRecord.Normal;
-        const float3 V         = -1.0f * ray.Direction;
-        const bool smoothGlass = mat.Transmission > 0.0f && mat.Roughness < 0.1f;
+        const MaterialData mat = MaterialAt(hit);
 
-        // The denoiser's guides (OIDN's advice): through smooth glass they're the surface behind it, tinted by the
-        // glass (attenuation); rough glass blurs what's behind, so it's its own surface, white. Only glass seen
-        // against the sky keeps bounce 0's values.
-        if (!auxDone)
+        AddEmission(s, ray, hit, mat, caustic);
+        if (mat.Transparency < 1.0f)   // clear glass has nothing to ask
         {
-            if (bounce == 0 && mat.Transparency > 0.0f)
+            const bool ris = bounce == 0 && useReservoir;
+            bool blocked;
+            s.Radiance += DirectLight(s, ray, hit, mat, ris, reservoir, blocked);
+            if (ris)
             {
-                TransparentGuides(ray, hitRecord, firstAlbedo, firstNormal, firstSpecular, firstRoughness);
-                auxDone = true;
-            }
-            else if (!smoothGlass)
-            {
-                firstNormal = N;
-                if (Params.Guides == 1)
-                {
-                    const float3 F0 = lerp(0.04f, mat.Albedo, mat.Metallic);
-                    firstAlbedo     = attenuation * mat.Albedo * (1.0f - mat.Metallic) * (1.0f - mat.Transmission);
-                    firstSpecular   = attenuation * lerp(EnvBRDFApprox2(F0, mat.Roughness * mat.Roughness, dot(N, V)), 1.0f, mat.Transmission);
-                    firstRoughness  = mat.Roughness;
-                }
-                else firstAlbedo = saturate(attenuation * (mat.Transmission > 0.0f ? 1.0f : mat.Albedo));   // OIDN's, as before
-            }
-            else if (bounce == 0)
-            {
-                firstNormal = N;
-                firstAlbedo = 1.0f;
-                if (Params.Guides == 1)
-                {
-                    firstAlbedo    = 0.0f;
-                    firstSpecular  = 1.0f;
-                    firstRoughness = mat.Roughness;
-                }
+                s.UsedRis = true;
+                if (blocked) reservoirBlocked = true;   // an occluded sample isn't worth reusing
             }
         }
-
-        // Emission. An emissive mesh's triangles are area lights the shadow rays also find: weighted against them (MIS),
-        // per solid angle from here, d² / cosLight. Anything else that glows (a sphere) is only ever found this way.
-        if (mat.Sampled != 0)
+        // The guides last: before AddEmission (where they were), TransparentGuides' rays lost the emission seen through
+        // Bistro's windows, and no cause was found in the source (Task 5.11 stage 2b; measured, not understood).
+        if (!s.GuidesDone)   // not &&: HLSL 2018 would call SurfaceGuides either way
         {
-            if (!caustic && !skipLights)
-            {
-                float weight = 1.0f;
-                if (lastPdf > 0.0f)
-                {
-                    const float cosLight = abs(dot(N, ray.Direction));
-                    weight = PowerHeuristic(lastPdf, AreaPdf(mat.Emission, hitRecord.Distance * hitRecord.Distance, cosLight));
-                }
-
-                radiance += attenuation * mat.Emission * weight;
-            }
+            if (SurfaceGuides(ray, hit, mat, bounce, s.Attenuation, firstAlbedo, firstNormal, firstSpecular, firstRoughness))
+                s.GuidesDone = true;
         }
-        else if (!anyDiffuse || mat.Lamp == 0)
-        {
-            radiance += attenuation * mat.Emission;
-        }
-
-        // Next event estimation, at every hit with something opaque: one light picked, a shadow ray to it, what the
-        // whole material (MaterialEval: every reflecting lobe in its share) sends back from it, weighted against the
-        // material's own rays (MIS). A point light can't be hit by those: weight 1. Clear glass has nothing to ask.
-        const float opaque = 1.0f - mat.Transparency;
-        if (opaque > 0.0f)
-        {
-            Ray    shadowRay;
-            float  shadowDistance;
-            float3 lightOverPdf;
-            float  lightPdf;
-            bool   found;
-
-            if (bounce == 0 && Params.LightSampling >= 1)
-            {
-                found    = SampleLightRis(hitRecord, mat, history, V, shadowRay, shadowDistance, lightOverPdf, firstReservoir);   // wL = 1
-                lightPdf = 0;
-                usedRis  = true;
-            }
-            else
-            {
-                found = SampleLight(hitRecord, shadowRay, shadowDistance, lightOverPdf, lightPdf);
-            }
-
-            if (found)
-            {
-                const float3 L          = shadowRay.Direction;
-                const float  cosSurface = dot(N, L);
-                float wL = 1.0f;
-                if (lightPdf > 0.0f) wL = PowerHeuristic(lightPdf, MaterialPdf(mat, N, V, L));
-                const bool   includeGlossy = !(anyDiffuse && Params.Caustics == 0);   // light off the metal, after a diffuse hit: a caustic
-                const float3 contribution  = MaterialEval(mat, N, V, L, includeGlossy) * cosSurface * lightOverPdf * wL;
-
-                HitRecord blocker;
-                const bool blocked = HitScene(shadowRay, 0.01f, shadowDistance, true, blocker);
-                if (!blocked)     radiance += attenuation * contribution;
-                else if (usedRis) firstReservoir.W = 0.0f;   // an occluded sample isn't worth reusing
-            }
-        }
-
-        uint   lobe;
-        bool   opaquePart;
-        bool   passThrough;
-        float3 materialAttenuation;
-        if (!Scatter(mat, ray, hitRecord, materialAttenuation, lobe, opaquePart, passThrough))
-        {
-            return ClampIndirect(radiance, direct, pastFirst);
-        }
-
-        if (!auxDone   && !smoothGlass && !passThrough) auxDone = true;
-        if (!pastFirst && !passThrough) { direct = radiance; pastFirst = true; }
-
-        const bool diffuse = lobe == g_LobeDiffuse;
-
-        // The density of the direction Scatter chose, as the shadow rays see the material (MaterialPdf), for the light
-        // this ray may find next; 0 when it came from glass or a pass through, which the shadow rays don't cover.
-        lastPdf = 0.0f;
-        if (opaquePart) lastPdf = MaterialPdf(mat, N, V, ray.Direction);
-
-        // The lights were asked at this hit whatever happens next; what's limited is the ray going on from it.
-        // Glass needs many (in and out of each surface, more inside a thick cone), a diffuse path few (each one darker).
-        bounces[lobe]++;
-        if (lobe == g_LobeDiffuse && bounces.x > Params.DiffuseBounces)
-            return ClampIndirect(radiance, direct, pastFirst);
-        if (lobe == g_LobeGlossy && bounces.y > Params.GlossyBounces)
-            return ClampIndirect(radiance, direct, pastFirst);
-        if (lobe == g_LobeTransmission && bounces.z > Params.TransmissionBounces)
-            return ClampIndirect(radiance, direct, pastFirst);
-
-        attenuation *= materialAttenuation;
-
-        if (Params.Roulette == 1)
-        {
-            if (bounce >= Params.RouletteStart)
-            {
-                // Base survival probability on the brightest channel or luminance
-                // Clamping at 0.95 prevents near-infinite loops on pure white surfaces
-                const float survivalProb = clamp(max(attenuation.r, max(attenuation.g, attenuation.b)), 0.05f, 0.95f);
-
-                // Generate random float in [0, 1)
-                if (RandomFloat(g_Seed) >= survivalProb)
-                {
-                    return ClampIndirect(radiance, direct, pastFirst); // Terminate path
-                }
-
-                // Boost energy of surviving path to remain unbiased
-                attenuation /= survivalProb;
-            }
-        }
-
-        lastDiffuse = diffuse;
-        if (diffuse) anyDiffuse = true;
-
-        skipLights = usedRis && opaquePart;
-        usedRis    = false;
+        if (!ContinuePath(s, ray, hit, mat, bounce)) return PathResult(s);
     }
 
-    return ClampIndirect(radiance, direct, pastFirst);
+    return PathResult(s);
 }

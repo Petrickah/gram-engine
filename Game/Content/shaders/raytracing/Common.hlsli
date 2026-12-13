@@ -20,6 +20,8 @@ struct HitRecord
     uint   MaterialIndex;
     uint   Instance;        // what was hit (Task 5.6, where it was last frame): Instances[Instance], or g_NoObject
     uint   Sphere;          // ... or Spheres[Sphere], or g_NoObject; at most one of the two is set
+    uint   Primitive;       // a triangle: which one in its geometry (the visibility buffer keeps it, Task 5.11); 0 on a sphere
+    float2 Barycentrics;    // ... and where on it
 };
 
 static uint g_Seed        = 0;

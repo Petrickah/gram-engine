@@ -22,7 +22,8 @@
 //! device without ray queries (MoltenVK). The C++ side gets `RayQueryShader`, the variant's name.
 //!
 //! A `RayTracing` pass is a ray tracing pipeline's library (`<name>.raytracing.spv`, `-T lib_6_3`): its
-//! `entries` (`RayGen("RayGen")`, `Miss(...)`, `ClosestHit(...)`...) become `Entries` on the C++ side, its
+//! `entries` (`RayGen("RayGen")`, `Miss(...)`, `ClosestHit(...)`...; one RayGen or more, each a stage the C++ pass
+//! traces on its own) become `Entries` on the C++ side, its
 //! acceleration structures are always declared. With `shares: "RayTracer"` it binds another pass's resources
 //! as they are (the same names, the same bindings), so the shading code both include reads the same thing;
 //! every pass's header also names its uniform's type `PassParams`, for that code.
@@ -475,8 +476,8 @@ pub fn generate(files: &[SchemaFile]) -> io::Result<GeneratedPasses> {
     let mut hlsl = Vec::new();
     for (file, pass) in &passes {
         match pass.stage {
-            Stage::RayTracing if pass.entries.iter().filter(|e| matches!(e, Entry::RayGen(_))).count() != 1 =>
-                return Err(invalid(&file.path, format!("{}: a ray tracing pass has exactly one RayGen entry", pass.name))),
+            Stage::RayTracing if !pass.entries.iter().any(|e| matches!(e, Entry::RayGen(_))) =>
+                return Err(invalid(&file.path, format!("{}: a ray tracing pass has at least one RayGen entry", pass.name))),
             Stage::Raster | Stage::Compute if !pass.entries.is_empty() =>
                 return Err(invalid(&file.path, format!("{}: only a RayTracing pass lists entries", pass.name))),
             _ => {}
@@ -647,9 +648,9 @@ mod tests {
     }
 
     #[test]
-    fn a_ray_tracing_pass_needs_one_raygen() {
+    fn a_ray_tracing_pass_needs_a_raygen() {
         let error = generate(&[pass_file(r#"Pass(name: "Test", stage: RayTracing, entries: [Miss("Miss")])"#)]).err().unwrap();
-        assert!(error.to_string().contains("exactly one RayGen"), "{error}");
+        assert!(error.to_string().contains("at least one RayGen"), "{error}");
     }
 
     #[test]

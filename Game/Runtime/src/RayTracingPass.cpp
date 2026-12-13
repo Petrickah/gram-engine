@@ -26,6 +26,7 @@ RayTracingPass::RayTracingPass(Gram::VulkanDevice& device, Gram::VulkanShader sh
     uint32_t handleAlign  = device.GetRayTracingProperties().ShaderGroupHandleAlignment; // Handle
     uint32_t baseAlign    = device.GetRayTracingProperties().ShaderGroupBaseAlignment;   // Base
     uint32_t handleStride = alignUp(handleSize, handleAlign);                            // Stride
+    uint32_t raygenStride = alignUp(handleStride, baseAlign);   // each raygen record its own region: its start on the base alignment
 
     std::array<uint32_t, static_cast<size_t>(Gram::PassShaderRegion::RegionCount)> counts{}, sizes{}, offsets{};
     std::vector<std::pair<Gram::PassShaderRegion, uint32_t>> placement;   // per group: region + position in it
@@ -76,7 +77,8 @@ RayTracingPass::RayTracingPass(Gram::VulkanDevice& device, Gram::VulkanShader sh
 
     for (uint32_t index = 0; index < counts.size(); index++)
     {
-        sizes  [index] = alignUp(counts[index] * handleStride, baseAlign);
+        const uint32_t stride = index == static_cast<uint32_t>(Gram::PassShaderRegion::RayGenRegion) ? raygenStride : handleStride;
+        sizes  [index] = alignUp(counts[index] * stride, baseAlign);
         offsets[index] = index > 0 ? offsets[index - 1] + sizes[index - 1] : 0;
     }
 
@@ -89,12 +91,15 @@ RayTracingPass::RayTracingPass(Gram::VulkanDevice& device, Gram::VulkanShader sh
     {
         auto [region, position] = placement[g];
         const uint8_t* source      = shaderGroups.value.data() + g * handleSize;
-        uint32_t       destination = offsets[static_cast<uint32_t>(region)] + position * handleStride;
+        const uint32_t stride      = region == Gram::PassShaderRegion::RayGenRegion ? raygenStride : handleStride;
+        uint32_t       destination = offsets[static_cast<uint32_t>(region)] + position * stride;
         map.Write(source, destination, handleSize);
     }
 
     vk::DeviceAddress address = m_ShaderBindingTable.GetDeviceAddress();
-    m_RayGenRegion   = { .deviceAddress = address + offsets[0], .stride = sizes[0],     .size = sizes[0] };
+    for (uint32_t raygen = 0; raygen < counts[0]; raygen++)
+        m_RayGenRegions.push_back({ .deviceAddress = address + offsets[0] + raygen * raygenStride, .stride = raygenStride, .size = raygenStride });
+    GramCheckVoid(m_RayGenRegions.size() == StageCount, "RayTracing: {} RayGen entries, the frame has {} stages", m_RayGenRegions.size(), static_cast<uint32_t>(StageCount));
     m_MissRegion     = { .deviceAddress = address + offsets[1], .stride = handleStride, .size = sizes[1] };
     m_HitRegion      = { .deviceAddress = address + offsets[2], .stride = handleStride, .size = sizes[2] };
     m_CallableRegion = {};
@@ -118,11 +123,46 @@ void RayTracingPass::Fill(RayTracingParams& params, Gram::VulkanPass::Context)
     m_Scene.CopyParams(params);
 }
 
-// Step 6: cmd.traceRaysKHR(raygen, miss, hit, callable regions, width, height, 1, dispatch) over m_Scene.GetExtent().
+// The frame's stages (Task 5.11), one traceRaysKHR each, in order: the primary hits into the visibility buffer,
+// the reservoirs (RIS and temporal), their spatial reuse, then the shading. A stage reads what the one before
+// it wrote, so a barrier between them: every image is a storage image in eGeneral, a memory barrier suffices.
 bool RayTracingPass::OnRecord(vk::CommandBuffer cmd, Gram::VulkanPass::Context ctx)
 {
-    const vk::Extent2D extent = m_Scene.GetExtent();
-    cmd.traceRaysKHR(&m_RayGenRegion, &m_MissRegion, &m_HitRegion, &m_CallableRegion, extent.width, extent.height, 1, ctx.Device.GetDispatch());
+    using Sampling = RayTracingScene::LightSampling;
+
+    const vk::Extent2D extent   = m_Scene.GetExtent();
+    const Sampling     sampling = m_Scene.GetLightSampling();
+
+    auto trace = [&](Stage stage)
+    {
+        cmd.traceRaysKHR(&m_RayGenRegions[stage], &m_MissRegion, &m_HitRegion, &m_CallableRegion, extent.width, extent.height, 1, ctx.Device.GetDispatch());
+    };
+    auto barrier = [&]
+    {
+        vk::MemoryBarrier2 memory
+        {
+            .srcStageMask  = vk::PipelineStageFlagBits2::eRayTracingShaderKHR,
+            .srcAccessMask = vk::AccessFlagBits2::eShaderStorageWrite,
+            .dstStageMask  = vk::PipelineStageFlagBits2::eRayTracingShaderKHR,
+            .dstAccessMask = vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite
+        };
+        cmd.pipelineBarrier2(vk::DependencyInfo { .memoryBarrierCount = 1, .pMemoryBarriers = &memory });
+    };
+
+    trace(PrimaryRays);
+    barrier();
+    if (sampling >= Sampling::Ris)
+    {
+        trace(RestirInitial);
+        barrier();
+    }
+    if (sampling == Sampling::Spatiotemporal)
+    {
+        trace(RestirSpatial);
+        barrier();
+    }
+    trace(Shade);
+
     m_Scene.CopyReservoirs(cmd);   // ReSTIR DI (Task 5.11): this frame's reservoirs, the next one's history
     return true;
 }
