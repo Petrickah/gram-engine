@@ -96,19 +96,22 @@ void RayGen()
 
     g_Seed = InitRandom(pixel, size.x, Params.FrameIndex);
 
-    float  depth       = 1e6f;
-    float  roughness   = 0.0f;
-    float3 color       = 0.0f;
-    float3 albedo      = 0.0f;
-    float3 normal      = 0.0f;
-    float3 specular    = 0.0f;
-    float2 motion      = 0.0f;
-    bool   valid       = false;
-    bool   primaryHits = false;
+    float  depth         = 1e6f;
+    float  roughness     = 0.0f;
+    float3 color         = 0.0f;
+    float3 albedo        = 0.0f;
+    float3 normal        = 0.0f;
+    float3 specular      = 0.0f;
+    float2 motion        = 0.0f;
+    float  expectedDepth = 0.0f;
+    float2 prevPixel     = float2(pixel);
+    bool   valid         = false;
+    bool   primaryHits   = false;
 
     Ray            primary    = (Ray)0;
     HitRecord      primaryHit = (HitRecord)0;
     LightReservoir reservoir  = (LightReservoir)0;
+    LightReservoir history    = (LightReservoir)0;
     if (PrimaryHit(Params, pixel, size, primary, primaryHit))
     {
         float3 prevPos = 0.0f;
@@ -128,9 +131,11 @@ void RayGen()
         if (Params.FixedJitter != 0) offset = Params.Jitter + 0.5f;
         else                         offset = 0.5f;
 
-        motion      = float2(pixel + offset) - PrevCameraProjection(prevPos - Params.PrevPosition, size, valid);
-        depth       = primaryHit.Distance * dot(primary.Direction, Params.Forward);   // along the camera's axis; 1e6 = sky
-        primaryHits = true;
+        motion        = float2(pixel + offset) - PrevCameraProjection(prevPos - Params.PrevPosition, size, valid);
+        prevPixel     = float2(pixel + offset) - motion;      // where this point was, in last frame's pixels
+        expectedDepth = dot(prevPos - Params.PrevPosition, Params.PrevForward);
+        depth         = primaryHit.Distance * dot(primary.Direction, Params.Forward);   // along the camera's axis; 1e6 = sky
+        primaryHits   = true;
     }
     else
     {
@@ -141,11 +146,34 @@ void RayGen()
         motion = float2(pixel + offset) - PrevCameraProjection(primary.Direction, size, valid);
     }
 
+    const bool prevPixelInImage  = all(prevPixel >= 0.0f) && all(prevPixel < float2(size));
+    const bool useTemporalRestir = Params.LightSampling == 2 && Params.RestirReset == 0;
+    if (valid && useTemporalRestir && prevPixelInImage)
+    {
+        const float prevDepth = PrevReservoirSurface[prevPixel].z;
+        const bool  sameDepth = abs(prevDepth - expectedDepth) < 0.05 * expectedDepth;
+
+        if (sameDepth)
+        {
+            history.Y.Light  = uint(PrevReservoir[prevPixel].x);
+            history.Y.Point  = PrevReservoir[prevPixel].yzw;
+            history.Y.InvPdf = 1.0f;
+            history.W        = PrevReservoirSurface[prevPixel].x;
+            history.M        = min(PrevReservoirSurface[prevPixel].y, Params.RestirMaxHistory * Params.RestirCandidates);
+        }
+    }
+
     // The paths: for the image. RayColor's one call: one copy of it.
     for (uint sampleCount = 0; sampleCount < Params.Samples; sampleCount++)
     {
-        float3 firstAlbedo, firstNormal, firstSpecular; float firstRoughness; LightReservoir firstReservoir;
-        color     += RayColor(CalculateRay(Params, pixel, size), firstAlbedo, firstNormal, firstSpecular, firstRoughness, firstReservoir) * Params.SampleScale;
+        float3 firstAlbedo;
+        float3 firstNormal;
+        float3 firstSpecular;
+        float  firstRoughness;
+
+        Ray ray = CalculateRay(Params, pixel, size);
+        LightReservoir firstReservoir = (LightReservoir)0;
+        color     += RayColor(ray, history, firstAlbedo, firstNormal, firstSpecular, firstRoughness, firstReservoir) * Params.SampleScale;
         albedo    += firstAlbedo    * Params.SampleScale;
         normal    += firstNormal    * Params.SampleScale;
         specular  += firstSpecular  * Params.SampleScale;

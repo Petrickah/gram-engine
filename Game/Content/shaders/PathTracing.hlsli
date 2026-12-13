@@ -880,7 +880,7 @@ void UpdateReservoir(inout LightReservoir r, in LightSample x, float pHat, inout
     }
 }
 
-bool SampleLightRis(in HitRecord hit, in MaterialData mat, in float3 V, out Ray shadowRay, out float shadowDistance, out float3 lightOverPdf, out LightReservoir r)
+bool SampleLightRis(in HitRecord hit, in MaterialData mat, in LightReservoir history, in float3 V, out Ray shadowRay, out float shadowDistance, out float3 lightOverPdf, out LightReservoir r)
 {
     shadowRay.Origin = hit.Position;
     lightOverPdf     = 0.0f;
@@ -892,7 +892,25 @@ bool SampleLightRis(in HitRecord hit, in MaterialData mat, in float3 V, out Ray 
         UpdateReservoir(r, x, pHat, g_Seed);
     }
 
-    r.W = r.PHat > 0 ? r.WSum / (r.M * r.PHat) : 0;
+    // r: this frame's 32 candidates. Into s, two contestants, each standing for all it saw.
+    LightReservoir s = (LightReservoir)0;
+
+    s.WSum = r.WSum;                         // r's winner: weight p̂ W M = wSum
+    s.Y    = r.Y;
+    s.PHat = r.PHat;
+
+    if (history.M > 0.0f)
+    {
+        float3 Lh; float Dh;
+        const float pHatHere = TargetPdf(hit, mat, V, history.Y, Lh, Dh);   // the old sample, judged from HERE
+        const float w        = pHatHere * history.W * history.M;
+        s.WSum += w;
+        if (RandomFloat(g_Seed) * s.WSum < w) { s.Y = history.Y; s.PHat = pHatHere; }
+    }
+
+    s.M = r.M + history.M;
+    s.W = s.PHat > 0.0f ? s.WSum / (s.M * s.PHat) : 0.0f;
+    r   = s;
     if (r.W == 0) return false;
     lightOverPdf = LightIntensity(hit, r.Y, shadowRay.Direction, shadowDistance) * r.W;
     return true;
@@ -955,7 +973,7 @@ float3 ClampIndirect(float3 total, float3 direct, bool pastFirst)
 
 // One path's light: its rays (the HitScene at the top of the loop) and, at each diffuse hit, one shadow ray to one
 // light (SampleLight). Called once in the kernel (see HitScene for why it matters).
-float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal, out float3 firstSpecular, out float firstRoughness, out LightReservoir firstReservoir)
+float3 RayColor(in Ray ray, in LightReservoir history, out float3 firstAlbedo, out float3 firstNormal, out float3 firstSpecular, out float firstRoughness, out LightReservoir firstReservoir)
 {
     float3 radiance     = 0.0f;
     float3 direct       = 0.0f;
@@ -1064,8 +1082,17 @@ float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal, out 
             float  lightPdf;
             bool   found;
 
-            if (bounce == 0 && Params.LightSampling >= 1) { found = SampleLightRis(hitRecord, mat, V, shadowRay, shadowDistance, lightOverPdf, firstReservoir); lightPdf = 0; usedRis = true; }   // wL = 1
-            else                                            found = SampleLight(hitRecord, shadowRay, shadowDistance, lightOverPdf, lightPdf);
+            if (bounce == 0 && Params.LightSampling >= 1)
+            {
+                found    = SampleLightRis(hitRecord, mat, history, V, shadowRay, shadowDistance, lightOverPdf, firstReservoir);   // wL = 1
+                lightPdf = 0;
+                usedRis  = true;
+            }
+            else
+            {
+                found = SampleLight(hitRecord, shadowRay, shadowDistance, lightOverPdf, lightPdf);
+            }
+
             if (found)
             {
                 const float3 L          = shadowRay.Direction;
@@ -1076,7 +1103,9 @@ float3 RayColor(in Ray ray, out float3 firstAlbedo, out float3 firstNormal, out 
                 const float3 contribution  = MaterialEval(mat, N, V, L, includeGlossy) * cosSurface * lightOverPdf * wL;
 
                 HitRecord blocker;
-                if (!HitScene(shadowRay, 0.01f, shadowDistance, true, blocker)) radiance += attenuation * contribution;
+                const bool blocked = HitScene(shadowRay, 0.01f, shadowDistance, true, blocker);
+                if (!blocked)     radiance += attenuation * contribution;
+                else if (usedRis) firstReservoir.W = 0.0f;   // an occluded sample isn't worth reusing
             }
         }
 

@@ -267,8 +267,15 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const uint paths = (!heatMap || wholePath) ? Params.Samples : 0u;
     for (uint sampleCount = 0; sampleCount < paths; sampleCount++)
     {
-        float3 firstAlbedo, firstNormal, firstSpecular; float firstRoughness; LightReservoir firstReservoir;
-        color     += RayColor(CalculateRay(Params, id.xy, uint2(width, height)), firstAlbedo, firstNormal, firstSpecular, firstRoughness, firstReservoir) * Params.SampleScale;
+        float3 firstAlbedo;
+        float3 firstNormal;
+        float3 firstSpecular;
+        float firstRoughness;
+        
+        LightReservoir firstReservoir = (LightReservoir)0;
+        LightReservoir histReservoir  = (LightReservoir)0;
+        Ray ray    = CalculateRay(Params, id.xy, uint2(width, height));
+        color     += RayColor(ray, histReservoir, firstAlbedo, firstNormal, firstSpecular, firstRoughness, firstReservoir) * Params.SampleScale;
         albedo    += firstAlbedo    * Params.SampleScale;
         normal    += firstNormal    * Params.SampleScale;
         specular  += firstSpecular  * Params.SampleScale;

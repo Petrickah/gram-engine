@@ -147,6 +147,23 @@ With `Params.LightSampling == 2` and `Params.RestirReset == 0`:
 
 This is Bitterli's biased variant: it doesn't check whether last frame's sample is still visible from here. The visibility of the final shadow ray hides most of it, and the M cap bounds how long a wrong sample lives.
 
+### Done (2026-12-13)
+
+**What was written:**
+- **RayGen reads the history once, before the samples.** It finds last frame's pixel (`prevPixel = pixel + offset - motion`, inside the image) and checks the depth against `expectedDepth`: the point's depth along last frame's camera axis, `dot(prevPos - PrevPosition, PrevForward)`. Comparing with this frame's depth would reject the history whenever the camera turns.
+- **Last frame's reservoir comes from `PrevReservoir` / `PrevReservoirSurface`.** Its M is capped at `RestirMaxHistory × RestirCandidates`, and `InvPdf = 1` marks it as real, so that `TargetPdf` evaluates it.
+- **`RayColor` passes it to `SampleLightRis`.** After the 32 candidates, `SampleLightRis` combines the two winners: `r` with weight `r.WSum`, and the history with `p̂_here · W · M`.
+- **Visibility reuse:** when the RIS sample's shadow ray is blocked, the reservoir is written with `W = 0`, so an occluded sample isn't carried on.
+  - Without it, a shadowed pixel kept its blocked sample for tens of frames: the history outweighs 32 new candidates about 20 to 1. The image was covered in black dots, and the 16 spp capture was darker than RIS (46.8 against 53.2).
+- **`orbit` (`rotate.rs`) now turns each camera from where the scene put it,** by how much the swing's angle changed since the last frame. It used to put the camera on an arc from +X, which only suited the Cornell boxes. It also finds Bistro's targets: the scooter (`_lod0_Vespa`) and the beer tap on the bar (`Paris_BeerTap_01_mesh`; the bar itself is part of the building's mesh).
+
+**Observed:**
+- **Accumulated captures don't show what temporal reuse is for.** With a still camera, successive frames repeat the same samples, so 256 frames are worth far fewer independent ones. On Bistro's exterior at 256 spp the mean is 53.35 against NEE's 57.17. It is consistent with noise darkened by the tone curve (RIS at 16 spp gave 53.16), but HDR means would be needed to rule out bias.
+- **The view that matters is one frame, in motion, denoised:**
+  - **OIDN + temporal:** clean, without the blotches NEE leaves (small ones on the right-hand building). In motion the background blurs while the foreground stays sharp, on NEE too: the temporal passes' history, not depth of field (the sliders don't change it).
+  - **DLSS RR + temporal:** visible grain on the cobbles and the façades, still present with the history at 5. ReSTIR's samples are correlated from frame to frame, and RR takes that correlation for stable detail. RTXDI's permutation sampling, and the decorrelation work since, address this; to be checked in their sources.
+- ***Reservoir M*:** saturated almost everywhere (the history full). The contours and the foliage are blue: the history rejected where the previous pixel falls on another object.
+
 ## Step 5: spatial reuse (later)
 
 The neighbours' reservoirs of this frame are written in the same dispatch, so reading them needs a second one after a barrier. Claude's plumbing: a second `traceRaysKHR` of the same pipeline with a `restir_pass` uniform, or a compute pass. The shader picks k neighbours (5 within 30 pixels), takes those on the same surface (depth and normal) and combines them as in step 4.
