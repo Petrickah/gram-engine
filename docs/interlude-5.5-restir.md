@@ -203,13 +203,39 @@ NEE's captures (8 spp, dragon and Bistro exterior) match the ones before stage 2
 3. **Temporal captures aren't repeatable.** The reservoirs' history isn't reset when a capture starts, so the image depends on how many frames ran before. A reset at the capture's start would make comparisons exact (Claude's plumbing, when wanted).
 4. **Guide 6** divides M by `RestirCandidates × RestirMaxHistory`; the cap is that plus the frame's own candidates, so M can go past 1 (white).
 
-## Step 5: spatial reuse (later)
+## Step 5: spatial reuse
 
-The neighbours' reservoirs of this frame are written by stage 2, so stage 3 (`RestirSpatialRayGen`) can read them; its plumbing is done. The shader picks k neighbours (`restir_spatial_count`, 5 within `restir_spatial_radius`, 30 pixels), takes those on the same surface (depth and the packed normal in `ReservoirSurface.w`) and combines them as in step 4.
+`RestirSpatialRayGen` (stage 3) combines each pixel's reservoir with `restir_spatial_count` neighbours (5) within `restir_spatial_radius` pixels (30), on the same surface. Its output feeds the shading, and it is also the history the next frame reads.
+
+### Done (2026-12-14)
+
+**What was written:**
+- **What's left from stage 2, fixed:**
+  - a blocked reservoir is written with W = 0 and M = 0.01, so its history no longer outweighs the next frame's candidates;
+  - `ReservoirLight` returns false when the light gives nothing, so no empty shadow ray is traced.
+- **`CombineReservoir(s, other, hit, mat, V)`:** one reservoir combined into another, with the other's sample judged from here (`p̂_here · W · M`). `ResampleLights` uses it for the history; the spatial stage for the pixel's own reservoir and for each neighbour. Combined into an empty reservoir, it copies it.
+- **The neighbours:**
+  - picked uniformly in a disc: the angle `2π·u`, the distance `R·sqrt(v)`, rounded to a pixel;
+  - kept when inside the image, not the pixel itself, within ±10% of its depth and with normals within ~25° (`dot > 0.9`);
+  - the biased variant: a neighbour's visibility isn't checked from here.
+
+**Measured** (Bistro exterior; captures with OIDN off, Accumulate; benchmark with RR Quality, V-Sync off, 10 s):
+
+| Mode | 8 spp | 256 spp | RayTracing |
+|---|---|---|---|
+| NEE | 42.6 | 57.17 | |
+| RIS | | 57.44 | |
+| RIS + temporal | 52.5 | 57.58 | 21.57 ms |
+| + spatial | 64.3 | 57.60 | 22.18 ms (39.2 FPS) |
+
+- **The three converge together.** Temporal used to converge to 31 before the M fix.
+- **Spatial costs 0.6 ms.** At 8 spp it leaves small white specks on the cobbles and the façades, which raise the mean; they're gone by 256 spp, and invisible after OIDN or RR.
+- **The spatial output as the next frame's history** (as in Bitterli et al.) is the right choice here. Tried and reverted: the history from the temporal reservoir instead was noisier and converged darker (54.8 at 256 spp).
+- **DLSS RR's grain is gone** in all three ReSTIR modes, temporal alone included. It was probably the stage-2 bugs (shadow rays blocked at random, blocked histories keeping their M) rather than ReSTIR's own correlation.
 
 ## Step 6: measurements
 
-Bistro's exterior at the user's camera, RR Quality and DLAA. For each of NEE, RIS 32 and RIS + temporal:
+Bistro's exterior at the user's camera, RR Quality and DLAA. For each of NEE, RIS 32, RIS + temporal and RIS + temporal + spatial:
 
 - RayTracing's ms;
 - a 1-spp still against a 4096-spp reference (RMSE);

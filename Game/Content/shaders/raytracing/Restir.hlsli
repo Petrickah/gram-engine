@@ -60,6 +60,22 @@ void UpdateReservoir(inout LightReservoir r, in LightSample x, float pHat, inout
     }
 }
 
+// s: this frame's 32 candidates. Into other, two contestants, each standing for all it saw.
+void CombineReservoir(inout LightReservoir s, in LightReservoir other, in HitRecord hit, in MaterialData mat, in float3 V)
+{
+    if (other.M > 0.0f)
+    {
+        float3 Lh; float Dh;
+        const float pHatHere = TargetPdf(hit, mat, V, other.Y, Lh, Dh);   // the old sample, judged from HERE
+        const float w        = pHatHere * other.W * other.M;
+        s.WSum += w;
+        if (RandomFloat(g_Seed) * s.WSum < w) { s.Y = other.Y; s.PHat = pHatHere; }
+    }
+
+    s.M = s.M + other.M;
+    s.W = s.PHat > 0.0f ? s.WSum / (s.M * s.PHat) : 0.0f;
+}
+
 // RIS at the first hit (RestirInitial.hlsli): Params.RestirCandidates lights weighed by TargetPdf, one kept, then
 // combined with last frame's reservoir (`history`, M = 0 when there is none). No ray: the shading's shadow ray decides
 // whether the kept light is seen (ReservoirLight).
@@ -74,25 +90,8 @@ LightReservoir ResampleLights(in HitRecord hit, in MaterialData mat, in float3 V
         UpdateReservoir(r, x, pHat, g_Seed);
     }
 
-    // r: this frame's 32 candidates. Into s, two contestants, each standing for all it saw.
-    LightReservoir s = (LightReservoir)0;
-
-    s.WSum = r.WSum;                         // r's winner: weight p̂ W M = wSum
-    s.Y    = r.Y;
-    s.PHat = r.PHat;
-
-    if (history.M > 0.0f)
-    {
-        float3 Lh; float Dh;
-        const float pHatHere = TargetPdf(hit, mat, V, history.Y, Lh, Dh);   // the old sample, judged from HERE
-        const float w        = pHatHere * history.W * history.M;
-        s.WSum += w;
-        if (RandomFloat(g_Seed) * s.WSum < w) { s.Y = history.Y; s.PHat = pHatHere; }
-    }
-
-    s.M = r.M + history.M;
-    s.W = s.PHat > 0.0f ? s.WSum / (s.M * s.PHat) : 0.0f;
-    return s;
+    CombineReservoir(r, history, hit, mat, V);
+    return r;
 }
 
 // The shading's light at the first hit (Shade.hlsli, through RayColor): the reservoir's kept sample as a shadow ray
@@ -105,6 +104,7 @@ bool ReservoirLight(in HitRecord hit, in LightReservoir r, out Ray shadowRay, ou
     lightOverPdf        = 0.0f;
     if (r.W == 0) return false;
     lightOverPdf = LightIntensity(hit, r.Y, shadowRay.Direction, shadowDistance) * r.W;
+    if (all(lightOverPdf == 0.0f)) return false;
     return true;
 }
 

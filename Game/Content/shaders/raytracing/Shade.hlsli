@@ -52,8 +52,8 @@ void ShadeRayGen()
     if (blocked)
     {
         // A typed image is written whole: the surface read, its W cleared, written back.
-        if (Params.LightSampling == 3) { float4 s = SpatialReservoirSurface[pixel]; s.x = 0.0f; SpatialReservoirSurface[pixel] = s; }
-        else                           { float4 s = ReservoirSurface       [pixel]; s.x = 0.0f; ReservoirSurface       [pixel] = s; }
+        if (Params.LightSampling == 3) { float4 s = SpatialReservoirSurface[pixel]; s.x = 0.0f; s.y = 0.01f; SpatialReservoirSurface[pixel] = s; }
+        else                           { float4 s = ReservoirSurface       [pixel]; s.x = 0.0f; s.y = 0.01f; ReservoirSurface       [pixel] = s; }
         reservoir.W = 0.0f;
     }
 

@@ -8,8 +8,57 @@
 [shader("raygeneration")]
 void RestirSpatialRayGen()
 {
+    const uint2 size  = DispatchRaysDimensions().xy;
     const uint2 pixel = DispatchRaysIndex().xy;
 
-    SpatialReservoir       [pixel] = Reservoir       [pixel];
-    SpatialReservoirSurface[pixel] = ReservoirSurface[pixel];
+    // The pixel's camera ray, as PrimaryRays made it; then RIS's own random numbers, apart from the path's.
+    g_Seed = InitRandom(pixel, size.x, Params.FrameIndex);
+    const Ray ray = CalculateRay(Params, pixel, size);
+    g_Seed = PcgHash(g_Seed ^ 0x68e31da4u);
+
+    HitRecord hit;
+    bool hasHit = LoadPrimaryHit(pixel, ray, hit);
+    bool reused = false;
+
+    if (hasHit)
+    {
+        const MaterialData mat = MaterialAt(hit);
+
+        if (mat.Transparency < 1.0f)   // RayColor asks the lights only where something is opaque
+        {
+            LightReservoir r = LoadReservoir(Reservoir, ReservoirSurface, pixel);
+            const float3 V = -1.0f * ray.Direction;
+            const float  depth = ReservoirSurface[pixel].z;
+            const float3 N = UnpackNormal(ReservoirSurface[pixel].w);
+
+            LightReservoir s = (LightReservoir)0;
+            CombineReservoir(s, r, hit, mat, V);
+            // Loop over all the good neighbours and combine their reservoirs with s
+            for (uint i = 0; i < Params.RestirSpatialCount; i++)
+            {
+                const float  samplePhi    = 2.0f * g_PI * RandomFloat(g_Seed);
+                const float2 sampleOffset = Params.RestirSpatialRadius * sqrt(RandomFloat(g_Seed)) * float2(sin(samplePhi), cos(samplePhi));
+                const int2   samplePixel  = int2(floor(0.5f + float2(pixel) + sampleOffset));
+                if (all(0 <= samplePixel) && all(samplePixel < int2(size)) && any(samplePixel != int2(pixel)))
+                {
+                    const float  qDepth  = ReservoirSurface[uint2(samplePixel)].z;
+                    const float3 qNormal = UnpackNormal(ReservoirSurface[uint2(samplePixel)].w);
+                    if (0.9f * depth < qDepth && qDepth < 1.1f * depth && dot(qNormal, N) > 0.9f)
+                    {
+                        LightReservoir q = LoadReservoir(Reservoir, ReservoirSurface, uint2(samplePixel));
+                        CombineReservoir(s, q, hit, mat, V);
+                    }
+                }
+            }
+
+            StoreReservoir(SpatialReservoir, SpatialReservoirSurface, pixel, s, depth, N);
+            reused = true;
+        }
+    }
+
+    if (!hasHit || !reused)
+    {
+        SpatialReservoir       [pixel] = Reservoir       [pixel];
+        SpatialReservoirSurface[pixel] = ReservoirSurface[pixel];
+    }
 }
