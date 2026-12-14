@@ -497,6 +497,9 @@ private:
         // GRAM_RESTIR_CANDIDATES=<M>: how many lights RIS weighs per pixel (the panel's Candidates; 1 = NEE's estimate).
         if (const char* candidates = std::getenv("GRAM_RESTIR_CANDIDATES"))
             scene.SetRestirCandidates(static_cast<uint32_t>(std::strtoul(candidates, nullptr, 10)));
+        // GRAM_RESTIR_VISIBILITY=0|1: initial visibility (the panel's checkbox; on by default).
+        if (const char* visibility = std::getenv("GRAM_RESTIR_VISIBILITY"))
+            scene.SetRestirVisibility(std::string_view(visibility) != "0");
 
 
         // The ray tracing pipeline, where the device has one: the scene's main path since Task 5.5 step 6.

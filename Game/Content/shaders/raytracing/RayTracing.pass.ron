@@ -81,7 +81,8 @@ Pass(
         Field(name: "light_sampling",       ty: U32),    // 0 NEE (one light, uniformly; an area light by power), 1 RIS (restir_candidates, one shadow ray), 2 RIS + temporal reuse, 3 RIS + temporal + spatial reuse
         Field(name: "restir_candidates",    ty: U32),    // the candidate lights per pixel and frame (M in Bitterli et al.)
         Field(name: "restir_max_history",   ty: U32),    // last frame's reservoir counts at most this many times this frame's candidates (its M capped): how long a sample lives
-        Field(name: "restir_reset",         ty: U32),    // 1: the history reservoirs hold nothing usable (the first frame, a resize, other lights, another mode)
+        Field(name: "restir_reset",         ty: U32),
+        Field(name: "restir_visibility",    ty: U32),    // 1: the kept candidate's shadow ray before the history (initial visibility, RTXDI's), a hidden one weighing nothing    // 1: the history reservoirs hold nothing usable (the first frame, a resize, other lights, another mode)
         Field(name: "restir_spatial_count",  ty: U32),    // spatial reuse: how many neighbours each pixel asks (5 in Bitterli et al.)
         Field(name: "restir_spatial_radius", ty: F32),    // spatial reuse: how far they are looked for, in pixels (30)
         // Fireflies (the wine glasses): a sample's light after the first bounce capped at this luminance, its colour kept; 0 = no cap.

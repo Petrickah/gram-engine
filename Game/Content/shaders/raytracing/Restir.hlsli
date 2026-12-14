@@ -77,8 +77,14 @@ void CombineReservoir(inout LightReservoir s, in LightReservoir other, in HitRec
 }
 
 // RIS at the first hit (RestirInitial.hlsli): Params.RestirCandidates lights weighed by TargetPdf, one kept, then
-// combined with last frame's reservoir (`history`, M = 0 when there is none). No ray: the shading's shadow ray decides
-// whether the kept light is seen (ReservoirLight).
+// combined with last frame's reservoir (`history`, M = 0 when there is none).
+//
+// Initial visibility (Params.RestirVisibility, RTXDI's): the kept candidate's shadow ray, before the history sees it.
+// TargetPdf knows no shadows, so on Bistro's street most candidates are lamps behind a wall (the kept one hidden in
+// about 70% of pixels): without this, a hidden winner took the history's place and the shading then threw both away
+// (W = 0, M = 0.01), so the history never grew. A hidden one now weighs nothing (WSum = 0) but keeps its M: its
+// candidates were drawn, they brought no light, and the history's visible sample wins the combination. The shading's
+// own shadow ray stays: the history's sample isn't tested here.
 LightReservoir ResampleLights(in HitRecord hit, in MaterialData mat, in float3 V, in LightReservoir history)
 {
     float3 L; float D;   // TargetPdf's direction and distance: only the shading needs them, for the light it keeps
@@ -88,6 +94,20 @@ LightReservoir ResampleLights(in HitRecord hit, in MaterialData mat, in float3 V
         const LightSample x    = PickLight(g_Seed);
         const float       pHat = TargetPdf(hit, mat, V, x, L, D);
         UpdateReservoir(r, x, pHat, g_Seed);
+    }
+
+    if (Params.RestirVisibility != 0 && r.PHat > 0.0f)
+    {
+        Ray shadowRay;
+        shadowRay.Origin = hit.Position;
+        float shadowDistance;
+        LightIntensity(hit, r.Y, shadowRay.Direction, shadowDistance);
+        HitRecord blocker;
+        if (HitScene(shadowRay, 0.01f, shadowDistance, true, blocker))
+        {
+            r.WSum = 0.0f;
+            r.PHat = 0.0f;
+        }
     }
 
     CombineReservoir(r, history, hit, mat, V);

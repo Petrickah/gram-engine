@@ -68,6 +68,12 @@ static glm::vec3 BlackbodyColor(float kelvin)
 static constexpr uint8_t g_SolidMask = 0x01;
 static constexpr uint8_t g_LampMask  = 0x02;
 static bool IsLamp(const MaterialData& material) { return (material.EmissionTexture != 0 && material.Emission == glm::vec3(0.0f)) || material.Lamp != 0; }
+// A lamp's housing: a small part (under g_HousingSize on every side) whose box comes within g_HousingReach of its
+// light's radius. The street lights' PointLight sits in the bulb's socket, a metal cone 3 cm around it, under the
+// bulb itself (an emissive mesh 2 cm above): both blocked every shadow ray aimed at it, so ReSTIR's reservoirs
+// there were thrown away frame after frame. The lantern's base and its post are larger and still cast shadows.
+static constexpr float g_HousingSize  = 0.5f;   // metres
+static constexpr float g_HousingReach = 3.0f;   // light radii
 // The textures as the shader sees them: an index into `textures` plus one, 0 = none. One that didn't load (a file
 // missing from the download: Bistro's shop_diff.png) becomes none: its slot in the bindless array was never
 // written, and reading it lost the device.
@@ -1118,6 +1124,7 @@ void RayTracingScene::UpdateParams()
         .RestirCandidates    = m_RestirCandidates,
         .RestirMaxHistory    = m_RestirMaxHistory,
         .RestirReset         = restirReset ? 1u : 0u,
+        .RestirVisibility    = m_RestirVisibility ? 1u : 0u,
         .RestirSpatialCount  = m_RestirSpatialCount,
         .RestirSpatialRadius = m_RestirSpatialRadius,
         .IndirectClamp       = m_IndirectClamp,
@@ -1143,7 +1150,8 @@ void RayTracingScene::AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings&
     constexpr std::array samplings { "NEE", "RIS", "RIS + temporal", "RIS + temporal + spatial" };
     add("light_sampling",        m_LightSampling == LightSampling::Nee ? std::string("NEE")
                                  : std::format("{}, {} candidates{}", samplings[static_cast<uint32_t>(m_LightSampling)], m_RestirCandidates,
-                                               (m_LightSampling >= LightSampling::Temporal ? std::format(", history {}x", m_RestirMaxHistory) : std::string())
+                                               (m_RestirVisibility ? std::string(", initial visibility") : std::string())
+                                             + (m_LightSampling >= LightSampling::Temporal ? std::format(", history {}x", m_RestirMaxHistory) : std::string())
                                              + (m_LightSampling == LightSampling::Spatiotemporal ? std::format(", {} neighbours within {:.0f} px", m_RestirSpatialCount, m_RestirSpatialRadius) : std::string())));
     add("indirect_clamp",        m_IndirectClamp > 0.0f ? std::format("{:.1f}", m_IndirectClamp) : std::string("off"));
     if (m_MarkNonFinite) add("mark_non_finite", "on");   // magenta pixels in the capture: not an image to compare
@@ -1295,6 +1303,36 @@ void RayTracingScene::BuildTlas(Gram::VulkanDevice &device)
     // simplest correct thing; a rebuild inside the frame's command buffer (step 2.4) will remove this stall.
     GramCheckVoid(logical.waitIdle() == vk::Result::eSuccess, "TLAS: waiting for the device failed");
 
+    // The lamps' lights, to find their housings (g_HousingSize).
+    std::vector<glm::vec4> lampSpheres;
+    for (Gram::ObjectID lamp : m_LampLights)
+    {
+        if (const Gram::PointLight* light = m_World.Get<Gram::PointLight>(lamp)) lampSpheres.emplace_back(light->Position, light->Radius);
+        else if (const Gram::SpotLight* spot = m_World.Get<Gram::SpotLight>(lamp)) lampSpheres.emplace_back(spot->Position, spot->Radius);
+    }
+    auto housesLamp = [&](const InstanceData& instance)
+    {
+        if (lampSpheres.empty()) return false;
+        const GeometryData& geometry = m_Geometries[instance.Geometry];
+        Gram::AABBBox world = Gram::AABBBox::EmptyBox();
+        for (int corner = 0; corner < 8; corner++)
+        {
+            const glm::vec3 local((corner & 1) ? geometry.BoundsMax.x : geometry.BoundsMin.x, (corner & 2) ? geometry.BoundsMax.y : geometry.BoundsMin.y,
+                                  (corner & 4) ? geometry.BoundsMax.z : geometry.BoundsMin.z);
+            world = world.Grow(glm::vec3(instance.ObjectToWorld * glm::vec4(local, 1.0f)));
+        }
+        const glm::vec3 size = world.Max - world.Min;
+        if (std::max({ size.x, size.y, size.z }) > g_HousingSize) return false;
+        for (const glm::vec4& lamp : lampSpheres)
+        {
+            const glm::vec3 reach(g_HousingReach * lamp.w);
+            if (glm::all(glm::greaterThanEqual(glm::vec3(lamp), world.Min - reach)) && glm::all(glm::lessThanEqual(glm::vec3(lamp), world.Max + reach)))
+                return true;
+        }
+        return false;
+    };
+    size_t housings = 0;
+
     std::vector<vk::AccelerationStructureInstanceKHR> instancesVector;
     for (uint32_t index = 0; index < m_Instances.size(); index++)
     {
@@ -1309,15 +1347,20 @@ void RayTracingScene::BuildTlas(Gram::VulkanDevice &device)
                                            : vk::GeometryInstanceFlagBitsKHR::eForceOpaque)
                                            ;
 
+        bool lamp = IsLamp(material);
+        if (!lamp && housesLamp(m_Instances[index])) { lamp = true; housings++; }
+
         instancesVector.push_back({
             .transform                              = mat(m_Instances[index].ObjectToWorld),
             .instanceCustomIndex                    = index,
-            .mask                                   = IsLamp(material) ? g_LampMask : g_SolidMask,
+            .mask                                   = lamp ? g_LampMask : g_SolidMask,
             .instanceShaderBindingTableRecordOffset = 0,
             .flags                                  = static_cast<VkGeometryInstanceFlagsKHR>(flags),
             .accelerationStructureReference         = m_Blases[m_Instances[index].Geometry].GetDeviceAddress()
         });
     }
+    static size_t s_LoggedHousings = SIZE_MAX;
+    if (housings != s_LoggedHousings) { GramInfo("TLAS: {} lamp housings left out of shadow rays", housings); s_LoggedHousings = housings; }
 
     // A scene without meshes (book, furnace) still gets a TLAS, an empty one (0 instances, which Vulkan allows): the
     // pipeline's shaders trace against `Scene` whatever the scene holds, and an unwritten descriptor is invalid
@@ -1587,6 +1630,8 @@ void RayTracingScene::DrawRayTracerUI()
         ImGui::BeginDisabled(m_LightSampling == LightSampling::Nee);
         static constexpr uint32_t oneCandidate = 1, maxCandidates = 256, oneFrame = 1, maxHistory = 100;
         changed |= ImGui::SliderScalar("Candidates", ImGuiDataType_U32, &m_RestirCandidates, &oneCandidate, &maxCandidates, "%u", ImGuiSliderFlags_Logarithmic);
+        changed |= ImGui::Checkbox("Initial visibility", &m_RestirVisibility);
+        ImGui::SetItemTooltip("A shadow ray to the kept candidate before last frame's reservoir sees it:\na hidden light weighs nothing, so the history keeps the visible ones.");
         ImGui::BeginDisabled(m_LightSampling < LightSampling::Temporal);
         changed |= ImGui::SliderScalar("History (x candidates)", ImGuiDataType_U32, &m_RestirMaxHistory, &oneFrame, &maxHistory);
         ImGui::SetItemTooltip("Last frame's reservoir weighs at most this many times this frame's candidates:\nlonger, less noise; shorter, quicker to follow a change.");

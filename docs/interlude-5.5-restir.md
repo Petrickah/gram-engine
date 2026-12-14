@@ -271,3 +271,68 @@ ReSTIR in full costs 2.1 ms at Quality (720p) and 3.8 ms at DLAA (1080p): RIS's 
 - **Spatial** gains a little raw, nothing after OIDN.
 
 **Open** (the user's to decide): what makes 63% of the samples blocked (the glass, or lights inside the buildings), and whether a blocked reservoir should keep some history: Bitterli et al. keep its M (with W = 0), which darkened the image here (step 5's fix); RTXDI's options are to be read. Then the interior, and Sponza with many point lights.
+
+**Step 7 corrected this:** the blocked share was a wrong flag (below). Measured apart, about 62% of RIS's kept samples are hidden: lamps behind walls, not glass.
+
+## Step 7: initial visibility, and the blocked flag (2026-12-14)
+
+### The lamps' housings
+
+A street light's PointLight sits in its bulb's socket. That is a metal cone 3 cm around it, under the bulb itself, an emissive mesh 2 cm above. Both blocked shadow rays aimed at the light.
+
+`RayTracingScene::BuildTlas` now gives `g_LampMask` to any part smaller than 0.5 m whose box comes within 3 light radii of a lamp (`g_HousingSize`, `g_HousingReach`). That is 50 parts on Bistro's exterior. The lantern's base and its post are larger and still cast shadows.
+
+Measured, it changes little: hidden point and spot samples went from 57.5% to 56.5%. Step 6's "obstacle within half a metre of the light" was mostly the facades the lanterns hang on, which is real occlusion.
+
+### Initial visibility
+
+This is RTXDI's: `ResampleLights` traces the kept candidate's shadow ray before the history sees it (`restir_visibility`, the panel's *Initial visibility*, `GRAM_RESTIR_VISIBILITY=0|1`, on by default).
+
+A hidden winner weighs nothing (`WSum = 0`, `PHat = 0`) but keeps its M: its candidates were drawn and brought no light. The history's visible sample then wins the combination. The shading's shadow ray stays, because the history's sample isn't tested in `RestirInitial`.
+
+It costs 1.2 ms at RR Quality (`benchmarks/step7-*`):
+
+| Mode | RayTracing | FPS |
+|---|---|---|
+| NEE | 21.01 ms | 41.0 |
+| RIS + temporal | 22.01 ms | 39.4 |
+| + initial visibility | 23.17 ms | 37.7 |
+| + spatial, initial visibility | 23.62 ms | 37.1 |
+
+### The blocked flag
+
+`RayColor` reported the reservoir's light as blocked in 88–98% of Bistro's pixels, including pixels whose reservoir had W = 0 and traced no shadow ray at all.
+
+The same test, made apart in `Shade` from the visibility buffer's hit, gave 62% without initial visibility and 0% with it. The flag was set by `if (blocked) reservoirBlocked = true;`. Written `reservoirBlocked = blocked;`, it agrees with the separate test (62.1% and 0.0%).
+
+The source gives no reason for the difference: the conditional form sits among the `TraceRay`s that follow, like the guides' order in stage 2b, and the readings changed with each rebuild of unrelated debug code. Every earlier "blocked" figure (step 4's darkening, step 6's 63–65%) came from the wrong flag. `Shade` had been emptying nearly every reservoir, which is why temporal reuse measured the same as RIS.
+
+### Measured (Bistro exterior, the user's camera)
+
+**One frame at 1 spp** after 60 warm-up frames, against NEE at 4096 spp (`step7q/` next to the executable):
+
+| Mode | Raw: mean | RMSE | OIDN: mean | RMSE |
+|---|---|---|---|---|
+| reference | 58.55 | 0 | | |
+| NEE | 26.95 | 57.91 | 58.55 | 13.79 |
+| RIS 32, initial visibility | 38.23 | 49.11 | 57.44 | 11.33 |
+| RIS + temporal | 60.28 | 42.16 | 75.83 | 23.19 |
+| RIS + temporal, initial visibility | 47.08 | **29.00** | 54.43 | 12.01 |
+| + spatial | 92.14 | 65.48 | 102.20 | 63.40 |
+| + spatial, initial visibility | 46.12 | 32.74 | 53.50 | 20.65 |
+
+**Bias:** 256 frames accumulated from the start, the mean against the reference's 58.55. This compares two rules for a reservoir the shading finds blocked:
+
+| Mode | M = 0.01 (the user's, step 5) | M kept, W = 0 (RTXDI's visibility reuse) |
+|---|---|---|
+| NEE | 58.63 | |
+| RIS, initial visibility | 58.95 | |
+| temporal | 76.24 (+30%) | 54.65 (−7%) |
+| temporal, initial visibility | **56.56 (−3%)** | 55.48 (−5%) |
+| spatial | 122.57 (+109%) | 45.88 (−22%) |
+| spatial, initial visibility | 59.72 (+2%, RMSE 32: blotches) | 45.50 (−22%) |
+
+- **With a correct flag, temporal reuse works.** Raw RMSE at 1 spp drops from 49 to 29 with initial visibility. Without initial visibility it is brighter by 30%: M = 0.01 drops the evidence that a light was hidden, so only visible samples survive, normalised as if every candidate were visible.
+- **Keeping M darkens instead.** A blocked reservoir's hundreds of candidates count as zeros, which dilutes the next frame's fresh sample about 20 times.
+- **Neither rule is unbiased.** This is ReSTIR's "1/M" combination with a target that knows no shadows. M = 0.01 with initial visibility is the closest for temporal (−3%), so it stays.
+- **Spatial reuse is biased either way.** A neighbour's sample may be hidden from here, and nothing tests it before the shading does. The fix is the user's to choose: a shadow ray per neighbour (Bitterli et al.'s unbiased version), or one for the spatial winner before it is stored (as `RestirInitial` now does), plus MIS weights instead of 1/M.

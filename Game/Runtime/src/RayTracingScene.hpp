@@ -119,6 +119,7 @@ public:
     enum class LightSampling : uint32_t { Nee, Ris, Temporal, Spatiotemporal };   // the uniform's light_sampling
     void SetLightSampling(LightSampling mode) { if (m_LightSampling != mode) { m_LightSampling = mode; m_SceneChanged = true; } }
     void SetRestirCandidates(uint32_t count) { count = std::max(count, 1u); if (m_RestirCandidates != count) { m_RestirCandidates = count; m_SceneChanged = true; } }
+    void SetRestirVisibility(bool on) { if (m_RestirVisibility != on) { m_RestirVisibility = on; m_SceneChanged = true; } }
     LightSampling GetLightSampling() const { return m_LightSampling; }
     // After the ray tracer's dispatch: this frame's reservoirs into prev_*, what the next frame reuses (with light_sampling 2).
     void CopyReservoirs(vk::CommandBuffer cmd);
@@ -216,6 +217,7 @@ private:
     LightSampling                             m_LightSampling     = LightSampling::Nee;
     uint32_t                                  m_RestirCandidates  = 32;
     uint32_t                                  m_RestirMaxHistory  = 20;      // times the candidates: last frame's M capped at 20 M
+    bool                                      m_RestirVisibility  = true;    // initial visibility: the kept candidate's shadow ray in RestirInitial
     uint32_t                                  m_RestirSpatialCount  = 5;     // the neighbours each pixel asks (spatial reuse)
     float                                     m_RestirSpatialRadius = 30.0f; // in pixels, at the output's resolution
     bool                                      m_ReservoirsValid   = false;   // prev_* hold last frame's reservoirs, for these lights and this mode

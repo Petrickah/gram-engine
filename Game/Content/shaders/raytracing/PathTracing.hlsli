@@ -236,7 +236,12 @@ float3 RayColor(in Ray ray, bool useReservoir, in LightReservoir reservoir,
             if (ris)
             {
                 s.UsedRis = true;
-                if (blocked) reservoirBlocked = true;   // an occluded sample isn't worth reusing
+                // An occluded sample isn't worth reusing. Assigned, never `if (blocked) reservoirBlocked = true;`: that
+                // form came back true in 88% of Bistro's pixels, where the reservoir's W was 0 and no shadow ray was
+                // even traced (62% is right: the same test made apart, Task 5.11 step 7). Shade then emptied nearly
+                // every reservoir, and the temporal history never grew. The cause wasn't found in the source; the
+                // compiled code around the TraceRays that follow is the suspect, like the guides' order below.
+                reservoirBlocked = blocked;
             }
         }
         // The guides last: before AddEmission (where they were), TransparentGuides' rays lost the emission seen through
