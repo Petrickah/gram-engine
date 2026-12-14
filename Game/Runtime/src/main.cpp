@@ -571,6 +571,12 @@ private:
                 m_VulkanRenderer->GetSceneTarget()->SetFixedExtent(vk::Extent2D { 1920, 1080 });
                 GramInfo("GRAM_CAPTURE: {} after {} samples", m_Capture->Path.string(), m_Capture->Samples);
                 if (m_GameAPI) m_GameAPI->Pause();   // the World as loaded: Release plays from the start, and bob moves small spheres
+
+                // GRAM_CAPTURE_WARMUP=<frames>: that many frames first, then the accumulation restarts and the capture
+                // counts from there. ReSTIR's reservoirs don't restart with it, so a 1-spp capture shows a warm history,
+                // as a frame in play has it (Task 5.11 step 6).
+                if (const char* warmup = std::getenv("GRAM_CAPTURE_WARMUP"))
+                    m_Capture->Warmup = static_cast<uint32_t>(std::stoul(warmup));
             }
         }
 
@@ -974,6 +980,7 @@ private:
         bool                  Quit      = false;
         uint32_t              QuitIn    = 8;       // frames after the save: DLSS RR's slShutdown crashed on a window closed a frame or two after its feature was made
         bool                  Requested = false;
+        uint32_t              Warmup    = 0;       // GRAM_CAPTURE_WARMUP: frames before the accumulation restarts and the count begins
         // How long the accumulation took to get there, from its first frame: restarted with it.
         std::chrono::steady_clock::time_point Start;
         uint64_t                              Frames      = 0;
@@ -1046,6 +1053,12 @@ private:
         if (const std::optional<vk::Extent2D> fixed = m_VulkanRenderer->GetSceneTarget()->GetFixedExtent();
             fixed && m_VulkanRenderer->GetSceneTarget()->GetImage().GetExtent() != *fixed)
         {
+            m_Capture->Frames = 0;
+            return;
+        }
+        if (m_Capture->Warmup > 0)
+        {
+            if (--m_Capture->Warmup == 0) RestartAccumulation();   // the next frame's samples are the first counted
             m_Capture->Frames = 0;
             return;
         }

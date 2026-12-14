@@ -242,3 +242,32 @@ Bistro's exterior at the user's camera, RR Quality and DLAA. For each of NEE, RI
 - a recording in motion.
 
 Then the interior, and Sponza with many point lights (the classic test).
+
+### Measured (2026-12-14, Bistro exterior)
+
+**Speed** (DLSS RR, V-Sync off, 10 s of the orbit; `benchmarks/step6-quality`, `step6-dlaa`):
+
+| Mode | RayTracing, Quality | FPS | RayTracing, DLAA | FPS |
+|---|---|---|---|---|
+| NEE | 20.41 ms | 42.1 | 44.87 ms | 19.6 |
+| RIS 32 | 21.31 ms | 40.5 | 47.47 ms | 18.6 |
+| RIS + temporal | 21.48 ms | 40.2 | 47.78 ms | 18.6 |
+| + spatial | 22.53 ms | 38.6 | 48.63 ms | 18.3 |
+
+ReSTIR in full costs 2.1 ms at Quality (720p) and 3.8 ms at DLAA (1080p): RIS's 32 candidates most of it, temporal 0.2–0.3 ms, spatial about 1 ms.
+
+**Quality:** one frame at 1 spp, after 60 frames of warm-up (`GRAM_CAPTURE_WARMUP`, new: the accumulation restarts, the reservoirs don't), against NEE at 4096 spp (`step6/` next to the executable). RMSE on the tone-mapped 8-bit image:
+
+| Mode | Raw: mean | RMSE | OIDN: mean | RMSE |
+|---|---|---|---|---|
+| reference (4096 spp) | 58.55 | 0 | | |
+| NEE | 26.30 | 57.99 | 56.99 | 13.61 |
+| RIS 32 | 36.89 | 49.52 | 55.79 | 10.97 |
+| RIS + temporal | 36.91 | 49.51 | 56.10 | 10.93 |
+| + spatial | 37.24 | 49.14 | 56.36 | 11.14 |
+
+- **RIS is the gain:** RMSE −15% raw, −19% after OIDN.
+- **Temporal adds almost nothing here.** The RIS and temporal stills differ in 1% of their pixels, and guide 6 shows M low everywhere, even after 30 accumulated frames. About 63% of the reservoirs come out blocked each frame, and a blocked one now restarts with M = 0.01, so most pixels never build a history. Suspected: many of Bistro's lights are emissive windows and interiors behind glass, which shadow rays don't cross, while RIS's target (unshadowed) keeps picking them.
+- **Spatial** gains a little raw, nothing after OIDN.
+
+**Open** (the user's to decide): what makes 63% of the samples blocked (the glass, or lights inside the buildings), and whether a blocked reservoir should keep some history: Bitterli et al. keep its M (with W = 0), which darkened the image here (step 5's fix); RTXDI's options are to be read. Then the interior, and Sponza with many point lights.
