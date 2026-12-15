@@ -120,6 +120,7 @@ public:
     void SetLightSampling(LightSampling mode) { if (m_LightSampling != mode) { m_LightSampling = mode; m_SceneChanged = true; } }
     void SetRestirCandidates(uint32_t count) { count = std::max(count, 1u); if (m_RestirCandidates != count) { m_RestirCandidates = count; m_SceneChanged = true; } }
     void SetRestirVisibility(bool on) { if (m_RestirVisibility != on) { m_RestirVisibility = on; m_SceneChanged = true; } }
+    void SetRestirBoiling(float strength) { strength = std::clamp(strength, 0.0f, 1.0f); if (m_RestirBoiling != strength) { m_RestirBoiling = strength; m_SceneChanged = true; } }
     LightSampling GetLightSampling() const { return m_LightSampling; }
     // After the ray tracer's dispatch: this frame's reservoirs into prev_*, what the next frame reuses (with light_sampling 2).
     void CopyReservoirs(vk::CommandBuffer cmd);
@@ -159,7 +160,8 @@ public:
         ToneCurve Curve      = ToneCurve::AgX;    // Blender's default view transform
     };
     const ToneMappingControls& GetToneMapping() const { return m_ToneMapping; }
-    void SetExposure(float ev) { m_ToneMapping.Exposure = ev; }   // a scene's own starting exposure (SceneSetup::Exposure)
+    void SetExposure(float ev) { m_ToneMapping.Exposure = ev; }
+    void SetIndirectClamp(float luminance) { if (m_IndirectClamp != luminance) { m_IndirectClamp = luminance; m_SceneChanged = true; } }   // a scene's own (SceneSetup::IndirectClamp)   // a scene's own starting exposure (SceneSetup::Exposure)
     float GetSharpening() const { return m_Quality.Sharpening; }
     uint32_t GetSamplesPerFrame() const { return m_Quality.Samples; }   // what one frame adds to the accumulation
     // Whether this frame's image starts over: the scene moved or changed, or the outputs were recreated (Task 5.6:
@@ -218,6 +220,7 @@ private:
     uint32_t                                  m_RestirCandidates  = 32;
     uint32_t                                  m_RestirMaxHistory  = 20;      // times the candidates: last frame's M capped at 20 M
     bool                                      m_RestirVisibility  = true;    // initial visibility: the kept candidate's shadow ray in RestirInitial
+    float                                     m_RestirBoiling     = 0.7f;    // the boiling filter's strength, 0 = off: 0.7 (a threshold of 5.3x the wave's mean) keeps Bistro's walls from blotching; RTXDI's 0.2 never fired there
     uint32_t                                  m_RestirSpatialCount  = 5;     // the neighbours each pixel asks (spatial reuse)
     float                                     m_RestirSpatialRadius = 30.0f; // in pixels, at the output's resolution
     bool                                      m_ReservoirsValid   = false;   // prev_* hold last frame's reservoirs, for these lights and this mode

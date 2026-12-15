@@ -336,3 +336,76 @@ The source gives no reason for the difference: the conditional form sits among t
 - **Keeping M darkens instead.** A blocked reservoir's hundreds of candidates count as zeros, which dilutes the next frame's fresh sample about 20 times.
 - **Neither rule is unbiased.** This is ReSTIR's "1/M" combination with a target that knows no shadows. M = 0.01 with initial visibility is the closest for temporal (−3%), so it stays.
 - **Spatial reuse is biased either way.** A neighbour's sample may be hidden from here, and nothing tests it before the shading does. The fix is the user's to choose: a shadow ray per neighbour (Bitterli et al.'s unbiased version), or one for the spatial winner before it is stored (as `RestirInitial` now does), plus MIS weights instead of 1/M.
+
+## Step 8: spatial visibility, a nondeterminism, the boiling filter (2026-12-14/15)
+
+### A shadow ray for the spatial winner (the user's)
+
+After the neighbour loop, `RestirSpatialRayGen` traced the combined reservoir's light. A hidden one was zeroed (`WSum`, `PHat`, `W`). It is commented out for now, and to be removed.
+
+- **M kept:** the mean at 256 spp falls to 45.33 (−23%). The zeroed reservoir becomes next frame's history with the M of every neighbour, and it dilutes the fresh sample, as step 7's "M kept" did.
+- **M = 0.01:** this is exactly what `Shade` already does for a blocked reservoir (W = 0, M = 0.01; the pixel gets 0 from that light). The 1-spp captures are identical to two decimals with and without it. Only the ray moves from one stage to another, and it costs 0.7 ms (23.62 → 24.29 ms of RayTracing, RR Quality).
+- **The lesson:** a visibility ray helps before a combination (`RestirInitial`), not after the last one.
+
+### The 256-spp captures aren't repeatable
+
+The same configuration, run twice (`GRAM_CAPTURE_WARMUP=60`, then 256 frames accumulated):
+
+| Mode | Pixels that differ between two identical runs | Means |
+|---|---|---|
+| NEE | 0% | 58.621 / 58.621 |
+| RIS 32, initial visibility | 0.45% (at most 10 of 255) | 58.965 / 58.965 |
+| RIS + temporal + spatial, initial visibility | 54% | 60.59 / 59.61 |
+
+Without the warm-up, spatial gave 59.72, 59.36 and 57.32 for the same code. The 1-spp captures after 60 frames did repeat (to two decimals).
+
+- **What it means:** the path tracer, the accumulation and the capture are deterministic (NEE). Something on ReSTIR's side varies from run to run, even in RIS, which keeps nothing between frames. Temporal and spatial reuse feed their results back, frame after frame, and grow it to half the image.
+- **What it doesn't come from:** the random numbers. They are seeded from the pixel and `FrameIndex` (PCG), so they repeat. The cause is something not seeded: a value read uninitialised, a race between writes, or a register lost around a `TraceRay`, like step 7's blocked flag.
+- **Consequence:** step 7's bias figures under about 2% (temporal −3% against −5%, spatial +2%) are within this noise. The large ones stand: +30%, +109%, −22%, −23%, and raw RMSE 49 → 29 at 1 spp.
+
+### The search (2026-12-15)
+
+Each stage was traced twice in the same frame and its outputs compared bit by bit (instrumentation since removed):
+
+- **`Shade` twice:** 0 differences when its inputs are the same. The only difference came from the detector itself: a reservoir blocked in the first pass was read with W = 0 in the second, and after that path's `TraceRay` the attenuation came out a few ULP different from the other path (the compiler emits the code after a shadow ray in another copy, with another rounding). That doesn't happen between two runs.
+- **`RestirInitial` twice:** 0 differences in 120 frames (a forced difference, in a 64-pixel strip, showed exactly 64 columns: the detector sees).
+- **`PrimaryRays`:** NEE uses it and repeats exactly.
+- **The SPIR-V:** 18 `OpUndef`s. All of them are loop phis, except one `OpSelect` in `HitSurface` (spheres: Bistro has none).
+- **Barriers:** `Result` passes correctly from the RT stage to `Accumulate`'s fragment shader. The capture writes the same number of frames (64) in every run, and the CPU sends the same bytes (hashes of the lights, materials, instances and `Params` per frame).
+- **What remains:** between two RIS runs at 64 spp, 0.02–0.2% of pixels differ, 90% of them by ±1 in 8 bits, the rest by up to about 20: a few float roundings that occasionally flip a branch. Each stage of a frame is deterministic, and the single frames that were checked repeat. The cause wasn't found. It's taken as the measurement's noise floor: compare with several runs, and a difference under about 2% is not a result.
+
+### A seed fix
+
+The user changed `InitRandom` to hash in sequence (`PcgHash(PcgHash(PcgHash(pixel) ^ frame) ^ pass)`, instead of `PcgHash(pixel) ^ PcgHash(frame)`), with a different `pass` per stage. That broke one assumption: `RestirInitial`, `RestirSpatial` and `Shade` rebuild PrimaryRays' camera ray (jitter, lens) from the same first random numbers. With a different seed, the reservoirs were computed for another ray than the visibility buffer's, and Shade traced a third one.
+
+- **The fix:** every stage calls `InitRandom(…, 0)` for the camera ray. After it, `RestirInitial` and `RestirSpatial` move to their own stream (`PcgHash(g_Seed ^ salt)`), as before.
+- **Check:** the mean at 64 spp (RIS, tone mapping off) is 56.10, the same as with the old seed; only the noise differs.
+
+### The boiling filter (the user's)
+
+RTXDI's filter, at the end of `RestirInitialRayGen` (after the temporal combination, before spatial reuse sees the reservoirs). Each reservoir's weight `p̂ · W` is compared with the mean of the non-zero ones in its wave (`WaveActiveSum`, `WaveActiveCountBits`: 32 pixels on NVIDIA). One above `mean · (10 / strength − 9)` is cleared. Setting `restir_boiling` (0 = off), the panel's *Boiling filter*, `GRAM_RESTIR_BOILING`.
+
+Bistro, RIS + temporal + spatial, initial visibility, with the fixed seeds; the reference is NEE at 256 spp (mean 58.61):
+
+| Strength (threshold) | Mean 1 spp raw | RMSE 1 spp, OIDN | Mean 256 spp (two runs) | RMSE 256 spp |
+|---|---|---|---|---|
+| off | 44.81 | 19.54 | 55.70 / 55.94 | 20.89 / 21.71 |
+| 0.2 (41× the mean, RTXDI's default) | 44.81 | 19.54 | 56.04 / 55.94 | 21.78 / 21.71 |
+| 0.5 (11×) | 43.92 | 19.22 | 53.91 / 53.94 | 19.71 / 19.76 |
+
+- **At 0.2 it never fires:** the 1-spp capture after 60 frames is bit-identical with and without it. No reservoir reaches 41 times its wave's mean.
+- **At 0.5 it fires.** The 256-spp RMSE falls by about 1.5–2 points, and the two runs agree (53.91 / 53.94, against 55.70 / 55.94 without it). The price is 3.5% less light, cut from the outliers.
+- **Cost:** none, 23.35 → 23.40 ms of RayTracing (DLSS RR Quality).
+
+**The defaults chosen (the user's, by eye with DLSS RR):** blotches still form at 0.3 and die out; at 0.7 none form. So the boiling filter is 0.7 by default (a threshold of 5.3× the wave's mean). `SceneSetup::IndirectClamp` = 1.0 on Sponza and both Bistros, for a more even noise; the test scenes (Cornell, the furnace) keep it off. What they cost in light (256 spp, two runs each):
+
+| Image | Mean | RMSE |
+|---|---|---|
+| NEE, no clamp (the truth) | 58.61 | |
+| NEE, clamp 1.0 | 55.71 (−5%) | 9.20 against the truth |
+| Spatial, boiling 0.7, clamp 1.0 | 49.01 / 49.01 (−12% against clamped NEE, −16% against the truth) | 14.86 / 14.88 against clamped NEE |
+| Same, 1 spp + OIDN | 48.13 | 16.56 against clamped NEE |
+
+The image is steadier (the two runs agree to two decimals) and darker. The unbiased combination would win the light back.
+
+**Next (2026-12-15):** find the 0.45% in RIS first, the simplest case (one stage more than NEE, no history). Then measure the bias again, and decide between accepting about 2% and going on to GI, or the unbiased combination (MIS weights, visibility per neighbour).

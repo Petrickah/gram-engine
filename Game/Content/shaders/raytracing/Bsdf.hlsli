@@ -122,8 +122,9 @@ static const uint g_LobeTransmission = 2;   // through glass
 // MaterialPdf describe; false for a pass through (transparency) and for glass, which shadow rays don't ask.
 bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 attenuation, out uint lobe, out bool opaquePart, out bool passThrough)
 {
-    attenuation = mat.Albedo;
     ray.Origin  = hit.Position;
+    attenuation = mat.Albedo;
+    lobe        = g_LobeDiffuse;
     opaquePart  = false;
     passThrough = false;
 
@@ -233,9 +234,7 @@ bool Scatter(in MaterialData mat, inout Ray ray, in HitRecord hit, out float3 at
     float3 direction = hit.Normal + RandomUnitVector(g_Seed);
     if (dot(direction, direction) < 1e-8f) direction = hit.Normal;
     ray.Direction = normalize(direction);
-
-    lobe       = g_LobeDiffuse;
-    opaquePart = true;
+    opaquePart    = true;
     return true;
 }
 

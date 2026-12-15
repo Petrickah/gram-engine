@@ -35,6 +35,9 @@ struct LightReservoir
 
 float TargetPdf(in HitRecord hit, in MaterialData mat, in float3 V, in LightSample lightSample, out float3 L, out float D)
 {
+    D = 0.0f;
+    L = hit.Normal;
+
     if (lightSample.InvPdf == 0.0f)
     {
         L = hit.Normal;
@@ -150,4 +153,20 @@ void StoreReservoir(RWTexture2D<float4> samples, RWTexture2D<float4> surfaces, u
 {
     samples [pixel] = float4(float(r.Y.Light), r.Y.Point);
     surfaces[pixel] = float4(r.W, r.M, depth, PackNormal(normal));
+}
+
+void BoilingFilter(inout LightReservoir r)
+{
+    if (Params.RestirBoiling <= 0) return;
+
+    float weight = r.PHat * r.W;
+    if (!isfinite(weight)) weight = 0;
+
+    const float sum   = WaveActiveSum(weight);                 // every pixel's weight, added up: the same result in all 32
+    const uint  count = WaveActiveCountBits(weight > 0.0f);    // how many of the 32 have weight > 0
+    if (count == 0) return;
+
+    const float mean       = sum / float(count);
+    const float multiplier = 10.0f / clamp(Params.RestirBoiling, 1e-6f, 1.0f) - 9.0f;
+    if (weight > mean * multiplier) r = (LightReservoir)0;
 }

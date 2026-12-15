@@ -87,9 +87,11 @@ float3 RandomCone(float3 axis, float cosMax, inout uint state)
     return normalize(t * (cos(phi) * sinTheta) + b * (sin(phi) * sinTheta) + axis * cosTheta);
 }
 
-uint InitRandom(uint2 pixel, uint width, uint frame)
+uint InitRandom(uint2 pixel, uint width, uint frame, uint pass)
 {
-    return PcgHash(pixel.y * width + pixel.x) ^ PcgHash(frame);
+    uint seed = PcgHash(pixel.y * width + pixel.x);
+    seed = PcgHash(seed ^ frame);
+    return PcgHash(seed ^ pass);
 }
 
 

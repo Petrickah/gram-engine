@@ -78,6 +78,7 @@ struct SceneSetup
     std::vector<std::string_view> LampSpots;        // like LampBulbs, a SpotLight instead: a spotlight's lens, shining along its normal
     float            LampPower    = 40.0f;           // the lamps' lights' starting power, W (the panel's Lamp power)
     float            LampTemperature = 0.0f;         // their starting colour temperature, K (the panel's Lamp temperature); 0: their own colours
+    float            IndirectClamp   = 0.0f;         // the panel's starting Indirect clamp; 0 = off (the test scenes: a clamp would hide what they measure)
 };
 
 // A material's colour while its textures aren't loaded: picked from its name, so one material has one colour wherever
@@ -318,7 +319,7 @@ static const std::array<SceneSetup, 9> s_Scenes
     SceneSetup { .Name  = "sponza",
                  .Transform = { .Position = { 12.0f, 2.0f, -0.4f }, .Rotation = { 5.0f, -90.0f, 0.0f }, .Scale = glm::vec3(1.0f) },
                  .Camera    = { .FovY = 55.0f, .FStop = 22.0f, .FocusDistance = 10.0f },
-                 .Sky       = { .Hdr = "textures/autumn_field_puresky_4k.hdr" }, .Caustics = false, .Scale = 0.01f, .RandomColors = false, .Exposure = 3.0f },
+                 .Sky       = { .Hdr = "textures/autumn_field_puresky_4k.hdr" }, .Caustics = false, .Scale = 0.01f, .RandomColors = false, .Exposure = 3.0f, .IndirectClamp = 1.0f },
     // Amazon Lumberyard's Bistro (Task 5.12; downloaded at configure time, Content/scenes/bistro/NOTICE.md), one folder
     // for both: the .mtl files reach the textures through ..\BuildingTextures\ and the like. In centimetres. The
     // street: 2.84 M triangles over 106 x 27 x 109 m; the bistro's room: 1.02 M over 14 x 4 x 15 m.
@@ -328,12 +329,12 @@ static const std::array<SceneSetup, 9> s_Scenes
                  .Sky       = { .Hdr = "textures/autumn_field_puresky_4k.hdr" }, .Caustics = false,
                  .Folder = "bistro", .File = "Exterior/exterior.obj", .Scale = 0.01f,
                  .LampBulbs = { "Streetlight_Support_Bulb" }, .LampShades = { "Streetlight_Glass", "Spotlight_Glass", "MASTER_Focus_Glass" },
-                 .LampSpots = { "Spotlight_Emissive", "MASTER_Light_Bulb" }, .LampPower = 300.0f },   // the street lights, the spotlights: no emission in the file; the facade's bulbs: area lights the glass crowded out
+                 .LampSpots = { "Spotlight_Emissive", "MASTER_Light_Bulb" }, .LampPower = 300.0f, .IndirectClamp = 1.0f },   // the street lights, the spotlights: no emission in the file; the facade's bulbs: area lights the glass crowded out
     SceneSetup { .Name  = "bistro-interior",
                  .Transform = { .Position = { 1.40f, 1.75f, -1.50f }, .Rotation = { 0.0f, 90.0f, 0.0f }, .Scale = glm::vec3(1.0f) },
                  .Camera    = { .FovY = 55.0f, .FStop = 22.0f, .FocusDistance = 5.0f },
                  .Sky       = { .Hdr = "textures/autumn_field_puresky_4k.hdr" }, .Caustics = false,
-                 .Folder = "bistro", .File = "Interior/interior.obj", .Scale = 0.01f, .Exposure = 2.0f },
+                 .Folder = "bistro", .File = "Interior/interior.obj", .Scale = 0.01f, .Exposure = 2.0f, .IndirectClamp = 1.0f },
 };
 
 // Which scene loads, first found: the one just picked in the Display panel (the application is made again for it,
@@ -483,6 +484,7 @@ private:
         scene.SetLampPower(m_Scene.LampPower);
         if (m_Scene.LampTemperature > 0.0f) scene.SetLampTemperature(m_Scene.LampTemperature);
         scene.SetExposure(m_Scene.Exposure);
+        scene.SetIndirectClamp(m_Scene.IndirectClamp);
         // GRAM_LIGHT_SAMPLING=nee|ris|temporal|spatial: how the first hit picks its light (ReSTIR DI, Task 5.11; the panel's Light sampling).
         if (const char* sampling = std::getenv("GRAM_LIGHT_SAMPLING"))
         {
@@ -500,6 +502,9 @@ private:
         // GRAM_RESTIR_VISIBILITY=0|1: initial visibility (the panel's checkbox; on by default).
         if (const char* visibility = std::getenv("GRAM_RESTIR_VISIBILITY"))
             scene.SetRestirVisibility(std::string_view(visibility) != "0");
+        // GRAM_RESTIR_BOILING=<0..1>: the boiling filter's strength (the panel's slider; 0 = off, the default).
+        if (const char* boiling = std::getenv("GRAM_RESTIR_BOILING"))
+            scene.SetRestirBoiling(std::strtof(boiling, nullptr));
 
 
         // The ray tracing pipeline, where the device has one: the scene's main path since Task 5.5 step 6.

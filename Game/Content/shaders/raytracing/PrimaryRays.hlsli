@@ -10,7 +10,7 @@ void PrimaryRayGen()
     const uint2 size  = DispatchRaysDimensions().xy;
     const uint2 pixel = DispatchRaysIndex().xy;
 
-    g_Seed = InitRandom(pixel, size.x, Params.FrameIndex);
+    g_Seed = InitRandom(pixel, size.x, Params.FrameIndex, 0u);
 
     float  depth         = 1e6f;   // along the camera's axis; 1e6 = sky
     float2 motion        = 0.0f;

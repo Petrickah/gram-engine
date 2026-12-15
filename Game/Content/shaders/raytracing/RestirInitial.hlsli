@@ -39,7 +39,7 @@ void RestirInitialRayGen()
     const uint2 pixel = DispatchRaysIndex().xy;
 
     // The pixel's camera ray, as PrimaryRays made it; then RIS's own random numbers, apart from the path's.
-    g_Seed = InitRandom(pixel, size.x, Params.FrameIndex);
+    g_Seed = InitRandom(pixel, size.x, Params.FrameIndex, 0u);
     const Ray ray = CalculateRay(Params, pixel, size);
     g_Seed = PcgHash(g_Seed ^ 0x5bd1e995u);
 
@@ -55,5 +55,6 @@ void RestirInitialRayGen()
             reservoir = ResampleLights(hit, mat, -1.0f * ray.Direction, LoadHistory(pixel, size));
     }
 
+    BoilingFilter(reservoir);
     StoreReservoir(Reservoir, ReservoirSurface, pixel, reservoir, Depth[pixel], normal);
 }

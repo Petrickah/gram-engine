@@ -9,7 +9,7 @@ void ShadeRayGen()
     const uint2 size  = DispatchRaysDimensions().xy;
     const uint2 pixel = DispatchRaysIndex().xy;
 
-    g_Seed = InitRandom(pixel, size.x, Params.FrameIndex);
+    g_Seed = InitRandom(pixel, size.x, Params.FrameIndex, 0u);
 
     float  roughness = 0.0f;
     float3 color     = 0.0f;

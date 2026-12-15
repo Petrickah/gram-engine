@@ -1125,6 +1125,7 @@ void RayTracingScene::UpdateParams()
         .RestirMaxHistory    = m_RestirMaxHistory,
         .RestirReset         = restirReset ? 1u : 0u,
         .RestirVisibility    = m_RestirVisibility ? 1u : 0u,
+        .RestirBoiling       = m_RestirBoiling,
         .RestirSpatialCount  = m_RestirSpatialCount,
         .RestirSpatialRadius = m_RestirSpatialRadius,
         .IndirectClamp       = m_IndirectClamp,
@@ -1151,6 +1152,7 @@ void RayTracingScene::AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings&
     add("light_sampling",        m_LightSampling == LightSampling::Nee ? std::string("NEE")
                                  : std::format("{}, {} candidates{}", samplings[static_cast<uint32_t>(m_LightSampling)], m_RestirCandidates,
                                                (m_RestirVisibility ? std::string(", initial visibility") : std::string())
+                                             + (m_RestirBoiling > 0.0f ? std::format(", boiling filter {:.2f}", m_RestirBoiling) : std::string())
                                              + (m_LightSampling >= LightSampling::Temporal ? std::format(", history {}x", m_RestirMaxHistory) : std::string())
                                              + (m_LightSampling == LightSampling::Spatiotemporal ? std::format(", {} neighbours within {:.0f} px", m_RestirSpatialCount, m_RestirSpatialRadius) : std::string())));
     add("indirect_clamp",        m_IndirectClamp > 0.0f ? std::format("{:.1f}", m_IndirectClamp) : std::string("off"));
@@ -1632,6 +1634,8 @@ void RayTracingScene::DrawRayTracerUI()
         changed |= ImGui::SliderScalar("Candidates", ImGuiDataType_U32, &m_RestirCandidates, &oneCandidate, &maxCandidates, "%u", ImGuiSliderFlags_Logarithmic);
         changed |= ImGui::Checkbox("Initial visibility", &m_RestirVisibility);
         ImGui::SetItemTooltip("A shadow ray to the kept candidate before last frame's reservoir sees it:\na hidden light weighs nothing, so the history keeps the visible ones.");
+        changed |= ImGui::SliderFloat("Boiling filter", &m_RestirBoiling, 0.0f, 1.0f, "%.2f");
+        ImGui::SetItemTooltip("A reservoir far brighter than its neighbours' mean is dropped (RTXDI's boiling filter):\nthe blotches reuse spreads. 0 = off; stronger, a lower threshold.");
         ImGui::BeginDisabled(m_LightSampling < LightSampling::Temporal);
         changed |= ImGui::SliderScalar("History (x candidates)", ImGuiDataType_U32, &m_RestirMaxHistory, &oneFrame, &maxHistory);
         ImGui::SetItemTooltip("Last frame's reservoir weighs at most this many times this frame's candidates:\nlonger, less noise; shorter, quicker to follow a change.");

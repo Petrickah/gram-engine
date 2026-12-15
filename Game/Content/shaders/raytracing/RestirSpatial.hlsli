@@ -2,8 +2,6 @@
 // ReservoirSurface, written by RestirInitialRayGen) combined with Params.RestirSpatialCount neighbours' within
 // Params.RestirSpatialRadius pixels, on the same surface (depth and normal: ReservoirSurface.zw), into
 // SpatialReservoir/SpatialReservoirSurface, which the shading reads. Traced only with spatial reuse (light_sampling 3).
-//
-// To be written (the user's). Until then the pixel's own reservoir is passed through, so the mode works.
 
 [shader("raygeneration")]
 void RestirSpatialRayGen()
@@ -12,7 +10,7 @@ void RestirSpatialRayGen()
     const uint2 pixel = DispatchRaysIndex().xy;
 
     // The pixel's camera ray, as PrimaryRays made it; then RIS's own random numbers, apart from the path's.
-    g_Seed = InitRandom(pixel, size.x, Params.FrameIndex);
+    g_Seed = InitRandom(pixel, size.x, Params.FrameIndex, 0u);
     const Ray ray = CalculateRay(Params, pixel, size);
     g_Seed = PcgHash(g_Seed ^ 0x68e31da4u);
 
@@ -50,6 +48,22 @@ void RestirSpatialRayGen()
                     }
                 }
             }
+
+            // if (s.W > 0.0f || s.PHat > 0.0f)
+            // {
+            //     Ray shadowRay;
+            //     shadowRay.Origin = hit.Position;
+            //     float shadowDistance;
+            //     LightIntensity(hit, s.Y, shadowRay.Direction, shadowDistance);
+            //     HitRecord blocker;
+            //     if (HitScene(shadowRay, 0.01f, shadowDistance, true, blocker))
+            //     {
+            //         s.WSum = 0.0f;
+            //         s.PHat = 0.0f;
+            //         s.W    = 0.0f;
+            //         s.M    = 0.01f;
+            //     }
+            // }
 
             StoreReservoir(SpatialReservoir, SpatialReservoirSurface, pixel, s, depth, N);
             reused = true;

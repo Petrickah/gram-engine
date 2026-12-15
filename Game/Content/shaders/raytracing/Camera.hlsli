@@ -27,6 +27,8 @@ Ray CalculateRay(in PassParams cam, uint2 pixel, uint2 size)
 
 bool PrimaryHit(in PassParams cam, uint2 pixel, uint2 size, out Ray ray, out HitRecord hit)
 {
+    hit = (HitRecord)0;
+
     float2 offset;
     if (cam.FixedJitter != 0) offset = cam.Jitter + 0.5f;
     else                      offset = 0.5f;

@@ -53,6 +53,7 @@ bool HitInstancesPipeline(in Ray ray, float tmin, float tmax, bool anyHit, out H
 // loop (its rays and its shadow rays), PrimaryRays' camera rays (docs/wave-3-kernel-performance.md).
 bool HitScene(in Ray ray, float tmin, float tmax, bool anyHit, out HitRecord hitRecord)
 {
+    hitRecord = (HitRecord)0;
     bool hit = HitInstancesPipeline(ray, tmin, tmax, anyHit, hitRecord);
 
     if (hit && anyHit) return true;   // a shadow ray: blocked already
