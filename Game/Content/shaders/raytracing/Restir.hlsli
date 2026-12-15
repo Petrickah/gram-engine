@@ -207,21 +207,27 @@ void StoreGiReservoir(RWTexture2D<float4> samples, RWTexture2D<float4> radiances
     surfaces [pixel] = float4(r.W, r.M, depth, packedNormal);
 }
 
-// The target p̂: how much light the sample brings, as Ouyang et al. weigh it (the luminance of L_o alone, the same
-// seen from any first surface: no BSDF in it, so the temporal combination needs no Jacobian).
-float GiTargetPdf(in GiReservoir r)
+// The target p̂: how much light the sample brings to this pixel's first surface, BSDF x cos x L_o, as a luminance.
+// Ouyang et al. weigh by L_o alone; without the BSDF a glossy surface (Bistro's doorstep, the scooter, the kerb) kept
+// samples its lobe hardly reaches, with a huge W, for tens of frames: black in most frames, white in one. Evaluated
+// where the reservoir is used (the pixel's own surface), so a sample from another frame or pixel is judged from here.
+// Without a surface (the sky) L_o alone: nothing is shaded there anyway.
+float GiTargetPdf(in GiReservoir r, bool hasSurface, in HitRecord hit, in MaterialData mat, float3 V)
 {
-    return Luminance(r.Radiance);
+    if (!hasSurface) return Luminance(r.Radiance);
+    const float3 L      = normalize(r.Point - hit.Position);
+    const float  cosine = saturate(dot(hit.Normal, L));
+    return Luminance(MaterialEval(mat, hit.Normal, V, L, true) * cosine * r.Radiance);
 }
 
 // `other` streamed into `s` (the user's, as DI's CombineReservoir in Restir.hlsli): its weight p̂ x W x M added to s.WSum,
-// its sample kept with probability weight / WSum, its M counted, and s.W = WSum / (M x p̂ of the kept sample). p̂ is the
-// same seen from any first surface (GiTargetPdf), so a reservoir from another pixel needs no correction here.
-void CombineGiReservoir(inout GiReservoir s, in GiReservoir other)
+// its sample kept with probability weight / WSum, its M counted, and s.W = WSum / (M x p̂ of the kept sample). p̂ is
+// judged from this pixel's surface (GiTargetPdf); a neighbour's W comes in through the caller's Jacobian.
+void CombineGiReservoir(inout GiReservoir s, in GiReservoir other, bool hasSurface, in HitRecord hit, in MaterialData mat, float3 V)
 {
     if (other.M > 0.0f)
     {
-        const float pHatHere = GiTargetPdf(other);
+        const float pHatHere = GiTargetPdf(other, hasSurface, hit, mat, V);
         const float w        = pHatHere * other.W * other.M;
         s.WSum += w;
         

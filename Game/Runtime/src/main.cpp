@@ -79,6 +79,11 @@ struct SceneSetup
     float            LampPower    = 40.0f;           // the lamps' lights' starting power, W (the panel's Lamp power)
     float            LampTemperature = 0.0f;         // their starting colour temperature, K (the panel's Lamp temperature); 0: their own colours
     float            IndirectClamp   = 0.0f;         // the panel's starting Indirect clamp; 0 = off (the test scenes: a clamp would hide what they measure)
+    // ReSTIR's starting modes (the panel's Light sampling and Global illumination). The scenes with many lights take
+    // DI temporal + GI spatial, the closest to the truth through DLSS RR (docs/interlude-5.5-why-restir.md); the test
+    // scenes keep NEE, the path tracer the others are measured against.
+    RayTracingScene::LightSampling LightSampling = RayTracingScene::LightSampling::Nee;
+    RayTracingScene::GiSampling    GiSampling    = RayTracingScene::GiSampling::Off;
 };
 
 // A material's colour while its textures aren't loaded: picked from its name, so one material has one colour wherever
@@ -319,7 +324,8 @@ static const std::array<SceneSetup, 9> s_Scenes
     SceneSetup { .Name  = "sponza",
                  .Transform = { .Position = { 12.0f, 2.0f, -0.4f }, .Rotation = { 5.0f, -90.0f, 0.0f }, .Scale = glm::vec3(1.0f) },
                  .Camera    = { .FovY = 55.0f, .FStop = 22.0f, .FocusDistance = 10.0f },
-                 .Sky       = { .Hdr = "textures/autumn_field_puresky_4k.hdr" }, .Caustics = false, .Scale = 0.01f, .RandomColors = false, .Exposure = 3.0f, .IndirectClamp = 1.0f },
+                 .Sky       = { .Hdr = "textures/autumn_field_puresky_4k.hdr" }, .Caustics = false, .Scale = 0.01f, .RandomColors = false, .Exposure = 3.0f, .IndirectClamp = 1.0f,
+                 .LightSampling = RayTracingScene::LightSampling::Temporal, .GiSampling = RayTracingScene::GiSampling::Spatiotemporal },
     // Amazon Lumberyard's Bistro (Task 5.12; downloaded at configure time, Content/scenes/bistro/NOTICE.md), one folder
     // for both: the .mtl files reach the textures through ..\BuildingTextures\ and the like. In centimetres. The
     // street: 2.84 M triangles over 106 x 27 x 109 m; the bistro's room: 1.02 M over 14 x 4 x 15 m.
@@ -329,12 +335,14 @@ static const std::array<SceneSetup, 9> s_Scenes
                  .Sky       = { .Hdr = "textures/autumn_field_puresky_4k.hdr" }, .Caustics = false,
                  .Folder = "bistro", .File = "Exterior/exterior.obj", .Scale = 0.01f,
                  .LampBulbs = { "Streetlight_Support_Bulb" }, .LampShades = { "Streetlight_Glass", "Spotlight_Glass", "MASTER_Focus_Glass" },
-                 .LampSpots = { "Spotlight_Emissive", "MASTER_Light_Bulb" }, .LampPower = 300.0f, .IndirectClamp = 1.0f },   // the street lights, the spotlights: no emission in the file; the facade's bulbs: area lights the glass crowded out
+                 .LampSpots = { "Spotlight_Emissive", "MASTER_Light_Bulb" }, .LampPower = 300.0f, .IndirectClamp = 1.0f,
+                 .LightSampling = RayTracingScene::LightSampling::Temporal, .GiSampling = RayTracingScene::GiSampling::Spatiotemporal },   // the street lights, the spotlights: no emission in the file; the facade's bulbs: area lights the glass crowded out
     SceneSetup { .Name  = "bistro-interior",
                  .Transform = { .Position = { 1.40f, 1.75f, -1.50f }, .Rotation = { 0.0f, 90.0f, 0.0f }, .Scale = glm::vec3(1.0f) },
                  .Camera    = { .FovY = 55.0f, .FStop = 22.0f, .FocusDistance = 5.0f },
                  .Sky       = { .Hdr = "textures/autumn_field_puresky_4k.hdr" }, .Caustics = false,
-                 .Folder = "bistro", .File = "Interior/interior.obj", .Scale = 0.01f, .Exposure = 2.0f, .IndirectClamp = 1.0f },
+                 .Folder = "bistro", .File = "Interior/interior.obj", .Scale = 0.01f, .Exposure = 2.0f, .IndirectClamp = 1.0f,
+                 .LightSampling = RayTracingScene::LightSampling::Temporal, .GiSampling = RayTracingScene::GiSampling::Spatiotemporal },
 };
 
 // Which scene loads at startup, first found: the command line's (`gram run -- --scene furnace`, set by CreateApplication
@@ -487,6 +495,8 @@ public:
         float clamp = m_Scene->IndirectClamp;
         if (const char* variable = std::getenv("GRAM_INDIRECT_CLAMP")) clamp = std::strtof(variable, nullptr);   // 0 = off: a measurement without the clamp's bias
         scene.SetIndirectClamp(clamp);
+        scene.SetLightSampling(m_Scene->LightSampling);
+        scene.SetGiSampling(m_Scene->GiSampling);
     }
 
     // The scene picked in the Display panel, at the start of the next frame (RayTracingScene's SetOnFrameStart: the

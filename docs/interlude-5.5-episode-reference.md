@@ -111,6 +111,11 @@ Wave 5 ended at 30 FPS on a Cornell box with a dragon. The image was clean when 
     - The elimination: a constant target, a 1-frame history and another seed didn't change it. Without history it vanished, and with the raw candidate as history it was fine.
     - The cause: a path that went through glass kept M = 0 instead of 1, so the history came through undiluted and the bounce was counted twice. One line.
     - After it, all three scenes within 0.4% (`comparisons/gi-cornell-bug.png`).
+  - **The dots on the doorstep, the kerb and the scooter (step 10):** seen by the user through RR once GI became the default.
+    - Fireflies held in the history: the candidate is now clamped like the path.
+    - Surfaces GI can't reuse (smooth, glass, transparent) counted as empty frames for their neighbours, and got their bounce twice: the doorstep's riser lost 18%, the far panes gained 4–8%.
+    - Fix: GI only on rough, opaque surfaces; elsewhere the path keeps its own bounce.
+    - After it, all three scenes within 0.6% of the path tracer, and the doorstep clean through RR.
 - **The result:** see the table below. GI brings back the ~3% that DI's combination darkens. With RR, DI temporal + GI is the closest image to the truth measured, at 29.3 FPS.
 
 ### 7. Switching scenes without restarting (2026-12-15)
@@ -128,7 +133,7 @@ Wave 5 ended at 30 FPS on a Cornell box with a dragon. The image was clean when 
   - 5.17: Bistro's frame rate (ray tracing is 25–31 of 29–35 ms);
   - 5.15: auto exposure;
   - 5.14: the spheres in hardware.
-- **Open for ReSTIR:** the unbiased combination (MIS weights instead of 1/M), GI's target with the BSDF.
+- **Open for ReSTIR:** the unbiased combination (MIS weights instead of 1/M).
 - **Next:** Wave 6, the rasterizer.
 
 ## Numbers in one table
@@ -138,11 +143,12 @@ Wave 5 ended at 30 FPS on a Cornell box with a dragon. The image was clean when 
 | The dragon's orbit, OIDN + temporal → RR Quality | 29.2 FPS | 89.6 FPS (Ultra Performance 176) |
 | Bistro exterior's frame, linear → binary search of the area lights | 760 ms | 21.9 ms |
 | Bistro exterior, 1-spp raw RMSE: NEE → ReSTIR DI temporal | 58.53 | 30.80 |
-| … → + ReSTIR GI spatial | 30.80 | 28.80 |
-| Bistro exterior, 1 spp + DLSS RR, RMSE: NEE → DI temporal + GI | 19.36 | 17.73 |
+| … → + ReSTIR GI spatial | 30.80 | 28.80 (27.85 after step 10) |
+| Bistro exterior, 1 spp + DLSS RR, RMSE: NEE → DI temporal + GI | 19.36 | 17.73 (18.25 after step 10) |
 | Bistro exterior, 1 spp + OIDN + temporal, RMSE: NEE → DI temporal + GI | 14.82 | 15.10 |
 | Pixels with a wrong "blocked" flag | ~88% | 0% |
 | ReSTIR GI on the Cornell box, 256 spp (path tracer: 68.24) | 77.16 (+13%) | 68.22 |
+| Bistro's doorstep riser, 128 spp, GI temporal (GI off: 60.12) | 49.23 | 60.12 |
 | Bistro exterior, RR Quality: NEE → DI temporal + GI spatial | 35.0 FPS | 29.3 FPS |
 | Bistro's loading, Release / Debug | — | 23 s / 92 s (Task 5.16) |
 

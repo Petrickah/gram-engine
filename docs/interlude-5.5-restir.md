@@ -413,3 +413,31 @@ The image is steadier (the two runs agree to two decimals) and darker. The unbia
 ## Step 9: ReSTIR GI (2026-12-15)
 
 Two stages more after `Shade`: `GiTemporal` and `GiSpatial` (`GiTemporal.hlsli`, `GiSpatial.hlsli`; `GRAM_GI`). The sample, the correctness tests that found two bugs, and the final measurements of every configuration are in `docs/interlude-5.5-why-restir.md`.
+
+## Step 10: the dots, and the surfaces GI doesn't reuse (2026-12-15)
+
+With DI temporal + GI spatial made the defaults (`SceneSetup::LightSampling`/`GiSampling`: Sponza and both Bistros), the user saw dots through RR: on the doorstep, the kerb with the menu and the scooter, still and in motion. Three causes, one after the other:
+
+1. **Fireflies held in the history.** The GI candidate's L_o was unclamped. The path's indirect clamp (`ClampIndirect`) clamps it only at shading. The reservoirs chose exactly the fireflies the clamp is there for (p̂ grows with them) and kept them for tens of frames. Now the candidate is clamped like the path, before it's divided by the bounce's throughput (`PathTracing.hlsli`). The dots are gone.
+2. **GI's target with the BSDF.** p̂ = luminance(BSDF × cos × L_o) at the pixel's surface (`GiTargetPdf`, `Restir.hlsli`). It was noted as open in step 9. It didn't change the means. The material check in GiSpatial stays: a neighbour's W is still 1 / its own BSDF's pdf.
+3. **Surfaces GI can't reuse.**
+   - The doorstep's riser darkened under reuse: 60.1 → 49.2 with temporal reuse, 43.5 with spatial (128 spp, clamp 1.0).
+   - The panes of the far building brightened by 4–8%.
+   - Two effects:
+     - *Smooth surfaces*: a sample from a pixel away, under another sub-pixel jitter, falls outside a narrow lobe.
+     - *Surfaces without a candidate* (smooth, glass, partly transparent) still stored M = 1 a frame. A neighbour reusing their history counted up to 30 empty frames, so its own sample was diluted. GiSpatial also added a neighbour's bounce to a pixel whose path had already brought its own, so that light was counted twice.
+   - Fix: `GiEligible` (roughness ≥ `g_GiMinRoughness` = 0.3, no transparency, no transmission). Elsewhere `Shade` stores M = 0, `GiTemporal` loads no history, `GiSpatial` adds nothing, and the path keeps its own bounce.
+
+Checked as in step 9, 256 spp without clamp (Bistro 128 spp, DI temporal):
+
+| | GI off | GI temporal | GI spatial |
+|---|---|---|---|
+| Furnace | 199.89 | 199.89 | 199.67 |
+| Cornell box | 68.24 | 68.23 | 68.23 |
+| Bistro, the riser | 70.69 | 70.73 | 70.69 |
+| Bistro, a far pane | 98.05 | 98.03 | 97.95 |
+| Bistro, whole image | 55.08 | 54.99 | 54.74 |
+
+With clamp 1.0, Bistro's riser: 60.12 / 60.12 / 59.99. Through RR, the doorstep's black blotch is gone.
+
+A lesson for the captures: raw accumulation needs `GRAM_DENOISER=oidn`. DLSS RR is the default where supported, and a batch ran through it by mistake (`disabled_passes: none`, 1280x720 in the `.json`). Check `"denoiser": "off"` in every capture's `.json`.

@@ -58,7 +58,13 @@ void GiTemporalRayGen()
     HitRecord hit;
     float packedNormal = -1.0f;
     const bool hasHit = LoadPrimaryHit(pixel, ray, hit);
-    if (hasHit) packedNormal = PackNormal(hit.Normal);
+    MaterialData mat = (MaterialData)0;
+    if (hasHit)
+    {
+        packedNormal = PackNormal(hit.Normal);
+        mat          = MaterialAt(hit);
+    }
+    const float3 V = -1.0f * ray.Direction;
     const float depth = GiSurface[pixel].z;
 
     // This frame's candidate (Shade's).
@@ -69,9 +75,11 @@ void GiTemporalRayGen()
     GiReservoir s       = (GiReservoir)0;
     GiReservoir history = (GiReservoir)0;
 
-    CombineGiReservoir(s, candidate);
-    if (hasHit && LoadGiHistory(history, pixel, size, hit.Normal))
-        CombineGiReservoir(s, history);
+    CombineGiReservoir(s, candidate, hasHit, hit, mat, V);
+    // Only where Shade's candidate counts (M > 0): a surface GI doesn't reuse (GiEligible) keeps an empty reservoir,
+    // with no history in it either.
+    if (hasHit && candidate.M > 0.0f && LoadGiHistory(history, pixel, size, hit.Normal))
+        CombineGiReservoir(s, history, hasHit, hit, mat, V);
     
     StoreGiReservoir(GiSample, GiRadiance, GiSurface, pixel, s, depth, packedNormal);
 }

@@ -25,13 +25,17 @@ void GiSpatialRayGen()
     if (Params.ShowGuide != 0) return;   // Shade's guides, already in Result
     if (Params.MarkNonFinite != 0 && Result[pixel].a == 0.5f) return;   // marked by Shade
 
-    GiReservoir s = (GiReservoir)0;
-    CombineGiReservoir(s, LoadGiReservoir(GiSample, GiRadiance, GiSurface, pixel));
-
     HitRecord hit;
     const bool hasHit = LoadPrimaryHit(pixel, ray, hit);
+    MaterialData mat = (MaterialData)0;
+    if (hasHit) mat = MaterialAt(hit);
+    const float3 V = -1.0f * ray.Direction;
 
-    if (Params.GiSampling == 3 && hasHit && surface.w >= 0.0f)
+    GiReservoir s = (GiReservoir)0;
+    CombineGiReservoir(s, LoadGiReservoir(GiSample, GiRadiance, GiSurface, pixel), hasHit, hit, mat, V);
+
+    // surface.y, M: 0 where GI doesn't reuse (GiEligible); the path already brought that pixel its bounce.
+    if (Params.GiSampling == 3 && hasHit && surface.w >= 0.0f && surface.y > 0.0f)
     {
         const float depth = surface.z;
         const float3 N    = hit.Normal;
@@ -57,8 +61,9 @@ void GiSpatialRayGen()
             g_Seed = saved;
             HitRecord qHit;
             if (!LoadPrimaryHit(qPixel, qRay, qHit)) continue;
-            // The same material: a neighbour's W is 1 / its own BSDF's pdf, and p̂ (L_o alone) doesn't see the BSDF. A
-            // window's pane (a small opaque share, a tiny pdf, a huge W) reused by the wall around it lit every frame.
+            // The same material: a neighbour's W is 1 / its own BSDF's pdf, which the 1/M combination keeps whatever
+            // p̂ says. A window's pane (a small opaque share, a tiny pdf, a huge W) reused by the wall around it lit
+            // every frame.
             if (qHit.MaterialIndex != hit.MaterialIndex) continue;
 
             // 4. Its reservoir, its weight corrected for my point (the Jacobian); a sky sample is a direction, no J
@@ -77,7 +82,7 @@ void GiSpatialRayGen()
             }
 
             // 5. Into the draw
-            CombineGiReservoir(s, q);
+            CombineGiReservoir(s, q, hasHit, hit, mat, V);
         }
 
         // Do I actually see the sample I chose? If a wall is in between, its light doesn't reach me.
@@ -94,7 +99,6 @@ void GiSpatialRayGen()
     }
 
     if (!hasHit || s.M <= 0.0f || s.W <= 0.0f) return;
-    const MaterialData mat = MaterialAt(hit);
     float4 color = Result[pixel];
     color.rgb += GiContribution(hit, mat, -1.0f * ray.Direction, s.Point, s.Radiance, s.W) * Params.SampleScale;
     Result[pixel] = color;

@@ -44,8 +44,8 @@ void ShadeRayGen()
         const float3 sampleColor = RayColor(ray, first && useReservoir, reservoir,
                                             firstAlbedo, firstNormal, firstSpecular, firstRoughness, sampleBlocked, sampleGi);
         // ReSTIR GI: the first sample's bounce goes into the GI reservoir, added back by GiSpatial; only its direct
-        // light here. Without a candidate (the sky, glass, a path that stopped) the path's whole light, as without GI.
-        // gi is kept whatever the candidate: one that isn't Valid still has its Surface (M = 1, W = 0, below).
+        // light here. Without a candidate (the sky, a surface GI doesn't reuse, a path that stopped) the path's whole
+        // light, as without GI. gi is kept whatever the candidate: one that isn't Valid may still have its Surface (M = 1).
         if (first && Params.GiSampling != 0) gi = sampleGi;
         if (first && Params.GiSampling != 0 && sampleGi.Valid) color += sampleGi.Direct * Params.SampleScale;
         else                                                    color += sampleColor     * Params.SampleScale;
@@ -56,12 +56,12 @@ void ShadeRayGen()
         if (first) blocked = sampleBlocked;
     }
 
-    // ReSTIR GI's reservoir for this pixel: the candidate alone (M = 1). Its target p̂ = the luminance of L_o; drawn with
-    // density Pdf, its RIS weight is p̂ / Pdf, so W = weight / (M p̂) = 1 / Pdf. A bounce drawn through the surface's
-    // other part (glass, a pass through: its light is in Result, the path's) still counts, M = 1 with W = 0: it brought
-    // the opaque part nothing, and without it the history would add that part's light again in those frames (+5% on
-    // Bistro). M = 0 only on the sky, where nothing was drawn. GiTemporal combines it with the history, GiSpatial with
-    // the neighbours, and adds BSDF x cos x L_o x W to the image.
+    // ReSTIR GI's reservoir for this pixel: the candidate alone (M = 1). Drawn with density Pdf, its RIS weight is
+    // p̂ / Pdf, so W = weight / (M p̂) = 1 / Pdf. A surface GI reuses (GiEligible) always counts, even when its bounce
+    // brought nothing (a path that stopped: M = 1 with W = 0); without it the history would add the light again in those
+    // frames (+5% on Bistro, when glass still counted). M = 0 on the sky and on the surfaces GI doesn't reuse, whose
+    // path keeps its own bounce. GiTemporal combines it with the history, GiSpatial with the neighbours, and adds
+    // BSDF x cos x L_o x W to the image.
     if (Params.GiSampling != 0)
     {
         float W = 0.0f;

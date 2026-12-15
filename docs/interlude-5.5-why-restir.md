@@ -106,7 +106,26 @@ The bias appeared only when the history was itself a combined reservoir.
 
 All within the ~2% the measurement itself varies by (`docs/interlude-5.5-restir.md`, step 8: *The 256-spp captures aren't repeatable*). Picture: `comparisons/gi-cornell-bug.png`.
 
-**2. The glowing window frames (Bistro, spatial).** With spatial reuse, every window frame of the brick building and the balcony door glowed (`comparisons/gi-windows-glow.png`). A wall pixel next to a window borrowed the window pane's reservoir: same depth, same normal, so it passed the neighbour test. The pane is mostly glass, so the opaque part that GI samples has a tiny probability, and its W (one over that probability) is huge. On the pane that's balanced by the pane's equally tiny BSDF; on the wall, a full diffuse BSDF times the pane's huge W lit the frame. The target (the luminance of L_o) can't see that, since it doesn't include the material. Neighbours with another material are now rejected: 60.97 → 58.47 at 256 spp, the same as temporal. The proper cure, a target that includes the BSDF, is noted for later.
+**2. The glowing window frames (Bistro, spatial).** With spatial reuse, every window frame of the brick building and the balcony door glowed (`comparisons/gi-windows-glow.png`). A wall pixel next to a window borrowed the window pane's reservoir: same depth, same normal, so it passed the neighbour test. The pane is mostly glass, so the opaque part that GI samples has a tiny probability, and its W (one over that probability) is huge. On the pane that's balanced by the pane's equally tiny BSDF; on the wall, a full diffuse BSDF times the pane's huge W lit the frame. The target (the luminance of L_o) can't see that, since it doesn't include the material. Neighbours with another material are now rejected: 60.97 → 58.47 at 256 spp, the same as temporal. GI's target now includes the BSDF (step 10), but the check stays: a neighbour's W is still one over its own material's density.
+
+**3. Dots, a dark doorstep, bright panes (Bistro, after GI became the default).** Through RR the user saw coloured dots on the doorstep, the kerb and the scooter. The doorstep's riser lost light under reuse (60.1 → 49.2 temporal, 43.5 spatial, at 128 spp), and the far building's panes gained 4–8%.
+
+- *The dots:* the GI candidate's light wasn't clamped like the path's, so the reservoirs picked the fireflies and kept them for many frames. It's clamped now.
+- *The riser:* on a smooth surface the material reflects in a narrow lobe. A sample borrowed from one pixel away, under another sub-pixel jitter, falls outside it, and its light is lost.
+- *The panes, and the root of both:* surfaces with no GI candidate (smooth, glass, transparent) still counted M = 1 a frame.
+  - A neighbour borrowing their history counted up to 30 empty frames, which diluted its own sample.
+  - GiSpatial added a neighbour's bounce to such a pixel, whose path had already brought its own, so that light was counted twice.
+- *The fix:* GI reuses only rough, opaque surfaces (`GiEligible`: roughness ≥ 0.3). Elsewhere the reservoir is empty (M = 0) and the path keeps its own bounce.
+
+| 256 spp, no clamp (Bistro 128 spp) | GI off | GI temporal | GI spatial |
+|---|---|---|---|
+| Furnace | 199.89 | 199.89 | 199.67 |
+| Cornell box | 68.24 | 68.23 | 68.23 |
+| Bistro, the riser | 70.69 | 70.73 | 70.69 |
+| Bistro, a far pane | 98.05 | 98.03 | 97.95 |
+| Bistro, whole image | 55.08 | 54.99 | 54.74 |
+
+Details: `docs/interlude-5.5-restir.md`, step 10.
 
 ## What it gives, and what it costs
 
@@ -122,6 +141,8 @@ One frame at 1 spp, after 60 warm-up frames (the reservoirs' history built, the 
 | DI spatial, boiling 0.7, + GI spatial | 46.16 / 30.15 | 51.53 / 17.52 | 48.87 / 21.05 |
 | DI spatial, no boiling | 44.76 / 32.61 | 51.74 / 17.39 | 49.61 / 20.93 |
 | DI spatial, no boiling, + GI spatial | 48.15 / 30.36 | 53.18 / 17.15 | 51.12 / 20.50 |
+
+These were measured before the fix of bug 3. Measured again after it, DI temporal + GI spatial gives 48.92 / **27.85** raw and 52.02 / **18.25** through RR: better raw, slightly worse through RR than before the fix, but still better than NEE's 19.36. The old 17.73 was partly helped by the light counted twice.
 
 The same configurations converged (256 spp accumulated, clamp 1.0; NEE with the clamp is 55.71, the truth without it 58.61):
 
@@ -164,11 +185,10 @@ Every number above is one frame of a **still camera**, after 60 warm-up frames. 
 
 ## Where it stands
 
-- **For realism in real time, the candidate configuration is ReSTIR DI temporal + ReSTIR GI spatial, through DLSS RR:** the best still image measured, 29.3 FPS on Bistro's exterior, within 1% of NEE's converged brightness. To be confirmed by eye in motion against DI spatial with the boiling filter.
-- **Correctness:** GI is verified against the path tracer on three scenes (furnace, Cornell box, Bistro without clamp: all within 0.4%). DI's remaining −3 to −4% is the known bias of the 1/M combination.
+- **For realism in real time, the candidate configuration is ReSTIR DI temporal + ReSTIR GI spatial, through DLSS RR:** the best still image measured through RR (18.25 against NEE's 19.36 after step 10), 29.3 FPS on Bistro's exterior. To be confirmed by eye in motion against DI spatial with the boiling filter.
+- **Correctness:** GI is verified against the path tracer on three scenes (furnace, Cornell box, Bistro without clamp: all within 0.6%, after step 10's fix). DI's remaining −3 to −4% is the known bias of the 1/M combination.
 - **Open:**
   - the unbiased combination (MIS weights) for DI and GI;
-  - GI's target with the BSDF in it, which would make the material check unnecessary;
   - a boiling filter for GI, if blotches show in motion;
   - the frame rate (Task 5.17): RayTracing is 25–31 of 29–35 ms; the GPU's ray tracing is the limit, not ReSTIR.
 

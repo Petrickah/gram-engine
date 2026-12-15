@@ -203,7 +203,7 @@ bool ContinuePath(inout PathState s, inout Ray ray, in HitRecord hit, in Materia
 // leaving the second surface x_s towards the first is L_o = (radiance at the end - radiance before) / T1.
 struct GiCandidate
 {
-    bool   Surface;    // the camera's ray hit something: a bounce was drawn there, whatever it became (M = 1)
+    bool   Surface;    // the camera's ray hit a surface GI reuses (GiEligible): a bounce was drawn there, whatever it became (M = 1)
     bool   Valid;      // the first surface scattered from its opaque part (not glass, not a pass through) and the path went on
     float3 Direct;     // the path's light up to that bounce: the first surface's emission and its direct light
     float3 Point;      // x_s, the bounce's hit; on the sky, a point far along the direction
@@ -211,6 +211,23 @@ struct GiCandidate
     float3 Radiance;   // L_o, the light leaving x_s towards the first surface (unclamped)
     float  Pdf;        // the density the bounce's direction was drawn with, as MaterialPdf gives it
 };
+
+// The surfaces ReSTIR GI reuses: rough and opaque. Elsewhere the path tracer's own bounce stays, and the reservoir is
+// empty (M = 0): a neighbour reusing it gains nothing, and GiSpatial adds nothing to the image.
+// - Smooth (roughness under g_GiMinRoughness): a narrow lobe. A sample taken one pixel away, under another sub-pixel
+//   jitter, falls outside it here, and the bounce's light was lost: Bistro's doorstep riser, 60.1 -> 49.2 with temporal
+//   reuse, 43.5 with spatial.
+// - Glass or partly transparent: the candidate exists only in the frames where the opaque part was drawn; the panes of
+//   Bistro's far building came out 4-8% brighter.
+// Both measured with M = 1 on these surfaces, which was the other half of the bug: a neighbour reusing their history
+// counted up to 30 empty frames (its own sample diluted: Cornell's edges darker), and GiSpatial added a neighbour's
+// bounce to a pixel whose path had already brought its own (Task 5.11 step 10).
+static const float g_GiMinRoughness = 0.3f;
+
+bool GiEligible(in MaterialData mat)
+{
+    return mat.Roughness >= g_GiMinRoughness && mat.Transparency == 0.0f && mat.Transmission == 0.0f;
+}
 
 // One path's light: its rays (the HitScene at the top of the loop) and, at each opaque hit, one shadow ray to one
 // light (at the first hit the reservoir's, with ReSTIR). Called once per shader (see HitScene for why).
@@ -254,7 +271,7 @@ float3 RayColor(in Ray ray, bool useReservoir, in LightReservoir reservoir,
         }
 
         const MaterialData mat = MaterialAt(hit);
-        if (bounce == 0) gi.Surface = true;
+        if (bounce == 0) gi.Surface = GiEligible(mat);
 
         AddEmission(s, ray, hit, mat, caustic);
         if (mat.Transparency < 1.0f)   // clear glass has nothing to ask
@@ -284,7 +301,7 @@ float3 RayColor(in Ray ray, bool useReservoir, in LightReservoir reservoir,
 
         // ReSTIR GI: after the first surface's bounce was drawn. LastPdf > 0 only when it came from the opaque part
         // (ContinuePath: MaterialPdf of the direction), which is what the candidate's reuse can evaluate again.
-        if (bounce == 0 && s.LastPdf > 0.0f)
+        if (bounce == 0 && s.LastPdf > 0.0f && gi.Surface)
         {
             giCapture    = true;
             gi.Direct    = s.Radiance;
@@ -294,9 +311,14 @@ float3 RayColor(in Ray ray, bool useReservoir, in LightReservoir reservoir,
     }
 
     // ReSTIR GI: what came back through the bounce, divided by the bounce's throughput (per channel; 0 where it's 0).
+    // Clamped first as ClampIndirect clamps the path's indirect light: unclamped, the reservoirs picked exactly the
+    // fireflies the clamp is there for (p̂ grows with them), kept them for tens of frames and only clamped them when
+    // shading: dark surfaces with white specks (Bistro's doorstep, the scooter, the kerb).
     if (giCapture)
     {
-        const float3 through = s.Radiance - gi.Direct;
+        float3 through = s.Radiance - gi.Direct;
+        if (Params.IndirectClamp > 0.0f && Luminance(through) > Params.IndirectClamp)
+            through *= Params.IndirectClamp / Luminance(through);
         gi.Radiance = float3(giThroughput.r > 0.0f ? through.r / giThroughput.r : 0.0f,
                              giThroughput.g > 0.0f ? through.g / giThroughput.g : 0.0f,
                              giThroughput.b > 0.0f ? through.b / giThroughput.b : 0.0f);
