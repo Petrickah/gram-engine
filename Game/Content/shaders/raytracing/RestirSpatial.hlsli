@@ -49,21 +49,21 @@ void RestirSpatialRayGen()
                 }
             }
 
-            // if (s.W > 0.0f || s.PHat > 0.0f)
-            // {
-            //     Ray shadowRay;
-            //     shadowRay.Origin = hit.Position;
-            //     float shadowDistance;
-            //     LightIntensity(hit, s.Y, shadowRay.Direction, shadowDistance);
-            //     HitRecord blocker;
-            //     if (HitScene(shadowRay, 0.01f, shadowDistance, true, blocker))
-            //     {
-            //         s.WSum = 0.0f;
-            //         s.PHat = 0.0f;
-            //         s.W    = 0.0f;
-            //         s.M    = 0.01f;
-            //     }
-            // }
+            if (s.W > 0.0f || s.PHat > 0.0f)
+            {
+                Ray shadowRay;
+                shadowRay.Origin = hit.Position;
+                float shadowDistance;
+                LightIntensity(hit, s.Y, shadowRay.Direction, shadowDistance);
+                HitRecord blocker;
+                if (HitScene(shadowRay, 0.01f, shadowDistance, true, blocker))
+                {
+                    s.WSum = 0.0f;
+                    s.PHat = 0.0f;
+                    s.W    = 0.0f;
+                    s.M    = 0.01f;
+                }
+            }
 
             StoreReservoir(SpatialReservoir, SpatialReservoirSurface, pixel, s, depth, N);
             reused = true;

@@ -409,3 +409,7 @@ Bistro, RIS + temporal + spatial, initial visibility, with the fixed seeds; the 
 The image is steadier (the two runs agree to two decimals) and darker. The unbiased combination would win the light back.
 
 **Next (2026-12-15):** find the 0.45% in RIS first, the simplest case (one stage more than NEE, no history). Then measure the bias again, and decide between accepting about 2% and going on to GI, or the unbiased combination (MIS weights, visibility per neighbour).
+
+## Step 9: ReSTIR GI (2026-12-15)
+
+Two stages more after `Shade`: `GiTemporal` and `GiSpatial` (`GiTemporal.hlsli`, `GiSpatial.hlsli`; `GRAM_GI`). The sample, the correctness tests that found two bugs, and the final measurements of every configuration are in `docs/interlude-5.5-why-restir.md`.

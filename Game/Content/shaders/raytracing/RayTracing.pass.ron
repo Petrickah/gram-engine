@@ -5,6 +5,8 @@
 //   RestirInitialRayGen (RestirInitial.hlsli)  ReSTIR DI's candidates and last frame's reservoir (no rays); not under NEE
 //   RestirSpatialRayGen (RestirSpatial.hlsli)  the neighbours' reservoirs (no rays); only with spatial reuse
 //   ShadeRayGen         (Shade.hlsli)          the paths from the visibility buffer, the image and the guides
+//   GiTemporalRayGen    (GiTemporal.hlsli)     ReSTIR GI: Shade's candidate combined with last frame's reservoir; only with gi_sampling
+//   GiSpatialRayGen     (GiSpatial.hlsli)      ReSTIR GI: the neighbours' reservoirs (gi_sampling 3), then the image; only with gi_sampling
 // Then the hit groups every TraceRay uses. Entry points in the order the shader stages are made (VulkanShader::RayTracing).
 Pass(
     name: "RayTracing",
@@ -14,6 +16,8 @@ Pass(
         RayGen("RestirInitialRayGen"),
         RayGen("RestirSpatialRayGen"),
         RayGen("ShadeRayGen"),
+        RayGen("GiTemporalRayGen"),
+        RayGen("GiSpatialRayGen"),
         Miss("Miss"),
         ClosestHit("ClosestHit"),
         AnyHit("AnyHit"),
@@ -70,7 +74,7 @@ Pass(
                                                          // 1 = RR's (diffuse albedo, specular albedo, roughness in the normal's alpha, this frame's own)
         Field(name: "fixed_jitter",         ty: U32),    // 1: every camera ray of the frame through the same point of its pixel, `jitter`; 0: a random one each
         Field(name: "jitter",               ty: Vec2),   // pixels from the pixel's centre, in [-0.5, 0.5) (a Halton(2, 3) sequence)
-        Field(name: "show_guide",           ty: U32),    // a check: 0 = the image; 1 diffuse albedo, 2 specular albedo, 3 normal, 4 roughness, 5 the reservoir's light (a colour per index), 6 its M (over candidates x history), written into `result`
+        Field(name: "show_guide",           ty: U32),    // a check: 0 = the image; 1 diffuse albedo, 2 specular albedo, 3 normal, 4 roughness, 5 the reservoir's light (a colour per index), 6 its M (over candidates x history), 7 the GI candidate's L_o, 8 its x_s, 9 the GI reservoir's M, written into `result`
         // Russian roulette (Task 5.12, Bistro's closed room kept every path to its limits): past roulette_start bounces, a path
         // goes on with a probability from its throughput, divided by it when it does, so the image stays the same on average.
         Field(name: "roulette",             ty: U32),    // 1: on
@@ -88,6 +92,13 @@ Pass(
         Field(name: "restir_spatial_radius", ty: F32),    // spatial reuse: how far they are looked for, in pixels (30)
         // Fireflies (the wine glasses): a sample's light after the first bounce capped at this luminance, its colour kept; 0 = no cap.
         Field(name: "indirect_clamp",       ty: F32),
+        // ReSTIR GI (Task 5.11, docs/interlude-5.5-restir.md): the first hit's bounced light from a reservoir of secondary
+        // hits per pixel (Ouyang et al. 2021), instead of the path's own.
+        Field(name: "gi_sampling",          ty: U32),    // 0 off (the path's own bounce), 1 the candidate alone (no reuse: the path tracer's image), 2 + temporal reuse, 3 + temporal and spatial reuse
+        Field(name: "gi_reset",             ty: U32),    // 1: the GI history holds nothing usable (the first frame, a resize, another mode or scene)
+        Field(name: "gi_max_history",       ty: U32),    // last frame's GI reservoir counts at most this many samples (its M capped)
+        Field(name: "gi_spatial_count",     ty: U32),    // spatial reuse: how many neighbours each pixel asks
+        Field(name: "gi_spatial_radius",    ty: F32),    // spatial reuse: how far they are looked for, in pixels
     ],
     buffers: [
         Buffer(name: "spheres", element: "SphereData", fields: [
@@ -202,5 +213,16 @@ Pass(
         // Spatial reuse's reservoirs (step 5): RestirSpatialRayGen's output, the shading's input and the next frame's history then.
         Storage(name: "spatial_reservoir",         format: Rgba32f),
         Storage(name: "spatial_reservoir_surface", format: Rgba32f),
+        // ReSTIR GI's reservoir per pixel, 12 floats, laid out by the shader (suggested: gi_sample = the secondary hit's
+        // position x_s and its packed normal n_s; gi_radiance = the light leaving x_s towards the first hit, L_o, and a
+        // spare; gi_surface = W, M, the first hit's depth and packed normal, as reservoir_surface). Written by Shade (the
+        // candidate), GiTemporal (combined with the history); GiSpatial reads them and writes the image only. Copied after
+        // the dispatch into prev_gi_*, the next frame's history: the temporal output, so spatial reuse can't feed back.
+        Storage(name: "gi_sample",           format: Rgba32f),
+        Storage(name: "gi_radiance",         format: Rgba32f),
+        Storage(name: "gi_surface",          format: Rgba32f),
+        Storage(name: "prev_gi_sample",      format: Rgba32f),
+        Storage(name: "prev_gi_radiance",    format: Rgba32f),
+        Storage(name: "prev_gi_surface",     format: Rgba32f),
     ],
 )

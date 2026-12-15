@@ -162,6 +162,14 @@ bool RayTracingPass::OnRecord(vk::CommandBuffer cmd, Gram::VulkanPass::Context c
         barrier();
     }
     trace(Shade);
+    // ReSTIR GI (Task 5.11): Shade's candidates combined with their history, then the neighbours and the image.
+    if (m_Scene.GetGiSampling() != RayTracingScene::GiSampling::Off)
+    {
+        barrier();
+        trace(GiTemporal);
+        barrier();
+        trace(GiSpatial);
+    }
 
     m_Scene.CopyReservoirs(cmd);   // ReSTIR DI (Task 5.11): this frame's reservoirs, the next one's history
     return true;

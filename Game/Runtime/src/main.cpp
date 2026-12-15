@@ -484,7 +484,9 @@ public:
         scene.SetLampPower(m_Scene->LampPower);
         if (m_Scene->LampTemperature > 0.0f) scene.SetLampTemperature(m_Scene->LampTemperature);
         scene.SetExposure(m_Scene->Exposure);
-        scene.SetIndirectClamp(m_Scene->IndirectClamp);
+        float clamp = m_Scene->IndirectClamp;
+        if (const char* variable = std::getenv("GRAM_INDIRECT_CLAMP")) clamp = std::strtof(variable, nullptr);   // 0 = off: a measurement without the clamp's bias
+        scene.SetIndirectClamp(clamp);
     }
 
     // The scene picked in the Display panel, at the start of the next frame (RayTracingScene's SetOnFrameStart: the
@@ -553,6 +555,19 @@ private:
         // GRAM_RESTIR_VISIBILITY=0|1: initial visibility (the panel's checkbox; on by default).
         if (const char* visibility = std::getenv("GRAM_RESTIR_VISIBILITY"))
             scene.SetRestirVisibility(std::string_view(visibility) != "0");
+        // GRAM_GI=off|initial|temporal|spatial: ReSTIR GI (the panel's Global illumination; off by default).
+        if (const char* gi = std::getenv("GRAM_GI"))
+        {
+            const std::string_view value(gi);
+            if      (value == "off")      scene.SetGiSampling(RayTracingScene::GiSampling::Off);
+            else if (value == "initial")  scene.SetGiSampling(RayTracingScene::GiSampling::Initial);
+            else if (value == "temporal") scene.SetGiSampling(RayTracingScene::GiSampling::Temporal);
+            else if (value == "spatial")  scene.SetGiSampling(RayTracingScene::GiSampling::Spatiotemporal);
+            else GramWarning("GRAM_GI={}: not off, initial, temporal or spatial", value);
+        }
+        // GRAM_GI_HISTORY=<frames>: last frame's GI M capped at this (the panel's History; 30 by default).
+        if (const char* history = std::getenv("GRAM_GI_HISTORY"))
+            scene.SetGiMaxHistory(static_cast<uint32_t>(std::strtoul(history, nullptr, 10)));
         // GRAM_RESTIR_BOILING=<0..1>: the boiling filter's strength (the panel's slider; 0 = off, the default).
         if (const char* boiling = std::getenv("GRAM_RESTIR_BOILING"))
             scene.SetRestirBoiling(std::strtof(boiling, nullptr));

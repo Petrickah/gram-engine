@@ -146,13 +146,15 @@ RayTracingScene::RayTracingScene(const SkySetup& sky, Gram::VulkanDevice& device
     // ReSTIR DI's reservoirs (Task 5.11): written by the shader, copied into last frame's after it (CopyReservoirs).
     constexpr vk::ImageUsageFlags reservoirUsage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst;
     for (std::shared_ptr<Gram::VulkanRenderTarget>* reservoir : { &m_Reservoir, &m_ReservoirSurface, &m_PrevReservoir, &m_PrevReservoirSurface,
-                                                                  &m_SpatialReservoir, &m_SpatialReservoirSurface })
+                                                                  &m_SpatialReservoir, &m_SpatialReservoirSurface,
+                                                                  &m_GiSample, &m_GiRadiance, &m_GiSurface, &m_PrevGiSample, &m_PrevGiRadiance, &m_PrevGiSurface })
         *reservoir = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32G32B32A32Sfloat, reservoirUsage) : nullptr;
     // The visibility buffer (Task 5.11): written by the first stage, read by the others; nothing else sees it.
     for (std::shared_ptr<Gram::VulkanRenderTarget>* visibility : { &m_HitObject, &m_HitInfo })
         *visibility = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32G32B32A32Sfloat, vk::ImageUsageFlagBits::eStorage) : nullptr;
     GramCheckVoid(m_OutputColor && m_OutputAlbedo && m_OutputNormal && m_OutputDepth && m_OutputMotion && m_OutputSpecular && m_Reservoir && m_ReservoirSurface && m_PrevReservoir && m_PrevReservoirSurface
-               && m_SpatialReservoir && m_SpatialReservoirSurface && m_HitObject && m_HitInfo, "the output images were not created; no render target recieved");
+               && m_SpatialReservoir && m_SpatialReservoirSurface && m_HitObject && m_HitInfo
+               && m_GiSample && m_GiRadiance && m_GiSurface && m_PrevGiSample && m_PrevGiRadiance && m_PrevGiSurface, "the output images were not created; no render target recieved");
 
     // The per-frame buffers, host-visible: Upload writes this frame's copy.
     m_SphereBuffers   = Gram::VulkanBuffer::Create<Gram::StorageBuffer<SphereData>>  (device, m_SphereCount);
@@ -201,6 +203,7 @@ void RayTracingScene::Reload(const SkySetup& sky)
 
     m_SoftwareMeshes.reset();   // Record packs the meshes again (waited for above)
     m_ReservoirsValid = false;  // the reservoirs hold the old scene's lights
+    m_GiValid         = false;  // ... and the GI reservoirs its surfaces
     m_BindGeneration++;
     m_SceneChanged = true;
 }
@@ -488,7 +491,8 @@ bool RayTracingScene::Record(vk::CommandBuffer, Gram::VulkanPass::Context ctx)
     m_RenderExtentForced = forced.has_value();
     for (const std::shared_ptr<Gram::VulkanRenderTarget>& output : { m_OutputColor, m_OutputAlbedo, m_OutputNormal, m_OutputDepth, m_OutputMotion, m_OutputSpecular,
                                                                       m_Reservoir, m_ReservoirSurface, m_PrevReservoir, m_PrevReservoirSurface,
-                                                                      m_SpatialReservoir, m_SpatialReservoirSurface, m_HitObject, m_HitInfo })
+                                                                      m_SpatialReservoir, m_SpatialReservoirSurface, m_HitObject, m_HitInfo,
+                                                                      m_GiSample, m_GiRadiance, m_GiSurface, m_PrevGiSample, m_PrevGiRadiance, m_PrevGiSurface })
     {
         if (forced) output->RequestExtent(*forced);
         else        output->RequestExtent(target, m_Quality.RenderScale);
@@ -521,6 +525,15 @@ static void CopyImage(vk::CommandBuffer cmd, Gram::VulkanRenderTarget& source, G
 // they were made (not under NEE): the history is then valid for the next frame's UpdateParams.
 void RayTracingScene::CopyReservoirs(vk::CommandBuffer cmd)
 {
+    // ReSTIR GI's: GiTemporal's output (the temporal reuse's, not the spatial one's), whatever DI does.
+    if (m_GiSampling != GiSampling::Off)
+    {
+        CopyImage(cmd, *m_GiSample,   *m_PrevGiSample);
+        CopyImage(cmd, *m_GiRadiance, *m_PrevGiRadiance);
+        CopyImage(cmd, *m_GiSurface,  *m_PrevGiSurface);
+        m_GiValid = true;
+    }
+
     if (m_LightSampling == LightSampling::Nee) return;
     // The reservoirs the shading used: after spatial reuse its output, else the pixel's own (Task 5.11 step 5).
     const bool spatial = m_LightSampling == LightSampling::Spatiotemporal;
@@ -1102,6 +1115,12 @@ void RayTracingScene::UpdateParams()
     m_ReservoirMode       = m_LightSampling;
     m_ReservoirsValid     = false;   // until this frame's are copied
 
+    // ReSTIR GI's history: the same, for its own images and mode. A scene reload empties it too (Reload).
+    const bool giReset = !m_GiValid || m_GiGeneration != m_GiSample->GetGeneration() || m_GiMode != m_GiSampling;
+    m_GiGeneration = m_GiSample->GetGeneration();
+    m_GiMode       = m_GiSampling;
+    m_GiValid      = false;   // until this frame's are copied
+
     // One sample position per frame for the whole image (Task 5.8): DLSS Ray Reconstruction is told where it sampled.
     // Halton(2, 3) over 32 frames, from index 1 (index 0 is the pixel's corner), centred on the pixel.
     const uint32_t  phase  = m_FrameCounter % 32u + 1u;
@@ -1158,6 +1177,11 @@ void RayTracingScene::UpdateParams()
         .RestirSpatialCount  = m_RestirSpatialCount,
         .RestirSpatialRadius = m_RestirSpatialRadius,
         .IndirectClamp       = m_IndirectClamp,
+        .GiSampling          = static_cast<uint32_t>(m_GiSampling),
+        .GiReset             = giReset ? 1u : 0u,
+        .GiMaxHistory        = m_GiMaxHistory,
+        .GiSpatialCount      = m_GiSpatialCount,
+        .GiSpatialRadius     = m_GiSpatialRadius,
     };
 }
 
@@ -1185,6 +1209,10 @@ void RayTracingScene::AppendBenchmarkSettings(Gram::BenchmarkRecorder::Settings&
                                              + (m_LightSampling >= LightSampling::Temporal ? std::format(", history {}x", m_RestirMaxHistory) : std::string())
                                              + (m_LightSampling == LightSampling::Spatiotemporal ? std::format(", {} neighbours within {:.0f} px", m_RestirSpatialCount, m_RestirSpatialRadius) : std::string())));
     add("indirect_clamp",        m_IndirectClamp > 0.0f ? std::format("{:.1f}", m_IndirectClamp) : std::string("off"));
+    constexpr std::array giModes { "off", "ReSTIR GI, no reuse", "ReSTIR GI + temporal", "ReSTIR GI + temporal + spatial" };
+    add("global_illumination",   std::format("{}{}{}", giModes[static_cast<uint32_t>(m_GiSampling)],
+                                             m_GiSampling >= GiSampling::Temporal ? std::format(", history {}", m_GiMaxHistory) : std::string(),
+                                             m_GiSampling == GiSampling::Spatiotemporal ? std::format(", {} neighbours within {:.0f} px", m_GiSpatialCount, m_GiSpatialRadius) : std::string()));
     if (m_MarkNonFinite) add("mark_non_finite", "on");   // magenta pixels in the capture: not an image to compare
     add("depth_of_field",        UsesPostProcessDoF() ? "post-process" : "lens");
     add("spheres",               std::to_string(m_Spheres.size()));
@@ -1680,6 +1708,25 @@ void RayTracingScene::DrawRayTracerUI()
         ImGui::EndDisabled();
     }
 
+    // ReSTIR GI (Task 5.11): the first hit's bounced light from a reservoir of secondary hits, reused like the lights'.
+    if (ImGui::CollapsingHeader("Global illumination", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        static constexpr const char* modes[] = { "Path tracer", "ReSTIR GI, no reuse", "ReSTIR GI + temporal", "ReSTIR GI + temporal + spatial" };
+        int mode = static_cast<int>(m_GiSampling);
+        if (ImGui::Combo("Mode###GiMode", &mode, modes, IM_ARRAYSIZE(modes))) { SetGiSampling(static_cast<GiSampling>(mode)); changed = true; }
+        ImGui::SetItemTooltip("Path tracer: the first hit's bounce, the path's own.\nNo reuse: the same bounce through a reservoir (the path tracer's image: the check).\n+ temporal: last frame's reservoir reused where the point was.\n+ spatial: and its neighbours' reservoirs.");
+        ImGui::BeginDisabled(m_GiSampling < GiSampling::Temporal);
+        static constexpr uint32_t oneFrame = 1, maxHistory = 200;
+        changed |= ImGui::SliderScalar("History###GiHistory", ImGuiDataType_U32, &m_GiMaxHistory, &oneFrame, &maxHistory);
+        ImGui::SetItemTooltip("Last frame's GI reservoir weighs at most this many samples.");
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(m_GiSampling != GiSampling::Spatiotemporal);
+        static constexpr uint32_t oneNeighbour = 1, maxNeighbours = 16;
+        changed |= ImGui::SliderScalar("Neighbours###GiNeighbours", ImGuiDataType_U32, &m_GiSpatialCount, &oneNeighbour, &maxNeighbours);
+        changed |= ImGui::SliderFloat("Radius (px)###GiRadius", &m_GiSpatialRadius, 1.0f, 100.0f, "%.0f");
+        ImGui::EndDisabled();
+    }
+
     // The ToneMapping pass, after the accumulation: changing it doesn't reset it (no `changed`), the curve is
     // applied to the image already gathered. None clips at 1, as without the pass (its Profiler checkbox).
     if (ImGui::CollapsingHeader("Tone mapping", ImGuiTreeNodeFlags_DefaultOpen))
@@ -1714,7 +1761,7 @@ void RayTracingScene::DrawDlssInputsUI()
     ImGui::SetItemTooltip("Every camera ray of a frame through the same point of its pixel (Halton 2, 3).\nOff: a random point per ray.");
     if (m_FixedJitter) ImGui::TextDisabled("jitter %+.3f, %+.3f px", m_Params.Jitter.x, m_Params.Jitter.y);
 
-    constexpr std::array shown { "Image", "Diffuse albedo", "Specular albedo", "Normal", "Roughness", "Reservoir light", "Reservoir M" };
+    constexpr std::array shown { "Image", "Diffuse albedo", "Specular albedo", "Normal", "Roughness", "Reservoir light", "Reservoir M", "GI radiance", "GI sample", "GI M" };
     int show = static_cast<int>(m_ShowGuide);
     if (ImGui::Combo("Show", &show, shown.data(), static_cast<int>(shown.size())))
     {

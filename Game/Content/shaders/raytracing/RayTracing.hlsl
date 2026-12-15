@@ -110,3 +110,5 @@ void AnyHit(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr
 #include "RestirInitial.hlsli"
 #include "RestirSpatial.hlsli"
 #include "Shade.hlsli"
+#include "GiTemporal.hlsli"
+#include "GiSpatial.hlsli"

@@ -120,6 +120,11 @@ public:
     void SetLightSampling(LightSampling mode) { if (m_LightSampling != mode) { m_LightSampling = mode; m_SceneChanged = true; } }
     void SetRestirCandidates(uint32_t count) { count = std::max(count, 1u); if (m_RestirCandidates != count) { m_RestirCandidates = count; m_SceneChanged = true; } }
     void SetRestirVisibility(bool on) { if (m_RestirVisibility != on) { m_RestirVisibility = on; m_SceneChanged = true; } }
+    // ReSTIR GI (Task 5.11): the first hit's bounced light from a reservoir of secondary hits. The uniform's gi_sampling.
+    enum class GiSampling : uint32_t { Off, Initial, Temporal, Spatiotemporal };
+    void SetGiSampling(GiSampling mode) { if (m_GiSampling != mode) { m_GiSampling = mode; m_SceneChanged = true; } }
+    void SetGiMaxHistory(uint32_t frames) { m_GiMaxHistory = std::max(frames, 1u); m_SceneChanged = true; }
+    GiSampling GetGiSampling() const { return m_GiSampling; }
     void SetRestirBoiling(float strength) { strength = std::clamp(strength, 0.0f, 1.0f); if (m_RestirBoiling != strength) { m_RestirBoiling = strength; m_SceneChanged = true; } }
     LightSampling GetLightSampling() const { return m_LightSampling; }
     // After the ray tracer's dispatch: this frame's reservoirs into prev_*, what the next frame reuses (with light_sampling 2).
@@ -230,6 +235,20 @@ private:
     uint32_t                                  m_RestirSpatialCount  = 5;     // the neighbours each pixel asks (spatial reuse)
     float                                     m_RestirSpatialRadius = 30.0f; // in pixels, at the output's resolution
     bool                                      m_ReservoirsValid   = false;   // prev_* hold last frame's reservoirs, for these lights and this mode
+    // ReSTIR GI's reservoirs: this frame's (Shade's candidate, then GiTemporal's), and last frame's copy (CopyReservoirs).
+    std::shared_ptr<Gram::VulkanRenderTarget> m_GiSample;
+    std::shared_ptr<Gram::VulkanRenderTarget> m_GiRadiance;
+    std::shared_ptr<Gram::VulkanRenderTarget> m_GiSurface;
+    std::shared_ptr<Gram::VulkanRenderTarget> m_PrevGiSample;
+    std::shared_ptr<Gram::VulkanRenderTarget> m_PrevGiRadiance;
+    std::shared_ptr<Gram::VulkanRenderTarget> m_PrevGiSurface;
+    GiSampling                                m_GiSampling       = GiSampling::Off;
+    uint32_t                                  m_GiMaxHistory     = 30;       // last frame's GI M capped at this
+    uint32_t                                  m_GiSpatialCount   = 3;        // the neighbours each pixel asks (GI spatial reuse)
+    float                                     m_GiSpatialRadius  = 30.0f;    // in pixels
+    bool                                      m_GiValid          = false;    // prev_gi_* hold last frame's GI reservoirs, in this mode
+    std::optional<uint64_t>                   m_GiGeneration     = std::nullopt;   // m_GiSample's: a resize empties the history
+    GiSampling                                m_GiMode           = GiSampling::Off;
     std::optional<uint64_t>                   m_ReservoirGeneration = std::nullopt;   // m_Reservoir's: a new one (a resize) empties the history
     uint32_t                                  m_ReservoirLights   = 0;       // the light count they were made with: other lights, other indices
     LightSampling                             m_ReservoirMode     = LightSampling::Nee;
@@ -395,6 +414,12 @@ void RayTracingScene::Bind(Pass& pass, Gram::VulkanDevice& device, Bound& bound)
         pass.SetImage(Params::SpatialReservoirSurfaceBinding, m_SpatialReservoirSurface);
         pass.SetImage(Params::HitObjectBinding,               m_HitObject);
         pass.SetImage(Params::HitInfoBinding,                 m_HitInfo);
+        pass.SetImage(Params::GiSampleBinding,                m_GiSample);
+        pass.SetImage(Params::GiRadianceBinding,              m_GiRadiance);
+        pass.SetImage(Params::GiSurfaceBinding,               m_GiSurface);
+        pass.SetImage(Params::PrevGiSampleBinding,            m_PrevGiSample);
+        pass.SetImage(Params::PrevGiRadianceBinding,          m_PrevGiRadiance);
+        pass.SetImage(Params::PrevGiSurfaceBinding,           m_PrevGiSurface);
         
         // Set 2: the base writes the textures' descriptor in its Record, again whenever a target is recreated.
         pass.SetTextures(device, *m_TextureSampler, m_Textures);

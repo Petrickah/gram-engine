@@ -170,3 +170,83 @@ void BoilingFilter(inout LightReservoir r)
     const float multiplier = 10.0f / clamp(Params.RestirBoiling, 1e-6f, 1.0f) - 9.0f;
     if (weight > mean * multiplier) r = (LightReservoir)0;
 }
+
+// A GI reservoir: the kept sample (a point on a surface and the light leaving it) and its weights.
+struct GiReservoir
+{
+    float3 Point;          // x_s
+    float  PackedNormal;   // n_s (PackNormal), -1 on the sky
+    float3 Radiance;       // L_o
+    float  W;              // the contribution weight
+    float  M;              // how many candidates it stands for
+    float  PHat;           // p̂ of the kept sample, here (while combining)
+    float  WSum;           // the weights summed (while combining)
+};
+
+GiReservoir LoadGiReservoir(RWTexture2D<float4> samples, RWTexture2D<float4> radiances, RWTexture2D<float4> surfaces, uint2 pixel)
+{
+    const float4 sample   = samples  [pixel];
+    const float4 radiance = radiances[pixel];
+    const float4 surface  = surfaces [pixel];
+
+    GiReservoir r = (GiReservoir)0;
+    r.Point        = sample.xyz;
+    r.PackedNormal = sample.w;
+    r.Radiance     = radiance.rgb;
+    r.W            = surface.x;
+    r.M            = surface.y;
+    return r;
+}
+
+// depth and normal: the first surface's (this pixel's), for the next frame's history check, as ReservoirSurface's.
+void StoreGiReservoir(RWTexture2D<float4> samples, RWTexture2D<float4> radiances, RWTexture2D<float4> surfaces, uint2 pixel,
+                      in GiReservoir r, float depth, float packedNormal)
+{
+    samples  [pixel] = float4(r.Point, r.PackedNormal);
+    radiances[pixel] = float4(r.Radiance, 0.0f);
+    surfaces [pixel] = float4(r.W, r.M, depth, packedNormal);
+}
+
+// The target p̂: how much light the sample brings, as Ouyang et al. weigh it (the luminance of L_o alone, the same
+// seen from any first surface: no BSDF in it, so the temporal combination needs no Jacobian).
+float GiTargetPdf(in GiReservoir r)
+{
+    return Luminance(r.Radiance);
+}
+
+// `other` streamed into `s` (the user's, as DI's CombineReservoir in Restir.hlsli): its weight p̂ x W x M added to s.WSum,
+// its sample kept with probability weight / WSum, its M counted, and s.W = WSum / (M x p̂ of the kept sample). p̂ is the
+// same seen from any first surface (GiTargetPdf), so a reservoir from another pixel needs no correction here.
+void CombineGiReservoir(inout GiReservoir s, in GiReservoir other)
+{
+    if (other.M > 0.0f)
+    {
+        const float pHatHere = GiTargetPdf(other);
+        const float w        = pHatHere * other.W * other.M;
+        s.WSum += w;
+        
+        if (RandomFloat(g_Seed) * s.WSum < w)
+        {
+            s.Point        = other.Point;
+            s.PackedNormal = other.PackedNormal;
+            s.Radiance     = other.Radiance;
+            s.PHat         = pHatHere;
+        }
+    }
+
+    s.M += other.M;
+    s.W  = s.PHat > 0.0f ? s.WSum / (s.M * s.PHat) : 0.0f;
+}
+
+// What the reservoir's sample adds at the first surface: the light L_o leaving x_s, seen from the first surface through
+// its BSDF (MaterialEval, without the cosine) and the cosine, times the reservoir's contribution weight W. The
+// indirect clamp as the path tracer applies it (ClampIndirect: the bounce's light capped at Params.IndirectClamp).
+float3 GiContribution(in HitRecord hit, in MaterialData mat, float3 V, float3 samplePoint, float3 radiance, float W)
+{
+    const float3 L      = normalize(samplePoint - hit.Position);
+    const float  cosine = saturate(dot(hit.Normal, L));
+    float3 contribution = MaterialEval(mat, hit.Normal, V, L, true) * cosine * radiance * W;
+    if (Params.IndirectClamp > 0.0f && Luminance(contribution) > Params.IndirectClamp)
+        contribution *= Params.IndirectClamp / Luminance(contribution);
+    return contribution;
+}

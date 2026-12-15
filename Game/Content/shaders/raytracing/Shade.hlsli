@@ -23,6 +23,7 @@ void ShadeRayGen()
     if (Params.LightSampling == 3) reservoir = LoadReservoir(SpatialReservoir, SpatialReservoirSurface, pixel);
     else if (useReservoir)         reservoir = LoadReservoir(Reservoir,        ReservoirSurface,        pixel);
     bool blocked = false;
+    GiCandidate gi = (GiCandidate)0;   // ReSTIR GI: the first sample's bounce
 
     // The paths: for the image. RayColor's one call: one copy of it.
     for (uint sampleCount = 0; sampleCount < Params.Samples; sampleCount++)
@@ -39,13 +40,39 @@ void ShadeRayGen()
         const bool first = sampleCount == 0;
 
         bool sampleBlocked;
-        color     += RayColor(ray, first && useReservoir, reservoir,
-                              firstAlbedo, firstNormal, firstSpecular, firstRoughness, sampleBlocked) * Params.SampleScale;
+        GiCandidate sampleGi;
+        const float3 sampleColor = RayColor(ray, first && useReservoir, reservoir,
+                                            firstAlbedo, firstNormal, firstSpecular, firstRoughness, sampleBlocked, sampleGi);
+        // ReSTIR GI: the first sample's bounce goes into the GI reservoir, added back by GiSpatial; only its direct
+        // light here. Without a candidate (the sky, glass, a path that stopped) the path's whole light, as without GI.
+        // gi is kept whatever the candidate: one that isn't Valid still has its Surface (M = 1, W = 0, below).
+        if (first && Params.GiSampling != 0) gi = sampleGi;
+        if (first && Params.GiSampling != 0 && sampleGi.Valid) color += sampleGi.Direct * Params.SampleScale;
+        else                                                    color += sampleColor     * Params.SampleScale;
         albedo    += firstAlbedo    * Params.SampleScale;
         normal    += firstNormal    * Params.SampleScale;
         specular  += firstSpecular  * Params.SampleScale;
         roughness += firstRoughness * Params.SampleScale;
         if (first) blocked = sampleBlocked;
+    }
+
+    // ReSTIR GI's reservoir for this pixel: the candidate alone (M = 1). Its target p̂ = the luminance of L_o; drawn with
+    // density Pdf, its RIS weight is p̂ / Pdf, so W = weight / (M p̂) = 1 / Pdf. A bounce drawn through the surface's
+    // other part (glass, a pass through: its light is in Result, the path's) still counts, M = 1 with W = 0: it brought
+    // the opaque part nothing, and without it the history would add that part's light again in those frames (+5% on
+    // Bistro). M = 0 only on the sky, where nothing was drawn. GiTemporal combines it with the history, GiSpatial with
+    // the neighbours, and adds BSDF x cos x L_o x W to the image.
+    if (Params.GiSampling != 0)
+    {
+        float W = 0.0f;
+        float M = 0.0f;
+        if (gi.Surface) M = 1.0f;
+        if (gi.Valid && gi.Pdf > 0.0f) W = 1.0f / gi.Pdf;
+        float packedNormal = -1.0f;   // the sky: no surface (PackNormal can't take a zero normal)
+        if (dot(gi.Normal, gi.Normal) > 0.0f) packedNormal = PackNormal(gi.Normal);
+        GiSample  [pixel] = float4(gi.Point, packedNormal);
+        GiRadiance[pixel] = float4(gi.Radiance, 0.0f);
+        GiSurface [pixel] = float4(W, M, Depth[pixel], 0.0f);   // w: the first surface's packed normal, GiTemporal's to fill (LoadPrimaryHit)
     }
 
     // Visibility reuse: a light hidden from here isn't carried on (its W = 0 in the reservoir the next frame reads).

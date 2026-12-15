@@ -198,13 +198,33 @@ bool ContinuePath(inout PathState s, inout Ray ray, in HitRecord hit, in Materia
     return true;
 }
 
+// ReSTIR GI's candidate (Task 5.11): the first surface's bounce, split from the path. Everything the path gathers after
+// bounce 0's ContinuePath arrives through that bounce, weighted by its throughput T1 (BSDF x cos / pdf), so the light
+// leaving the second surface x_s towards the first is L_o = (radiance at the end - radiance before) / T1.
+struct GiCandidate
+{
+    bool   Surface;    // the camera's ray hit something: a bounce was drawn there, whatever it became (M = 1)
+    bool   Valid;      // the first surface scattered from its opaque part (not glass, not a pass through) and the path went on
+    float3 Direct;     // the path's light up to that bounce: the first surface's emission and its direct light
+    float3 Point;      // x_s, the bounce's hit; on the sky, a point far along the direction
+    float3 Normal;     // n_s, its normal; 0 on the sky
+    float3 Radiance;   // L_o, the light leaving x_s towards the first surface (unclamped)
+    float  Pdf;        // the density the bounce's direction was drawn with, as MaterialPdf gives it
+};
+
 // One path's light: its rays (the HitScene at the top of the loop) and, at each opaque hit, one shadow ray to one
 // light (at the first hit the reservoir's, with ReSTIR). Called once per shader (see HitScene for why).
 // reservoirBlocked: the reservoir's light was behind something, so the caller stores it with W = 0 (not reused).
 float3 RayColor(in Ray ray, bool useReservoir, in LightReservoir reservoir,
-                out float3 firstAlbedo, out float3 firstNormal, out float3 firstSpecular, out float firstRoughness, out bool reservoirBlocked)
+                out float3 firstAlbedo, out float3 firstNormal, out float3 firstSpecular, out float firstRoughness, out bool reservoirBlocked,
+                out GiCandidate gi)
 {
     PathState s = StartPath();
+
+    // ReSTIR GI: set at bounce 0 (Direct, Pdf, the throughput) and bounce 1 (Point, Normal), Radiance after the loop.
+    gi = (GiCandidate)0;
+    bool   giCapture = false;   // bounce 0 scattered from its opaque part: the bounce is the candidate
+    float3 giThroughput = 0.0f; // T1
 
     firstAlbedo      = 0.0f;       // `out`: never the caller's value; stays 0 when the camera's ray reaches the sky
     firstNormal      = 0.0f;
@@ -219,13 +239,22 @@ float3 RayColor(in Ray ray, bool useReservoir, in LightReservoir reservoir,
         const bool caustic = s.AnyDiffuse && !s.LastDiffuse && Params.Caustics == 0;
 
         HitRecord hit;
-        if (!HitScene(ray, 0.01f, g_Miss, false, hit))
+        const bool found = HitScene(ray, 0.01f, g_Miss, false, hit);
+        // ReSTIR GI: the bounce's end, x_s (ray is the bounce, from the first surface).
+        if (bounce == 1 && giCapture)
+        {
+            if (found) { gi.Point = hit.Position;                      gi.Normal = hit.Normal; }
+            else       { gi.Point = ray.Origin + ray.Direction * 1e4f; gi.Normal = 0.0f;       }
+        }
+
+        if (!found)
         {
             AddSky(s, ray, caustic);
-            return PathResult(s);
+            break;
         }
 
         const MaterialData mat = MaterialAt(hit);
+        if (bounce == 0) gi.Surface = true;
 
         AddEmission(s, ray, hit, mat, caustic);
         if (mat.Transparency < 1.0f)   // clear glass has nothing to ask
@@ -251,7 +280,27 @@ float3 RayColor(in Ray ray, bool useReservoir, in LightReservoir reservoir,
             if (SurfaceGuides(ray, hit, mat, bounce, s.Attenuation, firstAlbedo, firstNormal, firstSpecular, firstRoughness))
                 s.GuidesDone = true;
         }
-        if (!ContinuePath(s, ray, hit, mat, bounce)) return PathResult(s);
+        if (!ContinuePath(s, ray, hit, mat, bounce)) break;
+
+        // ReSTIR GI: after the first surface's bounce was drawn. LastPdf > 0 only when it came from the opaque part
+        // (ContinuePath: MaterialPdf of the direction), which is what the candidate's reuse can evaluate again.
+        if (bounce == 0 && s.LastPdf > 0.0f)
+        {
+            giCapture    = true;
+            gi.Direct    = s.Radiance;
+            gi.Pdf       = s.LastPdf;
+            giThroughput = s.Attenuation;
+        }
+    }
+
+    // ReSTIR GI: what came back through the bounce, divided by the bounce's throughput (per channel; 0 where it's 0).
+    if (giCapture)
+    {
+        const float3 through = s.Radiance - gi.Direct;
+        gi.Radiance = float3(giThroughput.r > 0.0f ? through.r / giThroughput.r : 0.0f,
+                             giThroughput.g > 0.0f ? through.g / giThroughput.g : 0.0f,
+                             giThroughput.b > 0.0f ? through.b / giThroughput.b : 0.0f);
+        gi.Valid    = any(giThroughput > 0.0f);
     }
 
     return PathResult(s);
