@@ -58,6 +58,9 @@ public:
     void Pause();   // Playing → Paused
     void Stop();    // Playing/Paused → Stopped, the World back to how it was at Play
     ReplayState GetReplayState() const { return m_ReplayState; }
+    // The World was emptied and filled with another scene (the editor's scene switch): Stop goes back to that one as
+    // loaded, not to the scene before it; the old scene's queued events are dropped.
+    void OnWorldReplaced();
 
     // Every frame advances the game by `step` seconds instead of the clock's time (nullopt: the clock again), so a
     // recording of something moving shows the same frames on every run, however fast they're drawn (Task 5.6).

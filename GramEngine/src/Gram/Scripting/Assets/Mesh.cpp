@@ -16,6 +16,14 @@ GRAM_NAMESPACE_BEGIN
 
 MeshStore::MeshStore()
 {
+    Clear();
+}
+
+void MeshStore::Clear()
+{
+    m_Objects.clear();
+    m_Materials.clear();
+    m_Textures.clear();
     // Material 0: what an object without "usemtl" gets (Blender's plain grey diffuse).
     m_Materials.push_back({ .Name = "Default" });
 }

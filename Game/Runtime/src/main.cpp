@@ -337,10 +337,9 @@ static const std::array<SceneSetup, 9> s_Scenes
                  .Folder = "bistro", .File = "Interior/interior.obj", .Scale = 0.01f, .Exposure = 2.0f, .IndirectClamp = 1.0f },
 };
 
-// Which scene loads, first found: the one just picked in the Display panel (the application is made again for it,
-// RequestRestart); the command line's (`gram run -- --scene furnace`, set by CreateApplication before the application
-// exists); GRAM_SCENE; the last one picked in the panel, remembered in last-scene.txt next to the executable; the first.
-static std::string           s_EditorScene;
+// Which scene loads at startup, first found: the command line's (`gram run -- --scene furnace`, set by CreateApplication
+// before the application exists); GRAM_SCENE; the last one picked in the panel, remembered in last-scene.txt next to the
+// executable; the first. The Display panel switches scenes in the same process afterwards (LoadScene).
 static std::string           s_SceneArgument;
 static std::filesystem::path s_Workspace;
 static constexpr const char* g_LastSceneFile = "last-scene.txt";
@@ -362,8 +361,7 @@ static void WriteLastScene(std::string_view name)
 
 static const SceneSetup& ChooseScene()
 {
-    std::string name = s_EditorScene;
-    if (name.empty()) name = s_SceneArgument;
+    std::string name = s_SceneArgument;
     if (name.empty())
     {
         if (const char* variable = std::getenv("GRAM_SCENE")) name = variable;
@@ -389,46 +387,58 @@ public:
         GramCheckVoid(RegisterLayer<Gram::GameAPILoader>(m_GameAPI, *m_World, spec.m_Workspace, "GameLogic"), "couldn't load the Game API: GameLogic");
         GramCheckVoid(RegisterLayer<Gram::MeshStore>(m_MeshStore), "couldn't instantiate the Mesh Store");
 
+        PopulateWorld();
+
+        // After the World and the loader: the panels keep references to them.
+        GramImGuiOnly(RegisterPanels());
+
+        GramVulkanOnly(RegisterPasses(spec));
+    }
+
+    // The scene's entities, in the World and the MeshStore (both empty): at startup, and again for every scene picked
+    // in the Display panel (LoadScene, which empties them first).
+    void PopulateWorld()
+    {
         const Gram::Greeting greeting = { .Text = "Hello world!" };
 
-        GramInfo("scene: {}", m_Scene.Name);
-        if (m_Scene.Populate) m_Scene.Populate(*m_World);
+        GramInfo("scene: {}", m_Scene->Name);
+        if (m_Scene->Populate) m_Scene->Populate(*m_World);
 
         // Every scene's camera, whether it comes from a file or from Populate.
         Gram::ObjectID camera = m_World->CreateEntity();
-        m_World->Add<Gram::Transform>(camera, m_Scene.Transform);
-        m_World->Add<Gram::Camera>(camera, m_Scene.Camera);
+        m_World->Add<Gram::Transform>(camera, m_Scene->Transform);
+        m_World->Add<Gram::Camera>(camera, m_Scene->Camera);
 
         // A downloaded scene has a folder of its own (scenes/sponza/, its textures beside it: gram_download_scene); the
         // repository's are files in scenes/.
-        std::filesystem::path sceneFolder = spec.m_Workspace / "scenes" / (m_Scene.Folder.empty() ? m_Scene.Name : m_Scene.Folder);
-        if (!std::filesystem::is_directory(sceneFolder)) sceneFolder = spec.m_Workspace / "scenes";
+        std::filesystem::path sceneFolder = m_Workspace / "scenes" / (m_Scene->Folder.empty() ? m_Scene->Name : m_Scene->Folder);
+        if (!std::filesystem::is_directory(sceneFolder)) sceneFolder = m_Workspace / "scenes";
 
-        const std::string sceneFile = m_Scene.File.empty() ? std::string(m_Scene.Name) + ".obj" : std::string(m_Scene.File);
-        if (m_Scene.FromFile && m_MeshStore->LoadScene(sceneFolder, sceneFile))
+        const std::string sceneFile = m_Scene->File.empty() ? std::string(m_Scene->Name) + ".obj" : std::string(m_Scene->File);
+        if (m_Scene->FromFile && m_MeshStore->LoadScene(sceneFolder, sceneFile))
         {
             if (const char* stats = std::getenv("GRAM_SCENE_STATS"); stats && std::string_view(stats) != "0") LogSceneStats(*m_MeshStore);
 
             // What the scene says the file doesn't: bulbs that glow (a warm emission, no area lights: a PointLight inside), and the glass
             // around them, which shadow rays leave out (RayTracingScene's lamps).
-            for (std::string_view name : m_Scene.LampBulbs)
+            for (std::string_view name : m_Scene->LampBulbs)
             {
                 Gram::MeshStore::Material* bulb = m_MeshStore->EditMaterial(name);
-                if (!bulb) { GramWarning("scene {}: no material {} to light", m_Scene.Name, name); continue; }
+                if (!bulb) { GramWarning("scene {}: no material {} to light", m_Scene->Name, name); continue; }
                 bulb->Emission = glm::vec3(1.0f, 0.75f, 0.45f) * 8.0f;   // a warm bulb, seen glowing; its PointLight lights the street
                 bulb->Lamp     = 1;
             }
-            for (std::string_view name : m_Scene.LampSpots)
+            for (std::string_view name : m_Scene->LampSpots)
             {
                 Gram::MeshStore::Material* lens = m_MeshStore->EditMaterial(name);
-                if (!lens) { GramWarning("scene {}: no material {} to light as a spotlight", m_Scene.Name, name); continue; }
+                if (!lens) { GramWarning("scene {}: no material {} to light as a spotlight", m_Scene->Name, name); continue; }
                 lens->Emission = glm::vec3(1.0f, 0.85f, 0.65f) * 8.0f;   // a halogen's lens, seen glowing; its SpotLight lights the wall
                 lens->Lamp     = 3;
             }
-            for (std::string_view name : m_Scene.LampShades)
+            for (std::string_view name : m_Scene->LampShades)
             {
                 Gram::MeshStore::Material* shade = m_MeshStore->EditMaterial(name);
-                if (!shade) { GramWarning("scene {}: no material {} to mark as a lamp's glass", m_Scene.Name, name); continue; }
+                if (!shade) { GramWarning("scene {}: no material {} to mark as a lamp's glass", m_Scene->Name, name); continue; }
                 shade->Lamp = 2;
             }
             const auto& objects     = m_MeshStore->GetObjects();
@@ -445,8 +455,8 @@ public:
                 Gram::ObjectID entity = m_World->CreateEntity();
                 m_World->Add<Gram::Mesh>(entity, mesh);
                 const Gram::MeshStore::Material& material = materials[objects[i].Material];
-                m_World->Add<Gram::Material>(entity, m_Scene.RandomColors ? RandomColorMaterial(material) : ToMaterialComponent(material));
-                m_World->Add<Gram::Transform>(entity, { .Position = objects[i].Pivot * m_Scene.Scale, .Rotation = glm::vec3(0.0f), .Scale = glm::vec3(m_Scene.Scale) });
+                m_World->Add<Gram::Material>(entity, m_Scene->RandomColors ? RandomColorMaterial(material) : ToMaterialComponent(material));
+                m_World->Add<Gram::Transform>(entity, { .Position = objects[i].Pivot * m_Scene->Scale, .Rotation = glm::vec3(0.0f), .Scale = glm::vec3(m_Scene->Scale) });
             }
         }
         
@@ -456,12 +466,56 @@ public:
         m_GreetingEntity = m_World->CreateEntity();
         GramInfo("Greeting Entity: Index {}, Generation {}", m_GreetingEntity.Index, m_GreetingEntity.Generation);
         m_World->AddComponent(m_GreetingEntity, &Gram::GreetingDescriptor, &greeting);
-
-        // After the World and the loader: the panels keep references to them.
-        GramImGuiOnly(RegisterPanels());
-
-        GramVulkanOnly(RegisterPasses(spec));
     }
+
+#ifdef GRAM_VULKAN_RENDERER
+    // The sky's image next to the executable.
+    SkySetup ResolveSky() const
+    {
+        SkySetup sky = m_Scene->Sky;
+        if (!sky.Hdr.empty()) sky.Hdr = m_Workspace / sky.Hdr;
+        return sky;
+    }
+
+    // What the scene sets in the panels when it loads (SceneSetup): applied again on every switch, the rest kept.
+    void ApplySceneSettings(RayTracingScene& scene)
+    {
+        scene.SetCaustics(m_Scene->Caustics);
+        scene.SetLampPower(m_Scene->LampPower);
+        if (m_Scene->LampTemperature > 0.0f) scene.SetLampTemperature(m_Scene->LampTemperature);
+        scene.SetExposure(m_Scene->Exposure);
+        scene.SetIndirectClamp(m_Scene->IndirectClamp);
+    }
+
+    // The scene picked in the Display panel, at the start of the next frame (RayTracingScene's SetOnFrameStart: the
+    // panel is drawn while a frame is recorded, which still uses the old scene's buffers). In this process: the
+    // renderer, Streamline, the panels and their settings stay; the World and the MeshStore are emptied and filled
+    // with the new scene, and RayTracingScene loads its sky, textures and meshes. The histories start over.
+    void LoadScene(RayTracingScene& scene)
+    {
+        if (!m_PendingScene) return;
+        const auto start = std::chrono::steady_clock::now();
+        GramInfo("scene: {} -> {}", m_Scene->Name, m_PendingScene->Name);
+        m_Scene = std::exchange(m_PendingScene, nullptr);
+
+        std::vector<Gram::ObjectID> entities;
+        m_World->ForEachEntity([&](Gram::ObjectID entity) { entities.push_back(entity); });
+        for (const Gram::ObjectID& entity : entities) m_World->DestroyEntity(entity);
+        m_MeshStore->Clear();
+
+        PopulateWorld();
+        scene.Reload(ResolveSky());
+        ApplySceneSettings(scene);
+        if (m_GameAPI) m_GameAPI->OnWorldReplaced();   // Stop goes back to this scene
+        GramEditorOnly(m_Editor->GetInspector().Select(m_GreetingEntity));
+
+        RestartAccumulation();
+        m_Temporal.Restart       = true;
+        m_Temporal.RestartBefore = true;
+        if (m_DlssPass) m_DlssPass->Restart();
+        GramInfo("scene {} loaded in {:.0f} ms", m_Scene->Name, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+    }
+#endif // #ifdef GRAM_VULKAN_RENDERER
 
 private:
 #ifdef GRAM_VULKAN_RENDERER
@@ -472,19 +526,16 @@ private:
 
         Gram::VulkanDevice& device = m_VulkanRenderer->GetDevice();
 
-        SkySetup sky = m_Scene.Sky;
-        if (!sky.Hdr.empty()) sky.Hdr = spec.m_Workspace / sky.Hdr;   // next to the executable
+        const SkySetup sky = ResolveSky();
 
         // The scene first: its Record packs the World, builds the TLAS and uploads this frame's buffers, once, for
         // whichever ray tracer then draws it (the panel's Path).
         RayTracingScene& scene = m_VulkanRenderer->AddPass<RayTracingScene>(sky, device, *m_World, *m_MeshStore, m_VulkanRenderer->GetSceneTarget());
         // GRAM_ROULETTE=0|1: Russian roulette (on by default); 0 for captures to compare with the ones made before it.
         const char* roulette = std::getenv("GRAM_ROULETTE");
-        scene.SetCameraControls(CameraControls { .Caustics = m_Scene.Caustics, .RussianRoulette = !roulette || std::string_view(roulette) != "0" });
-        scene.SetLampPower(m_Scene.LampPower);
-        if (m_Scene.LampTemperature > 0.0f) scene.SetLampTemperature(m_Scene.LampTemperature);
-        scene.SetExposure(m_Scene.Exposure);
-        scene.SetIndirectClamp(m_Scene.IndirectClamp);
+        scene.SetCameraControls(CameraControls { .RussianRoulette = !roulette || std::string_view(roulette) != "0" });
+        ApplySceneSettings(scene);
+        scene.SetOnFrameStart([this, &scene] { LoadScene(scene); });
         // GRAM_LIGHT_SAMPLING=nee|ris|temporal|spatial: how the first hit picks its light (ReSTIR DI, Task 5.11; the panel's Light sampling).
         if (const char* sampling = std::getenv("GRAM_LIGHT_SAMPLING"))
         {
@@ -651,7 +702,7 @@ private:
         m_DenoisePass = &denoisePass;   // its settings under the Debug/Denoiser panel's OIDN header
         m_VulkanRenderer->SetBenchmarkSettings([this, &scene, &denoisePass](Gram::BenchmarkRecorder::Settings& settings)
         {
-            settings.push_back({ "scene", std::string(m_Scene.Name) });
+            settings.push_back({ "scene", std::string(m_Scene->Name) });
             scene.AppendBenchmarkSettings(settings);
             if (AppendDlssSettings(settings)) return;   // its own chain: no accumulation, no OIDN
             settings.push_back({ "accumulation", DescribeAccumulation() });
@@ -660,7 +711,7 @@ private:
 #else
         m_VulkanRenderer->SetBenchmarkSettings([this, &scene](Gram::BenchmarkRecorder::Settings& settings)
         {
-            settings.push_back({ "scene", std::string(m_Scene.Name) });
+            settings.push_back({ "scene", std::string(m_Scene->Name) });
             scene.AppendBenchmarkSettings(settings);
             if (AppendDlssSettings(settings)) return;
             settings.push_back({ "accumulation", DescribeAccumulation() });
@@ -861,7 +912,8 @@ private:
 #endif // #ifdef GRAM_VULKAN_RENDERER
 
     std::filesystem::path m_Workspace;   // the executable's folder: screenshots go in screenshots/ there
-    const SceneSetup&     m_Scene = ChooseScene();
+    const SceneSetup*     m_Scene        = &ChooseScene();
+    const SceneSetup*     m_PendingScene = nullptr;   // picked in the Display panel, loaded by the next frame's LoadScene
     Gram::ObjectID   m_GreetingEntity    = {};
     AccumulateParams m_Accumulation      = {};   // FrameCount = the next frame's place in the average; Reset = start over at it
 
@@ -1123,28 +1175,26 @@ private:
     // The scene's resolution (the viewport's own, or a fixed one shown letterboxed) and V-Sync.
     void DrawDisplayUI()
     {
-        // Another scene: the application is made again for it (window, renderer, World), in this process, and the
-        // choice is remembered for the next launch. Everything set in the panels starts over with it.
+        // Another scene: loaded in place at the start of the next frame (LoadScene), and remembered for the next launch.
         if (ImGui::CollapsingHeader("Scene", ImGuiTreeNodeFlags_DefaultOpen))
         {
             // No label of its own: the header already says it, and the same "Scene" would be the header's ID too.
             ImGui::SetNextItemWidth(-FLT_MIN);
-            if (ImGui::BeginCombo("##SceneCombo", m_Scene.Name.data()))
+            if (ImGui::BeginCombo("##SceneCombo", m_Scene->Name.data()))
             {
                 for (const SceneSetup& scene : s_Scenes)
                 {
-                    const bool current = scene.Name == m_Scene.Name;
+                    const bool current = scene.Name == m_Scene->Name;
                     if (ImGui::Selectable(scene.Name.data(), current) && !current)
                     {
-                        s_EditorScene = scene.Name;
+                        m_PendingScene = &scene;   // loaded at the start of the next frame (LoadScene)
                         WriteLastScene(scene.Name);
-                        RequestRestart();
                     }
                     if (current) ImGui::SetItemDefaultFocus();
                 }
                 ImGui::EndCombo();
             }
-            ImGui::SetItemTooltip("Loads it now (the window opens again), and at the next launch");
+            ImGui::SetItemTooltip("Loads it now, in place (the panels keep their settings, but the scene's own: exposure,\nlamps, indirect clamp), and at the next launch");
         }
 
         if (ImGui::CollapsingHeader("Viewport Settings", ImGuiTreeNodeFlags_DefaultOpen))

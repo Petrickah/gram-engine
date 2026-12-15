@@ -54,6 +54,8 @@ public:
     // Reads <folder>/<obj> (and the .mtl files it names, next to it): one Object per "o" line, its corners made
     // into vertices (one per distinct v/vt/vn combination) and indices, 3 per triangle.
     bool LoadScene(const std::filesystem::path& folder, const std::filesystem::path& obj);
+    // Empty again, as constructed (only the default material): another scene loads next (the editor's scene switch).
+    void Clear();
 
     const std::vector<Object>&    GetObjects()   const { return m_Objects;   }
     Material* EditMaterial(std::string_view name);   // by its .mtl name, to change after loading; nullptr when there's none

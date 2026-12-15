@@ -219,6 +219,12 @@ void GameAPILoader::Stop()
     m_ReplayState = ReplayState::Stopped;
 }
 
+void GameAPILoader::OnWorldReplaced()
+{
+    if (m_Snapshot) m_Snapshot = m_World.TakeSnapshot();
+    m_PendingEvents.clear();
+}
+
 void GameAPILoader::Run(RegisteredSystem& system, System::Context& ctx)
 {
     if (!system.Enabled) return;

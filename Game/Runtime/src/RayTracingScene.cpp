@@ -133,20 +133,7 @@ RayTracingScene::RayTracingScene(const SkySetup& sky, Gram::VulkanDevice& device
     , m_Target(target)
     , m_Skybox(LoadSky(device, sky, m_SkySun))
 {
-    // The sky's sun, an entity like any light: edited in the Inspector, the sky turning with it (from_sky).
-    if (m_SkySun.Found)
-    {
-        const float intensity = std::max({ m_SkySun.Irradiance.r, m_SkySun.Irradiance.g, m_SkySun.Irradiance.b });
-        const Gram::ObjectID sun = m_World.CreateEntity();
-        m_World.Add<Gram::DirectionalLight>(sun, {
-            .Direction = m_SkySun.Direction,
-            .Color     = m_SkySun.Irradiance / intensity,
-            .Intensity = intensity,
-            .Angle     = m_SkySun.Angle,
-            .FromSky   = true,
-        });
-        GramInfo("sky sun: {:.2f} W/m2, {:.2f} degrees wide, {:.1f} degrees high, azimuth {:.1f} degrees (atan2(z, x) towards it)", intensity, m_SkySun.Angle, glm::degrees(std::asin(-m_SkySun.Direction.y)), glm::degrees(std::atan2(-m_SkySun.Direction.z, -m_SkySun.Direction.x)));
-    }
+    CreateSkySun();
 
     m_OutputColor  = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32G32B32A32Sfloat, vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc) : nullptr;
     m_OutputAlbedo = target ? std::make_shared<Gram::VulkanRenderTarget>(device, target->GetImage().GetExtent(), vk::Format::eR32G32B32A32Sfloat, vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc) : nullptr;
@@ -177,6 +164,45 @@ RayTracingScene::RayTracingScene(const SkySetup& sky, Gram::VulkanDevice& device
     CreateLampLights();
 
     // The meshes are packed by the first Record, once the paths are known: their software trees only if one needs them.
+}
+
+// The sky's sun, an entity like any light: edited in the Inspector, the sky turning with it (from_sky).
+void RayTracingScene::CreateSkySun()
+{
+    if (!m_SkySun.Found) return;
+
+    const float intensity = std::max({ m_SkySun.Irradiance.r, m_SkySun.Irradiance.g, m_SkySun.Irradiance.b });
+    const Gram::ObjectID sun = m_World.CreateEntity();
+    m_World.Add<Gram::DirectionalLight>(sun, {
+        .Direction = m_SkySun.Direction,
+        .Color     = m_SkySun.Irradiance / intensity,
+        .Intensity = intensity,
+        .Angle     = m_SkySun.Angle,
+        .FromSky   = true,
+    });
+    GramInfo("sky sun: {:.2f} W/m2, {:.2f} degrees wide, {:.1f} degrees high, azimuth {:.1f} degrees (atan2(z, x) towards it)", intensity, m_SkySun.Angle, glm::degrees(std::asin(-m_SkySun.Direction.y)), glm::degrees(std::atan2(-m_SkySun.Direction.z, -m_SkySun.Direction.x)));
+}
+
+// Another scene in the same World and MeshStore, both already emptied and filled again (the editor's scene switch,
+// main.cpp's LoadScene), called before this frame records anything: the sky and its sun, the textures and the lamps
+// again, then the meshes packed by Record as at the start, every pass binding the sky, the textures and the buffers
+// again (m_BindGeneration, m_ResourceGeneration). The settings stay: the scene's own are main.cpp's to apply.
+void RayTracingScene::Reload(const SkySetup& sky)
+{
+    // The frames in flight still read the sky, the textures, the buffers and the trees replaced here.
+    GramCheckVoid(static_cast<vk::Device>(m_Device.GetLogicalDevice()).waitIdle() == vk::Result::eSuccess, "RayTracingScene: waiting for the device failed");
+
+    m_SkySun = {};
+    m_Skybox = LoadSky(m_Device, sky, m_SkySun);
+    CreateSkySun();
+    LoadTextures(m_Device);
+    m_LampTemperature = 0.0f;   // the new lamps in their own colours; main.cpp applies the scene's temperature
+    CreateLampLights();
+
+    m_SoftwareMeshes.reset();   // Record packs the meshes again (waited for above)
+    m_ReservoirsValid = false;  // the reservoirs hold the old scene's lights
+    m_BindGeneration++;
+    m_SceneChanged = true;
 }
 
 
@@ -442,6 +468,9 @@ static Gram::VulkanBuffer CreateStatic(Gram::VulkanDevice& device, std::span<con
 // the TLAS rebuilt when an instance moved, the outputs at the scene's size, the uniform, and this frame's buffers.
 bool RayTracingScene::Record(vk::CommandBuffer, Gram::VulkanPass::Context ctx)
 {
+    // First, before this frame records anything: what the game changes between frames (another scene: Reload).
+    if (m_OnFrameStart) m_OnFrameStart();
+
     GramCheck(m_OutputColor && m_OutputAlbedo && m_OutputNormal && m_OutputDepth && m_OutputMotion && m_OutputSpecular && m_Reservoir && m_Target, "RayTracingScene: at least one of the images were nullptr");
 
     // The meshes: packed the first time, and again, with their software trees, once a path that walks them is chosen.

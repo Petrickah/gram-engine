@@ -74,7 +74,7 @@ public:
     // Points every scene binding of `pass` at the scene's resources: the buffers and images now, the TLAS whenever it
     // was rebuilt (call it from the pass's OnPrepare every frame: it only writes what changed since the last call for
     // that pass, the scene having waited for the queue before rebuilding). `bound` is the pass's own record of it.
-    struct Bound { uint64_t Resources = 0; uint64_t TlasGeneration = 0; };   // 0: nothing bound yet
+    struct Bound { uint64_t Resources = 0; uint64_t TlasGeneration = 0; uint64_t Scene = 0; };   // 0: nothing bound yet
     template <typename Pass>
     void Bind(Pass& pass, Gram::VulkanDevice& device, Bound& bound) const;
 
@@ -161,6 +161,11 @@ public:
     };
     const ToneMappingControls& GetToneMapping() const { return m_ToneMapping; }
     void SetExposure(float ev) { m_ToneMapping.Exposure = ev; }
+    void SetCaustics(bool on) { if (m_CameraControls.Caustics != on) { m_CameraControls.Caustics = on; m_SceneChanged = true; } }   // a scene's own (SceneSetup::Caustics)
+    // Another scene, already in the World and the MeshStore: its sky, textures and lamps, the meshes packed again.
+    void Reload(const SkySetup& sky);
+    // Called at the start of every Record, before anything of the frame is recorded: where a Reload can happen.
+    void SetOnFrameStart(std::function<void()> onFrameStart) { m_OnFrameStart = std::move(onFrameStart); }
     void SetIndirectClamp(float luminance) { if (m_IndirectClamp != luminance) { m_IndirectClamp = luminance; m_SceneChanged = true; } }   // a scene's own (SceneSetup::IndirectClamp)   // a scene's own starting exposure (SceneSetup::Exposure)
     float GetSharpening() const { return m_Quality.Sharpening; }
     uint32_t GetSamplesPerFrame() const { return m_Quality.Samples; }   // what one frame adds to the accumulation
@@ -186,6 +191,7 @@ public:
 private:
     bool PackScene();
     void PackGeometries(Gram::VulkanDevice& device, bool softwareMeshes);
+    void CreateSkySun();   // the sky's sun as a DirectionalLight entity, when the sky has one
     void LoadTextures(Gram::VulkanDevice& device);   // the materials' textures into m_Textures (Task 5.12)
     void CreateLampLights();                         // a PointLight or SpotLight entity per lamp mesh (Task 5.12)
     bool IsLampMaterial(const Gram::Material& material) const;
@@ -292,6 +298,8 @@ private:
     // walks them is chosen (none yet: nothing packed). Never dropped: choosing that path again costs nothing.
     std::optional<bool> m_SoftwareMeshes;
     uint64_t            m_ResourceGeneration = 0;            // bumped by every PackGeometries: the passes bind the buffers again
+    uint64_t            m_BindGeneration     = 1;            // bumped by every Reload: the passes bind the sky and the textures again
+    std::function<void()> m_OnFrameStart;                    // SetOnFrameStart
     uint64_t            m_NodesVersion    = 0;                  // bumped whenever the forest changes: Upload copies it only then
     bool                m_RebuildTree  = false;                    // set by the Build combo: rebuild even if the scene didn't change
     BVHTree::Strategy   m_TreeStrategy = BVHTree::Strategy::Sah;
@@ -368,8 +376,9 @@ void RayTracingScene::Bind(Pass& pass, Gram::VulkanDevice& device, Bound& bound)
 {
     using Params = typename Pass::ParamsType;
 
-    if (bound.Resources == 0)
+    if (bound.Resources == 0 || bound.Scene != m_BindGeneration)   // the first time, and after a Reload
     {
+        bound.Scene = m_BindGeneration;
         // Set 1: the base writes the images' descriptors in its Record, again whenever a target is recreated.
         if (m_Skybox.IsValid()) pass.SetImage(Params::SkyboxBinding, m_Skybox);
         pass.SetImage(Params::ResultBinding, m_OutputColor);

@@ -69,7 +69,8 @@ public:
 
     void SetImage(uint32_t binding, const VulkanImage& image)
     {
-        m_Images[binding].Fixed = &image;
+        m_Images[binding].Fixed      = &image;
+        m_Images[binding].Generation = std::nullopt;   // written by the next Record: the image may have been replaced in place
     }
 
     // A set 0 binding pointed at buffers someone else owns and fills (a scene two passes draw): one per frame in flight,
